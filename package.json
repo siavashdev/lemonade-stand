@@ -1,6 +1,6 @@
 {
   "name": "lemonade-stand",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "A desktop MCP client / agent host that drives local models served by Lemonade (lemond) over HTTP.",
   "desktopName": "lemonade-stand.desktop",
   "author": "",
@@ -58,6 +58,7 @@
   "overrides": {
     "brace-expansion": "5.0.13",
     "minimatch@>=7.0.0 <11.0.1": "11.0.8",
+    "tar": "8.0.2",
     "mermaid": {
       "katex": "0.18.2"
     }
