@@ -83,6 +83,37 @@ You can also change the base URL and API key
 at any time from inside the app by clicking the **server-status** pill in the
 top bar.
 
+### Dev Setup on Ubuntu
+
+Tested on Ubuntu 24.04 with Node 22. Ubuntu's apt `nodejs` is too old, so use
+[nvm](https://github.com/nvm-sh/nvm):
+
+```bash
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+# open a new terminal, then:
+nvm install 22
+node -v   # v22.12 or newer
+
+cd lemonade-stand
+npm ci                    # use `npm install` if you want to update the lockfile
+cp .env.example .env      # then edit LEMONADE_BASE_URL / LEMONADE_MODEL
+npm run dev
+```
+
+Notes:
+
+- **Never reuse a `node_modules` folder installed on Windows or macOS** (for
+  example a checkout shared on an external drive). It contains the wrong Electron
+  and native binaries. Delete it and run `npm ci` on Ubuntu.
+- The first `npm run dev` downloads the Electron binary (the `predev` step), so
+  it can pause for a moment.
+- Start a `lemond` server first (see [Lemonade Server Run](#lemonade-server-run)),
+  otherwise the app opens but reports the server as unreachable.
+- `uvx` (from [uv](https://docs.astral.sh/uv/)) is only needed for the optional
+  Python MCP servers such as `fetch`; without it those servers just fail to connect.
+- If you copied `config/servers.local.json` from Windows, replace paths like
+  `C:\temp\lemonade-stand` with a Linux path.
+
 ## Dev Run
 
 ```powershell
