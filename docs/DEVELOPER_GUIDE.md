@@ -85,13 +85,66 @@ body is loaded when needed.
   Imports are capped at 256 KB per file and never overwrite an existing recipe.
 - Tests: [`test/recipes.test.ts`](../test/recipes.test.ts).
 
+# Sessions run independently
+
+Several chat sessions can have a turn in flight at once (start a task, open **History** or
+click **＋ New Session**, start another), and none of them touches another. Two things make
+that hold, and both have to stay true for it to keep working:
+
+- **Every turn is tagged with its session id.** `sendMessage`, `cancelMessage` and
+  `influenceMessage` in the preload bridge take the `sessionId`, and the `agent:event`
+  channel delivers `(sessionId, event)`. Nothing about a turn is addressed to "the current
+  chat": a turn that outlives the conversation on screen keeps reporting to its own.
+- **The renderer keeps one runtime per session, and only a reducer writes to them.**
+  [`src/renderer/sessions.ts`](../src/renderer/sessions.ts) holds `SessionRuntime` (transcript,
+  model history, the messages the running turn has `collected`, plan, Napkin, pending
+  prompts, queued influences, context breakdown, composer draft, `unseen`, `revision`) and
+  the pure `reduceSessions`. `App` registers a single app-lifetime `onAgentEvent` listener
+  that dispatches `{ type: 'event', sessionId, event }`; the reducer applies it to that
+  session only and ignores unknown ids. Which session is on screen is just
+  `SessionsState.activeId`: `entries`, `history`, `busy`, ... in `App` are reads of the
+  active runtime. The reducer's event switch is exhaustive, so a new `AgentEvent` type
+  fails the typecheck until it is handled.
+
+In `App`, anything that runs after an `await` (compact, transcribe, title, breakdown, a
+failed send) must capture the session id before awaiting and pass it back, never use
+`sessionId` of a later render, or it would write into whichever session is on screen by then.
+
+- **Main process.** [`TurnRegistry`](../src/main/agent/turns.ts) maps session id to the
+  turn's `AbortController` and `InfluenceChannel`. `agent:send` replaces only a stale turn
+  of the same session. The four prompt kinds (tool approval, step limit, `ask_napkin`,
+  `create_pitcher` proposal) live in `PromptBroker`s that remember which session asked, so
+  `cancelSession(id)` declines only that session's prompts while `cancelAllTurns()` (reload,
+  crash, force stop) declines everything. The Pitcher scheduler waits while any turn runs.
+  Pitcher pours are not forwarded on `agent:event`: a pour's `done` would otherwise be taken
+  by an open chat as its own.
+- **Persistence.** A session is written when its turn settles and its saved content changed
+  (`revision`), whichever session is on screen, and a new session's first turn is saved when
+  it starts so it is already in History while it runs. Sessions loaded from disk count as
+  saved, so viewing one doesn't bump its timestamp. A suggested title is requested for every
+  session, not only the one on screen.
+- **Prompts from a background session** stay parked in that session (`needsInput`); the
+  History list and button show `sessionStatus` (`needs-input`, `running`, `unseen`) via
+  `otherSessions`, and the prompt is shown when the session is opened. A turn clears its
+  prompts when it ends.
+- **Spoken replies** (`audio` events) play only when their session is the one on screen
+  (`activeIdRef`).
+- **What is still shared.** The Lemonade server runs the model with one slot by default
+  (`--parallel 1`), so concurrent sessions take turns at the model, and MCP servers are
+  single instances (one Playwright browser, one `memory` graph). The approval allow-list
+  (`sessionAllow`) and the **Allow all** mode are app-wide.
+- Tests: [`test/turns.test.ts`](../test/turns.test.ts) (per-session cancel, prompts) and
+  [`test/sessions.test.ts`](../test/sessions.test.ts) (an event for one session never changes
+  another, for every event type).
+
 # Influencing a running turn
 
 The composer stays enabled while a turn runs. Messages sent then go through the
-`agent:influence` IPC (`influenceMessage` in the preload bridge) into an
-[`InfluenceChannel`](../src/main/agent/influence.ts), one per interactive turn (created in
-the `agent:send` handler in [`src/main/index.ts`](../src/main/index.ts); Pitcher
-pours get none, so scheduled runs can't be influenced).
+`agent:influence` IPC (`influenceMessage(sessionId, ...)` in the preload bridge) into the
+[`InfluenceChannel`](../src/main/agent/influence.ts) of that session's turn (one per
+interactive turn, created by `TurnRegistry.begin` in the `agent:send` handler in
+[`src/main/index.ts`](../src/main/index.ts); Pitcher pours get none, so scheduled runs can't
+be influenced).
 
 - **Influence (Enter).** `Agent.run` drains the channel at the top of each loop
   iteration, when every earlier tool call already has its result, and appends
@@ -108,34 +161,108 @@ pours get none, so scheduled runs can't be influenced).
   the influence. When no completion is in flight (a tool is running, or a prompt is
   open) it degrades to a normal influence. A real Stop aborts the run signal and ends
   the turn as before.
-- **Hand-back.** `agent:influence` returns false once the turn is over or stopped. The
-  renderer also restores any influence still queued when `done` arrives (including
-  after Stop) to the composer, so typed text is never lost.
+- **After done (Alt+Enter, or hold 🍋 → "Queue until done").** `InfluenceMode` is
+  `'step' | 'interrupt' | 'followup'`. A follow-up goes into a separate list in the
+  channel, so `hasPending()` and the unfinished-plan nudge ignore it. When the model
+  gives a final answer (and the plan nudge has not fired), `Agent.run` shows the
+  answer, calls `promoteFollowUps()` and loops; `applyInfluences` then adds it as a
+  plain user message (no `wrapInfluence`, it is a new request, not a change of
+  direction). Nothing promotes follow-ups on Stop, errors, step-limit or other early
+  exits, so they stay queued and the reducer hands them back like any other influence.
+  The hold gesture lives in the composer (`startQueueHold`, `QUEUE_HOLD_MS`).
+- **Hand-back.** `agent:influence` returns false once that session's turn is over or
+  stopped. The reducer also restores any influence still queued when `done` arrives
+  (including after Stop) to that session's composer draft, so typed text is never lost.
 - A `history_compacted` event already contains the influences applied so far, so the
-  renderer clears its per-turn `collected` list when it adopts it.
+  reducer clears the turn's `collected` list when it adopts it.
 - Tests: [`test/agent-influence.test.ts`](../test/agent-influence.test.ts).
 
 # Stopping inference
 
-The chat transcript and its Stop button live in the renderer, but the agent turn
-runs in the main process, so a window reload or renderer crash used to leave a turn
+The chat transcripts and their Stop buttons live in the renderer, but the agent turns
+run in the main process, so a window reload or renderer crash used to leave a turn
 generating with nothing on screen to stop it.
 
-- **Orphan guard.** `cancelAgentTurn()` in [`src/main/index.ts`](../src/main/index.ts)
-  aborts the running turn and unblocks every pending approval, step-limit,
-  clarification and pitcher prompt. `abortOrphanedTurn()` calls it on a main-frame
-  navigation (reload) and on `render-process-gone`, and `agent:send` calls it so a
-  new turn can never leak an old one. Pitcher pours are headless and keep running.
+- **Stop is per session.** The composer's Stop button sends `agent:cancel` with the session
+  id; `cancelSession()` in [`src/main/index.ts`](../src/main/index.ts) aborts that session's
+  turn and declines only its pending approval, step-limit, clarification and pitcher
+  prompts. Other running sessions are untouched.
+- **Orphan guard.** `cancelAllTurns()` does the same for every session.
+  `abortOrphanedTurn()` calls it on a main-frame navigation (reload) and on
+  `render-process-gone`, since the sessions they reported to are gone. `agent:send` only
+  cancels a stale turn of the *same* session, so a new turn can never leak an old one.
+  Pitcher pours are headless and keep running.
 - **Force stop.** The "Server online" popover (`ServerActivitySection` in
   [`App.tsx`](../src/renderer/App.tsx)) polls `agent:server-activity`
   (`LemonadeClient.getActivity`, from `is_busy` / `is_streaming` in `/health`) and
-  offers **Stop inference** (`agent:force-stop`). That aborts the agent turn, any
+  offers **Stop inference** (`agent:force-stop`). That aborts every session's turn, any
   transcription, running pours and every chat stream in `LemonadeClient.liveStreams`
   (`abortInference`), then re-reads `/health` and reports what is still busy.
 - Lemonade has no per-request cancel endpoint: dropping the HTTP stream is the stop.
   A model that stays busy (another client's request) can only be cut off with
   `/unload`, which the Models panel offers for loaded and active models alike.
 - Tests: `force stop` in [`test/lemonade-client.test.ts`](../test/lemonade-client.test.ts).
+
+# Failure recovery
+
+The agent loop ([`loop.ts`](../src/main/agent/loop.ts)) tries to recover from failures
+instead of ending the turn, and only gives up after a bounded number of attempts.
+
+- **Model-call failures.** `chatWithRetry` wraps every completion. `classifyModelFailure`
+  marks an error as `parse` (the server rejected the model's own tool-call JSON, e.g.
+  `Failed to parse tool call arguments as JSON`) or `transient` (5xx/408/429, dropped
+  connection, no choices). A parse failure is retried at once after a corrective user
+  message; a transient one after `retryBackoffMs`. Each retry emits an `agent_retry`
+  event (shown as a warning). After `MAX_MODEL_ATTEMPTS` (3) it raises an error that
+  says so. Aborts, interrupts, auth errors, context overflow (handled by
+  `chatWithOverflowRetry`) and unavailable models are never retried.
+- **Malformed tool arguments.** `executeCall` no longer runs a tool on `{}` when the
+  arguments aren't valid JSON; the model gets a tool result explaining the problem.
+- **Failing tools.** Failed tool results carry a hint to diagnose and change approach.
+  After `MAX_TOOL_FAILURE_STREAK` (3) consecutive turns where every real tool call
+  failed (denials and built-in tools don't count; any success resets it), the model is
+  told to stop and the next completion is sent without tools so it explains what went
+  wrong to the user.
+- Tests: [`test/agent-recovery.test.ts`](../test/agent-recovery.test.ts).
+
+# Busy indicator and notifications
+
+While the agent works, the taskbar/dock icon shows it. `BusyIndicator` in
+[`src/main/busy.ts`](../src/main/busy.ts) is reference-counted: each interactive turn
+(`agent:send`) and each Pitcher pour (`pourPitcher`) holds a token from `begin()`, and
+everything stops when the last one is released, including after Stop, an error or a
+reload.
+
+- **Windows / macOS:** an indeterminate progress bar (`setProgressBar(2)`) plus the
+  awning animation: the 8 frames in `resources/busy/` (made by `npm run icons`,
+  see [`scripts/generate-icon.mjs`](../scripts/generate-icon.mjs)) swapped via
+  `setIcon` / `dock.setIcon`.
+- **Ubuntu:** the dock icon comes from the `.desktop` file and can't change at runtime,
+  so it gets a swept progress bar and a running-task count through the Unity launcher
+  API (needs the `desktopName` match, see `linux-desktop.ts`). That API has no
+  indeterminate mode and hides the bar at exactly 0 and 1, so the sweep stays inside.
+- **Notifications:** `notifyWhenAway()` raises a desktop notification when a turn or
+  pour finishes (or fails) while no app window is focused; clicking it focuses the
+  window. A user Stop never notifies.
+- Tests: [`test/busy.test.ts`](../test/busy.test.ts).
+
+# Thinking toggle
+
+The **Thinking** button in the footer status bar (between the context usage badge and the
+monitor pill) turns the model's reasoning phase on or off live, with no model reload.
+
+- **Request.** While off, `LemonadeClient.chat` adds `chat_template_kwargs:
+  { enable_thinking: false }` to the completion; while on, it sends nothing so the
+  model's own default (and any server-level `--chat-template-kwargs`) stays in force.
+  Omni collections are never sent it: the server runs those itself.
+- **Plumbing.** `agent:get-thinking` / `agent:set-thinking` in
+  [`src/main/index.ts`](../src/main/index.ts) call `LemonadeClient.setEnableThinking` and
+  persist `enableThinking` in settings (dev: `config/settings.local.json`).
+  `LEMONADE_ENABLE_THINKING=false` is the initial default before the user picks.
+- **Scope.** It only affects models whose chat template understands `enable_thinking`
+  (e.g. Qwen3); others ignore it. Off roughly halves output tokens for tool-driven work
+  such as Playwright extraction, but leave it on for tasks that need judgment.
+- Tests: `chat() thinking toggle` in [`test/lemonade-client.test.ts`](../test/lemonade-client.test.ts).
 
 # Monitor
 

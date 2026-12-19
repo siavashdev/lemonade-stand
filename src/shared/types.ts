@@ -458,6 +458,10 @@ export interface PitcherProposal {
   allowedTools: string[]
 }
 
+/** When a message typed into a running turn takes effect: after the current step,
+ * right now (cutting the reply short), or once the agent has nothing left to do. */
+export type InfluenceMode = 'step' | 'interrupt' | 'followup'
+
 /** Streamed events the main process pushes to the renderer during a turn. */
 export type AgentEvent =
   | { type: 'assistant_text'; text: string }
@@ -518,6 +522,9 @@ export type AgentEvent =
   // The in-flight model completion was aborted by an interrupt. Its partial
   // reply is discarded; the renderer should settle any live reasoning preview.
   | { type: 'completion_interrupted' }
+  // A model call or the tool loop hit a recoverable failure and the agent is
+  // trying again (`attempt` of `max`). Display-only.
+  | { type: 'agent_retry'; attempt: number; max: number; reason: string }
   | { type: 'error'; message: string }
   | { type: 'done' }
 
@@ -611,14 +618,23 @@ export interface RendererApi {
   debug: boolean
   /** The OS the app runs on (`process.platform`), for platform-specific defaults. */
   platform: string
-  sendMessage(messages: ChatMessage[]): Promise<void>
-  /** Halt the in-flight agent turn started by `sendMessage`. */
-  cancelMessage(): void
-  /** Send an influence into the running turn to change its direction. It is applied
-   * at the agent's next step; with `interrupt` the in-flight model completion is
-   * also aborted so it applies immediately. Resolves false when no turn is
-   * running (the message was not accepted). */
-  influenceMessage(id: string, content: ChatMessage['content'], interrupt: boolean): Promise<boolean>
+  /** Run an agent turn for `sessionId`. Sessions run independently: several can
+   * have a turn in flight at once, and every event the turn produces is tagged
+   * with this id (see `onAgentEvent`). */
+  sendMessage(sessionId: string, messages: ChatMessage[]): Promise<void>
+  /** Halt the in-flight agent turn of one session. Other sessions keep running. */
+  cancelMessage(sessionId: string): void
+  /** Send a message into a session's running turn. By `mode` it is applied at the
+   * agent's next step ('step'), immediately by aborting the in-flight model
+   * completion ('interrupt'), or once the agent has fully finished ('followup').
+   * Resolves false when that session has no turn running (the message was not
+   * accepted). */
+  influenceMessage(
+    sessionId: string,
+    id: string,
+    content: ChatMessage['content'],
+    mode: InfluenceMode
+  ): Promise<boolean>
   /** Resolve the absolute filesystem path of a dropped/pasted `File`, so items
    * dragged from the OS can be handed to the agent's filesystem tools. Returns
    * an empty string when the file has no on-disk path (e.g. pasted image data). */
@@ -626,7 +642,9 @@ export interface RendererApi {
   listTools(): Promise<AgentTool[]>
   /** Playful "agent is working" phrases for the thinking indicator. */
   getThinkingPhrases(): Promise<string[]>
-  onAgentEvent(handler: (event: AgentEvent) => void): () => void
+  /** Subscribe to agent events. Every event names the session whose turn produced
+   * it, so the UI can route it to that session however many are running. */
+  onAgentEvent(handler: (sessionId: string, event: AgentEvent) => void): () => void
   /** Fires when a background reconnect sweep changes MCP server connectivity
    * (e.g. the Lemonade Gateway comes online after its server was started later),
    * so the UI can refresh server states and the agent's tool list. Returns an
@@ -691,6 +709,10 @@ export interface RendererApi {
   /** Set the reply-length cap (max_completion_tokens) live; 0 disables it.
    * Returns the refreshed context info reflecting the new cap. */
   setMaxCompletionTokens(tokens: number): Promise<ContextInfo>
+  /** Whether the model is allowed to think before answering. */
+  getThinking(): Promise<boolean>
+  /** Turn model thinking on or off live (no reload). Returns the effective state. */
+  setThinking(enabled: boolean): Promise<boolean>
   /** List models the Lemonade server knows about, for the model picker. */
   listModels(): Promise<ModelInfo[]>
   /** Load a model on the server and make it the app's active chat model.

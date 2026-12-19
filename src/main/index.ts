@@ -26,6 +26,7 @@ import type {
   ApprovalDecision,
   ChatMessage,
   ForceStopResult,
+  InfluenceMode,
   McpServerConfig,
   McpServerState,
   Napkin,
@@ -53,13 +54,16 @@ import {
   writeServers,
   writeSettings
 } from './config'
+import { BusyIndicator } from './busy'
+import { DEV_DESKTOP_ID, registerDevDesktopEntry } from './linux-desktop'
 import { LemonadeClient } from './lemonade/client'
 import { ServerLogStream } from './lemonade/logs'
 import { MonitorHub } from './lemonade/monitor'
 import { parseBackendTiming } from './lemonade/inference'
 import { McpManager } from './mcp/manager'
 import { Agent, type ApproveFn, type AskNapkinFn, type ContinueFn, type ProposePitcherFn } from './agent/loop'
-import { InfluenceChannel } from './agent/influence'
+import { PromptBroker, TurnRegistry } from './agent/turns'
+import { normalizeInfluenceMode } from './agent/influence'
 import { PitcherScheduler } from './pitcher/scheduler'
 import {
   deleteRecipe,
@@ -156,7 +160,8 @@ const lemonade = new LemonadeClient(
   config.model,
   config.contextSize,
   config.completionReserve,
-  config.maxCompletionTokens
+  config.maxCompletionTokens,
+  config.enableThinking
 )
 const mcp = new McpManager()
 const agent = new Agent(
@@ -193,39 +198,37 @@ const sessionAllow = new Set<string>()
 // whenever it changes.
 let bypassApprovals = false
 
-// In-flight approval prompts: id -> resolver. The agent loop awaits these;
-// the renderer resolves them via the 'agent:approve' channel.
-const pendingApprovals = new Map<string, (decision: ApprovalDecision) => void>()
+// Prompts the agent loops are blocked on, each tagged with the session whose turn
+// is waiting (so cancelling one session never answers another's). The renderer
+// resolves them by id: 'agent:approve' (tool approval), 'agent:continue'
+// (step-limit "keep going?"), 'agent:napkin-choice' (an ask_napkin clarifying
+// question) and 'agent:pitcher-proposal-result' (a create_pitcher proposal the
+// user reviews in a pre-filled editor). A cancelled prompt resolves as declined.
+const pendingApprovals = new PromptBroker<ApprovalDecision>('deny')
+const pendingLimits = new PromptBroker<boolean>(false)
+const pendingNapkinChoices = new PromptBroker<string>('')
+const pendingPitcherProposals = new PromptBroker<{ saved: boolean; name: string }>({
+  saved: false,
+  name: ''
+})
+const promptBrokers = [
+  pendingApprovals,
+  pendingLimits,
+  pendingNapkinChoices,
+  pendingPitcherProposals
+]
 
-// In-flight step-limit prompts: id -> resolver. When the agent exhausts its
-// step budget it asks the renderer whether to keep going; the reply arrives on
-// the 'agent:continue' channel.
-const pendingLimits = new Map<string, (cont: boolean) => void>()
-
-// In-flight napkin choice prompts: id -> resolver. When the agent asks a
-// multiple-choice clarifying question (ask_napkin), it blocks until the user
-// picks an option in the Napkin panel; the reply arrives on the
-// 'agent:napkin-choice' channel.
-const pendingNapkinChoices = new Map<string, (choiceId: string) => void>()
-
-// In-flight create_pitcher proposals: id -> resolver. The agent loop awaits
-// these while the user reviews a pre-filled Pitcher editor; the renderer
-// resolves via the 'agent:pitcher-proposal-result' channel.
-const pendingPitcherProposals = new Map<
-  string,
-  (result: { saved: boolean; name: string }) => void
->()
-
-// Abort handles for work the user can halt mid-flight. The renderer's stop
-// button signals these via the 'agent:cancel' / 'agent:cancel-transcribe'
-// channels so a long chat turn or transcription can be interrupted.
-let currentAgentAbort: AbortController | null = null
+// The interactive agent turns in flight, one per chat session. Sessions run
+// independently: each has its own abort handle and influence channel, and the
+// renderer's stop button / 'agent:cancel' targets one by id.
+const turns = new TurnRegistry()
+// Abort handle for a transcription the user can halt mid-flight via
+// 'agent:cancel-transcribe'.
 let currentTranscribeAbort: AbortController | null = null
-// Mid-turn messages for the interactive turn in flight (null between turns).
-let currentInfluence: InfluenceChannel | null = null
 
 // The main window, captured in createWindow(). Headless Pitcher pours use it to
-// mirror events to an open UI and to raise desktop notifications.
+// report their status to an open UI (pitcher:event) and to raise desktop
+// notifications.
 let mainWindow: BrowserWindow | null = null
 
 // Guards the periodic MCP reconnect sweep (see whenReady) so a slow attempt
@@ -246,6 +249,18 @@ function resolveIconPath(): string {
 // shortcut and cached taskbar icon.
 const APP_USER_MODEL_ID = app.isPackaged ? 'com.lemonadestand.app' : 'com.lemonadestand.app.dev'
 
+// Linux desktops match the window's app_id to a .desktop file to find its icon.
+// Packaged builds get theirs from electron-builder; dev runs get a hidden
+// per-user one under their own id, so they never collide with an installed copy.
+if (process.platform === 'linux' && !app.isPackaged) {
+  app.setDesktopName(`${DEV_DESKTOP_ID}.desktop`)
+  registerDevDesktopEntry({
+    execPath: process.execPath,
+    appPath: app.getAppPath(),
+    iconPath: resolveIconPath()
+  })
+}
+
 // Windows picks the taskbar button's icon from the window's AppUserModel
 // properties (and any Start Menu shortcut sharing the ID) before it falls back
 // to the window icon, so a stale association shows electron.exe's icon in dev
@@ -261,6 +276,73 @@ function applyWindowIcon(win: BrowserWindow): void {
   win.setIcon(image)
   if (process.platform === 'win32') {
     win.setAppDetails({ appId: APP_USER_MODEL_ID, appIconPath: iconPath, appIconIndex: 0 })
+  }
+}
+
+const busyFrameCache: Array<Electron.NativeImage | undefined> = []
+
+function busyFrameImage(index: number): Electron.NativeImage {
+  const cached = busyFrameCache[index]
+  if (cached) return cached
+  const base = app.isPackaged ? process.resourcesPath : app.getAppPath()
+  const image = nativeImage.createFromPath(join(base, 'resources', 'busy', `frame-${index}.png`))
+  busyFrameCache[index] = image
+  return image
+}
+
+// Taskbar/dock activity indicator, held open by each interactive turn and each
+// Pitcher pour (see BusyIndicator).
+const busy = new BusyIndicator(
+  {
+    setProgress: (value) => {
+      for (const w of BrowserWindow.getAllWindows()) w.setProgressBar(value)
+    },
+    setFrame: (index) => {
+      const image =
+        index === null ? nativeImage.createFromPath(resolveIconPath()) : busyFrameImage(index)
+      if (image.isEmpty()) return
+      if (process.platform === 'darwin') app.dock?.setIcon(image)
+      // Ubuntu's dock icon comes from the .desktop file and can't change at runtime.
+      else if (process.platform === 'win32') {
+        for (const w of BrowserWindow.getAllWindows()) w.setIcon(image)
+      }
+    },
+    setBadge: (count) => {
+      if (process.platform === 'linux') app.setBadgeCount(count)
+    }
+  },
+  process.platform
+)
+
+// Kept referenced until dismissed so a click can't be lost to garbage collection.
+const liveNotifications = new Set<Notification>()
+
+// Desktop notification for finished work, raised only when none of the app's
+// windows has focus (someone watching the window already sees the result).
+// One-line, length-capped preview of an assistant reply for a notification body.
+function summarize(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > 120 ? `${flat.slice(0, 117)}…` : flat
+}
+
+function notifyWhenAway(title: string, body: string): void {
+  if (BrowserWindow.getFocusedWindow() || !Notification.isSupported()) return
+  try {
+    const note = new Notification({ title, body, icon: resolveIconPath() })
+    const forget = (): void => void liveNotifications.delete(note)
+    note.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+        mainWindow.focus()
+      }
+      forget()
+    })
+    note.on('close', forget)
+    liveNotifications.add(note)
+    note.show()
+  } catch (err) {
+    console.error('[notify] could not raise a notification:', err)
   }
 }
 
@@ -890,6 +972,15 @@ ipcMain.handle('agent:set-max-completion-tokens', async (_event, tokens: number)
   return lemonade.getContextInfo()
 })
 
+// Model thinking on/off. Applies live to the next completion and persists like
+// the other UI choices, so it survives restarts.
+ipcMain.handle('agent:get-thinking', () => lemonade.thinkingEnabled)
+ipcMain.handle('agent:set-thinking', (_event, enabled: boolean) => {
+  lemonade.setEnableThinking(enabled)
+  writeSettings(appPath, { enableThinking: lemonade.thinkingEnabled })
+  return lemonade.thinkingEnabled
+})
+
 // Models the server knows about, for the model picker.
 ipcMain.handle('agent:list-models', () => lemonade.listModels())
 
@@ -935,11 +1026,7 @@ ipcMain.handle('agent:delete-model', async (_event, id: string) => {
 // Renderer's answer to a tool_approval_request. Resolving the stored promise
 // unblocks the agent loop.
 ipcMain.on('agent:approve', (_event, id: string, decision: ApprovalDecision) => {
-  const resolve = pendingApprovals.get(id)
-  if (resolve) {
-    pendingApprovals.delete(id)
-    resolve(decision)
-  }
+  pendingApprovals.answer(id, decision)
 })
 
 // Set the "Allow all" permission mode. The renderer sends the user's persisted
@@ -1000,21 +1087,13 @@ ipcMain.handle('explorer:open-folder', async (_event, folderPath: string) => {
 // Renderer's answer to a step_limit_request: true to grant another step budget,
 // false to stop. Resolving the stored promise unblocks the agent loop.
 ipcMain.on('agent:continue', (_event, id: string, cont: boolean) => {
-  const resolve = pendingLimits.get(id)
-  if (resolve) {
-    pendingLimits.delete(id)
-    resolve(cont)
-  }
+  pendingLimits.answer(id, cont)
 })
 
 // Renderer's answer to a napkin_choice_request: the id of the option the user
 // picked. Resolving the stored promise unblocks the agent loop.
 ipcMain.on('agent:napkin-choice', (_event, id: string, choiceId: string) => {
-  const resolve = pendingNapkinChoices.get(id)
-  if (resolve) {
-    pendingNapkinChoices.delete(id)
-    resolve(choiceId)
-  }
+  pendingNapkinChoices.answer(id, choiceId)
 })
 
 // Renderer's answer to a pitcher_proposal_request: whether the user saved the
@@ -1022,11 +1101,7 @@ ipcMain.on('agent:napkin-choice', (_event, id: string, choiceId: string) => {
 ipcMain.on(
   'agent:pitcher-proposal-result',
   (_event, id: string, result: { saved: boolean; name: string }) => {
-    const resolve = pendingPitcherProposals.get(id)
-    if (resolve) {
-      pendingPitcherProposals.delete(id)
-      resolve(result)
-    }
+    pendingPitcherProposals.answer(id, result)
   }
 )
 
@@ -1070,6 +1145,8 @@ function describeEvent(e: AgentEvent): string {
       return `history_compacted messages=${e.messages.length}`
     case 'influence_applied':
       return `influence_applied id=${e.id}`
+    case 'agent_retry':
+      return `agent_retry ${e.attempt}/${e.max} ${e.reason}`
     case 'error':
       return `error ${e.message}`
     case 'done':
@@ -1079,12 +1156,25 @@ function describeEvent(e: AgentEvent): string {
   }
 }
 
-ipcMain.handle('agent:send', async (event, messages: ChatMessage[]) => {
-  // A turn still registered here has lost its owner (the renderer only sends
-  // when it is idle), so stop it rather than let it run on unseen.
-  if (cancelAgentTurn()) console.warn('[agent] aborted a stale turn before starting a new one')
+// Short, stable tag for a session in log lines, so interleaved output from
+// several running sessions can be told apart.
+function sessionTag(sessionId: string): string {
+  return `#${sessionId.slice(0, 8)}`
+}
+
+ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMessage[]) => {
+  if (typeof sessionId !== 'string' || !sessionId) {
+    throw new Error('agent:send needs the id of the session the turn belongs to')
+  }
+  const tag = sessionTag(sessionId)
+  // Sessions run independently, so only a turn of *this* session can be stale. One
+  // still registered here has lost its owner (the renderer only sends when the
+  // session is idle), so stop it rather than let it run on unseen.
+  if (cancelSession(sessionId)) console.warn(`[agent] ${tag} aborted a stale turn before starting a new one`)
+  // Every event carries its session id so the renderer files it under the right
+  // conversation, however many are running.
   const send = (agentEvent: AgentEvent): void => {
-    if (!event.sender.isDestroyed()) event.sender.send('agent:event', agentEvent)
+    if (!event.sender.isDestroyed()) event.sender.send('agent:event', sessionId, agentEvent)
   }
 
   // Wrap the emit so a final assistant turn is also synthesized to speech when
@@ -1092,14 +1182,18 @@ ipcMain.handle('agent:send', async (event, messages: ChatMessage[]) => {
   // blocks the loop, and a TTS failure only logs.
   // TTS is on. Fire-and-forget: playback lags the text slightly but never
   // blocks the loop, and a TTS failure only logs.
+  let finalText = ''
+  let failure: string | null = null
   const emit = (agentEvent: AgentEvent): void => {
     send(agentEvent)
+    if (agentEvent.type === 'assistant_text') finalText = agentEvent.text
+    if (agentEvent.type === 'error') failure = agentEvent.message
     // Failures always reach the log (not just in debug), so the viewer can
     // explain why a turn ended in an error.
-    if (agentEvent.type === 'error') console.error(`[agent] ${agentEvent.message}`)
+    if (agentEvent.type === 'error') console.error(`[agent] ${tag} ${agentEvent.message}`)
     // Trace every agent event to the log (when debug is on) so a run can be
     // reconstructed from the log file: tool calls, plan updates, budget, etc.
-    debugLog(`[agent] ${describeEvent(agentEvent)}`)
+    debugLog(`[agent] ${tag} ${describeEvent(agentEvent)}`)
     if (agentEvent.type === 'assistant_text') {
       debugLog(
         `[tts] assistant_text: speakEnabled=${speakEnabled} textLen=${agentEvent.text.trim().length}`
@@ -1122,21 +1216,17 @@ ipcMain.handle('agent:send', async (event, messages: ChatMessage[]) => {
   // Approve callback: auto-allow when approval is disabled, the session is
   // bypassing approvals, or the tool was already "always allowed"; otherwise
   // prompt the renderer and await a reply.
-  const approve: ApproveFn = ({ server, tool, qualified, args }) => {
-    if (!config.requireApproval || bypassApprovals || sessionAllow.has(qualified))
-      return Promise.resolve(true)
+  const approve: ApproveFn = async ({ server, tool, qualified, args }) => {
+    if (!config.requireApproval || bypassApprovals || sessionAllow.has(qualified)) return true
     const id = randomUUID()
+    const answer = pendingApprovals.ask(id, sessionId)
     send({ type: 'tool_approval_request', id, server, tool, args })
-    return new Promise<boolean>((resolve) => {
-      pendingApprovals.set(id, (decision) => {
-        if (decision === 'always') {
-          sessionAllow.add(qualified)
-          resolve(true)
-        } else {
-          resolve(decision === 'approve')
-        }
-      })
-    })
+    const decision = await answer
+    if (decision === 'always') {
+      sessionAllow.add(qualified)
+      return true
+    }
+    return decision === 'approve'
   }
 
   // Step-limit callback: prompt the renderer when the agent runs out of its
@@ -1145,20 +1235,18 @@ ipcMain.handle('agent:send', async (event, messages: ChatMessage[]) => {
   const onLimit: ContinueFn = (steps) => {
     if (bypassApprovals) return Promise.resolve(true)
     const id = randomUUID()
+    const answer = pendingLimits.ask(id, sessionId)
     send({ type: 'step_limit_request', id, steps })
-    return new Promise<boolean>((resolve) => {
-      pendingLimits.set(id, resolve)
-    })
+    return answer
   }
 
   // Napkin-choice callback: prompt the renderer with a multiple-choice question
   // (rendered in the Napkin panel) and await the id of the option the user picks.
   const askNapkin: AskNapkinFn = ({ title, prompt, choices }) => {
     const id = randomUUID()
+    const answer = pendingNapkinChoices.ask(id, sessionId)
     send({ type: 'napkin_choice_request', id, title, prompt, choices })
-    return new Promise<string>((resolve) => {
-      pendingNapkinChoices.set(id, resolve)
-    })
+    return answer
   }
 
   // Propose-pitcher callback: open a pre-filled Pitcher editor in the renderer
@@ -1166,77 +1254,91 @@ ipcMain.handle('agent:send', async (event, messages: ChatMessage[]) => {
   // pours never get it , so a scheduled task can't create more scheduled tasks.
   const proposePitcher: ProposePitcherFn = (draft) => {
     const id = randomUUID()
+    const answer = pendingPitcherProposals.ask(id, sessionId)
     send({ type: 'pitcher_proposal_request', id, draft })
-    return new Promise<{ saved: boolean; name: string }>((resolve) => {
-      pendingPitcherProposals.set(id, resolve)
-    })
+    return answer
   }
 
-  const abort = new AbortController()
-  currentAgentAbort = abort
-  const influence = new InfluenceChannel()
-  currentInfluence = influence
+  const { turn } = turns.begin(sessionId)
+  const releaseBusy = busy.begin()
   try {
     await agent.run(
       messages,
       emit,
       approve,
-      abort.signal,
+      turn.abort.signal,
       onLimit,
       askNapkin,
       proposePitcher,
-      influence
+      turn.influence
     )
+    // A Stop is the user's own doing, so it never notifies.
+    if (!turn.abort.signal.aborted) {
+      if (failure) notifyWhenAway('Lemonade Stand: task failed', summarize(failure))
+      else notifyWhenAway('Lemonade Stand: task complete', summarize(finalText) || 'Your reply is ready.')
+    }
   } finally {
-    if (currentAgentAbort === abort) currentAgentAbort = null
-    if (currentInfluence === influence) currentInfluence = null
+    releaseBusy()
+    turns.end(turn)
   }
 })
 
-// Renderer's influence input: a message typed while the turn is running. Queued for
-// the agent's next step, or, with `interrupt`, also cuts short the model call in
-// flight. False when no turn is running so the renderer can keep the text.
+// Renderer's influence input: a message typed while a session's turn is running.
+// Queued for the agent's next step, cuts short the model call in flight
+// ('interrupt'), or waits until the agent has finished ('followup'). False when
+// that session has no turn running so the renderer can keep the text.
 ipcMain.handle(
   'agent:influence',
-  (_event, id: string, content: ChatMessage['content'], interrupt: boolean) => {
-    if (!currentInfluence || currentAgentAbort?.signal.aborted) return false
-    const interrupted = currentInfluence.push({ id, content }, interrupt === true)
-    debugLog(`[agent] influence queued interrupt=${interrupt === true} interrupted=${interrupted}`)
+  (
+    _event,
+    sessionId: string,
+    id: string,
+    content: ChatMessage['content'],
+    mode: InfluenceMode
+  ) => {
+    const turn = turns.get(sessionId)
+    if (!turn || turn.abort.signal.aborted) return false
+    const interrupted = turn.influence.push({ id, content }, normalizeInfluenceMode(mode))
+    debugLog(
+      `[agent] ${sessionTag(sessionId)} influence queued mode=${normalizeInfluenceMode(mode)} interrupted=${interrupted}`
+    )
     return true
   }
 )
 
-// Renderer's stop button: halt the running agent turn. Aborting only flips the
-// signal, which the loop checks between steps , but if the turn is parked on a
-// pending approval prompt it would never reach that check. So also drain any
-// in-flight approvals, resolving each as a denial, to unblock the awaited
-// `approve(...)` call so the loop can observe the abort and stop.
-ipcMain.on('agent:cancel', () => {
-  cancelAgentTurn()
+// Renderer's stop button: halt one session's running agent turn. Aborting only
+// flips the signal, which the loop checks between steps , but if the turn is
+// parked on a pending prompt it would never reach that check. So also decline
+// that session's prompts (approvals deny, the rest answer "no"), to unblock the
+// awaited call so the loop can observe the abort and stop. Other sessions'
+// turns and prompts are left alone.
+ipcMain.on('agent:cancel', (_event, sessionId: string) => {
+  cancelSession(sessionId)
 })
 
-function cancelAgentTurn(): boolean {
-  const running = currentAgentAbort !== null
-  currentAgentAbort?.abort()
-  for (const resolve of pendingApprovals.values()) resolve('deny')
-  pendingApprovals.clear()
-  // Unblock any turn parked on a clarification or a pitcher proposal so the loop
-  // can observe the abort and stop instead of hanging on user input.
-  for (const resolve of pendingNapkinChoices.values()) resolve('')
-  pendingNapkinChoices.clear()
-  for (const resolve of pendingPitcherProposals.values()) resolve({ saved: false, name: '' })
-  pendingPitcherProposals.clear()
-  for (const resolve of pendingLimits.values()) resolve(false)
-  pendingLimits.clear()
+function cancelSession(sessionId: string): boolean {
+  const running = turns.cancel(sessionId)
+  for (const broker of promptBrokers) broker.cancel(sessionId)
   return running
 }
 
-// The chat transcript and its Stop button live in the renderer, so a reload or
-// crash leaves a running turn with nobody to report to and no way to stop it
-// (the server keeps generating with the fans spinning). Abort it, and any
+// Every session's turn and prompt, for when nobody is left to report to.
+// Returns how many turns were running.
+function cancelAllTurns(): number {
+  const running = turns.cancelAll()
+  for (const broker of promptBrokers) broker.cancelAll()
+  return running
+}
+
+// The chat transcripts and their Stop buttons live in the renderer, so a reload
+// or crash leaves running turns with nobody to report to and no way to stop them
+// (the server keeps generating with the fans spinning). Abort them all, and any
 // transcription, when that happens.
 function abortOrphanedTurn(reason: string): void {
-  if (cancelAgentTurn()) console.warn(`[agent] aborted the running turn: ${reason}`)
+  const running = cancelAllTurns()
+  if (running > 0) {
+    console.warn(`[agent] aborted ${running} running turn${running === 1 ? '' : 's'}: ${reason}`)
+  }
   currentTranscribeAbort?.abort()
 }
 
@@ -1246,11 +1348,12 @@ ipcMain.handle('agent:server-activity', () => lemonade.getActivity())
 
 // Force stop from the "Server online" popover. Unlike the composer's Stop
 // button this needs no live conversation: it works after a window reload has
-// wiped the UI state while the turn kept running in this process. Aborts the
-// agent turn, any transcription and running pours, then every chat stream still
-// open on the client, and reports what the server still shows as busy.
+// wiped the UI state while turns kept running in this process. Aborts every
+// session's agent turn, any transcription and running pours, then every chat
+// stream still open on the client, and reports what the server still shows as
+// busy.
 ipcMain.handle('agent:force-stop', async (): Promise<ForceStopResult> => {
-  let aborted = cancelAgentTurn() ? 1 : 0
+  let aborted = cancelAllTurns()
   if (currentTranscribeAbort) {
     currentTranscribeAbort.abort()
     aborted++
@@ -1297,6 +1400,15 @@ const POUR_TIMEOUT_MS = 5 * 60_000
 // vanishing. A desktop notification is raised when the window isn't focused, and
 // a bounded retry guards against a flaky local model.
 async function pourPitcher(p: Pitcher): Promise<PitcherRunResult> {
+  const releaseBusy = busy.begin()
+  try {
+    return await runPour(p)
+  } finally {
+    releaseBusy()
+  }
+}
+
+async function runPour(p: Pitcher): Promise<PitcherRunResult> {
   // Clear any stale cancel flag from a prior pour of this Pitcher so a Stop that
   // landed just as the last run finished can't wrongly mark this fresh run.
   cancelledPours.delete(p.id)
@@ -1340,8 +1452,8 @@ async function pourPitcher(p: Pitcher): Promise<PitcherRunResult> {
       entries.push({ kind: 'error', text: e.message })
       console.error(`[pitcher] "${p.name}": ${e.message}`)
     }
-    // Mirror to the window if the user happens to be watching.
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('agent:event', e)
+    // Deliberately not forwarded to the chat: a pour is headless, and its events
+    // (a 'done' above all) would be taken by an open conversation as its own.
   }
 
   // Whitelist approve: allow iff the qualified tool is explicitly permitted.
@@ -1511,22 +1623,9 @@ async function pourPitcher(p: Pitcher): Promise<PitcherRunResult> {
   // No desktop notification for a user-initiated Stop , they're right here and
   // already know they stopped it. Guarded so a notification failure can't skip
   // the finished event below.
-  if (!stopped && mainWindow && !mainWindow.isFocused() && Notification.isSupported()) {
-    try {
-      new Notification(
-        failed
-          ? {
-              title: `Pitcher failed: ${p.name}`,
-              body: error ?? 'Open the run to see what happened.'
-            }
-          : {
-              title: `Fresh pour: ${p.name}`,
-              body: finalText.slice(0, 120) || 'Ready in your history.'
-            }
-      ).show()
-    } catch (err) {
-      console.error(`[pitcher] failed to raise notification for "${p.name}":`, err)
-    }
+  if (!stopped) {
+    if (failed) notifyWhenAway(`Pitcher failed: ${p.name}`, error ?? 'Open the run to see what happened.')
+    else notifyWhenAway(`Fresh pour: ${p.name}`, finalText.slice(0, 120) || 'Ready in your history.')
   }
 
   emitPitcher({ type: 'pitcher_finished', id: p.id, ok: !failed, sessionId, error, stopped })
@@ -1537,7 +1636,7 @@ const scheduler = new PitcherScheduler(
   appPath,
   (p) => pourPitcher(p).then(() => undefined),
   // "busy" = an interactive agent turn is in flight; never pour over the user.
-  () => currentAgentAbort !== null
+  () => turns.active > 0
 )
 
 ipcMain.handle('pitcher:list', () => readPitchers(appPath))

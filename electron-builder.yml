@@ -53,6 +53,10 @@ mac:
 linux:
   icon: resources/icon.png
   category: Development
+  # Name the .desktop file and its StartupWMClass after package.json's
+  # desktopName, which is the app_id Electron reports, so the desktop can map
+  # the running window to this entry's icon.
+  syncDesktopName: true
   target:
     - AppImage
 

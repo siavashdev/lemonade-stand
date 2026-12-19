@@ -24,16 +24,16 @@ const api: RendererApi = {
   // The OS the app runs on, so the Pantry can show platform-specific defaults.
   platform: process.platform,
 
-  sendMessage(messages: ChatMessage[]): Promise<void> {
-    return ipcRenderer.invoke('agent:send', messages)
+  sendMessage(sessionId: string, messages: ChatMessage[]): Promise<void> {
+    return ipcRenderer.invoke('agent:send', sessionId, messages)
   },
 
-  cancelMessage(): void {
-    ipcRenderer.send('agent:cancel')
+  cancelMessage(sessionId: string): void {
+    ipcRenderer.send('agent:cancel', sessionId)
   },
 
-  influenceMessage(id, content, interrupt): Promise<boolean> {
-    return ipcRenderer.invoke('agent:influence', id, content, interrupt)
+  influenceMessage(sessionId, id, content, mode): Promise<boolean> {
+    return ipcRenderer.invoke('agent:influence', sessionId, id, content, mode)
   },
 
   getPathForFile(file: File): string {
@@ -52,8 +52,9 @@ const api: RendererApi = {
     return ipcRenderer.invoke('agent:thinking-phrases')
   },
 
-  onAgentEvent(handler: (event: AgentEvent) => void): () => void {
-    const listener = (_event: unknown, payload: AgentEvent): void => handler(payload)
+  onAgentEvent(handler: (sessionId: string, event: AgentEvent) => void): () => void {
+    const listener = (_event: unknown, sessionId: string, payload: AgentEvent): void =>
+      handler(sessionId, payload)
     ipcRenderer.on('agent:event', listener)
     return () => ipcRenderer.removeListener('agent:event', listener)
   },
@@ -142,6 +143,14 @@ const api: RendererApi = {
 
   setMaxCompletionTokens(tokens: number) {
     return ipcRenderer.invoke('agent:set-max-completion-tokens', tokens)
+  },
+
+  getThinking(): Promise<boolean> {
+    return ipcRenderer.invoke('agent:get-thinking')
+  },
+
+  setThinking(enabled: boolean): Promise<boolean> {
+    return ipcRenderer.invoke('agent:set-thinking', enabled)
   },
 
   listModels() {
