@@ -1,0 +1,485 @@
+// The chat sessions the user is running side by side, as one pure reducer.
+//
+// Every session owns its own transcript, model history, plan, prompts and
+// composer draft. Events from the main process arrive tagged with the session
+// whose turn produced them and are applied to that session only, so a turn that
+// keeps running while another session is on screen can never write into it.
+// Which session is on screen is just `activeId`.
+//
+// No React or `window` in here: it is unit-tested in plain Node.
+
+import type {
+  AgentEvent,
+  ChatMessage,
+  ContextBreakdown,
+  InfluenceMode,
+  MessageAttachment,
+  Napkin,
+  NapkinChoice,
+  PitcherProposal,
+  PlanStep,
+  StoredSession,
+  TranscriptEntry
+} from '@shared/types'
+
+/** A tool call awaiting the user's approval decision. */
+export interface PendingApproval {
+  id: string
+  server: string
+  tool: string
+  args: unknown
+}
+
+/** A message the user sent while the agent was mid-turn. It sits in the composer's
+ * queue until the agent folds it in (or the turn ends and it is handed back). */
+export interface QueuedInfluence {
+  id: string
+  text: string
+  attachments?: MessageAttachment[]
+  content: ChatMessage['content']
+  mode: InfluenceMode
+}
+
+/** What is typed into a session's composer but not sent yet. */
+export interface Draft {
+  input: string
+  attachments: MessageAttachment[]
+  recipeIds: string[]
+}
+
+export interface SessionRuntime {
+  id: string
+  /** The model-suggested title. Empty until one arrives; the saved file then
+   * falls back to the start of the first message. */
+  title: string
+  createdAt: number
+  /** The visual transcript. */
+  entries: TranscriptEntry[]
+  /** The model-facing messages from finished turns. */
+  history: ChatMessage[]
+  /** A turn is running. */
+  busy: boolean
+  /** Messages the running turn has produced so far; added to `history` when it ends. */
+  collected: ChatMessage[]
+  plan: PlanStep[] | null
+  napkin: Napkin | null
+  napkinChoice: { id: string; title: string; prompt: string; choices: NapkinChoice[] } | null
+  pitcherProposal: { id: string; draft: PitcherProposal } | null
+  approvals: PendingApproval[]
+  stepLimit: { id: string; steps: number } | null
+  queued: QueuedInfluence[]
+  breakdown: ContextBreakdown | null
+  draft: Draft
+  /** Finished while another session was on screen, and not looked at since. */
+  unseen: boolean
+  /** Bumped whenever the saved content (transcript, history, title) changes. */
+  revision: number
+}
+
+export interface SessionsState {
+  /** The session on screen. */
+  activeId: string
+  byId: Record<string, SessionRuntime>
+}
+
+export type SessionStatus = 'needs-input' | 'running' | 'unseen' | 'idle'
+
+export function createRuntime(id: string, createdAt: number = Date.now()): SessionRuntime {
+  return {
+    id,
+    title: '',
+    createdAt,
+    entries: [],
+    history: [],
+    busy: false,
+    collected: [],
+    plan: null,
+    napkin: null,
+    napkinChoice: null,
+    pitcherProposal: null,
+    approvals: [],
+    stepLimit: null,
+    queued: [],
+    breakdown: null,
+    draft: { input: '', attachments: [], recipeIds: [] },
+    unseen: false,
+    revision: 0
+  }
+}
+
+/** Bring a saved conversation back as an idle, up-to-date session. */
+export function runtimeFromStored(session: StoredSession): SessionRuntime {
+  return {
+    ...createRuntime(session.id, session.createdAt),
+    title: session.title,
+    entries: settleReasoning(session.entries ?? []),
+    history: session.history ?? []
+  }
+}
+
+export function initSessions(id: string): SessionsState {
+  return { activeId: id, byId: { [id]: createRuntime(id) } }
+}
+
+/** True when the session holds a question the agent is blocked on. */
+export function needsInput(s: SessionRuntime): boolean {
+  return (
+    s.approvals.length > 0 ||
+    s.stepLimit !== null ||
+    s.napkinChoice !== null ||
+    s.pitcherProposal !== null
+  )
+}
+
+export function sessionStatus(s: SessionRuntime): SessionStatus {
+  if (needsInput(s)) return 'needs-input'
+  if (s.busy) return 'running'
+  if (s.unseen) return 'unseen'
+  return 'idle'
+}
+
+/** What the other sessions (not the one on screen) are up to, for the History badge. */
+export function otherSessions(state: SessionsState): Record<SessionStatus, number> {
+  const counts: Record<SessionStatus, number> = { 'needs-input': 0, running: 0, unseen: 0, idle: 0 }
+  for (const s of Object.values(state.byId)) {
+    if (s.id !== state.activeId) counts[sessionStatus(s)]++
+  }
+  return counts
+}
+
+function firstUserText(history: ChatMessage[]): string {
+  const first = history.find((m) => m.role === 'user')
+  if (typeof first?.content === 'string') return first.content
+  return (first?.content ?? [])
+    .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+    .map((p) => p.text)
+    .join(' ')
+}
+
+/** The saved form of a session. */
+export function toStoredSession(s: SessionRuntime, model?: string): StoredSession {
+  return {
+    id: s.id,
+    title: s.title || (firstUserText(s.history) || 'New conversation').trim().slice(0, 60),
+    createdAt: s.createdAt,
+    updatedAt: Date.now(),
+    messageCount: s.history.length,
+    model,
+    history: s.history,
+    entries: settleReasoning(s.entries)
+  }
+}
+
+/** Collapse any reasoning block still marked as streaming (a flag only meaningful
+ * while its turn runs). Returns the same array when there is nothing to settle. */
+function settleReasoning(entries: TranscriptEntry[]): TranscriptEntry[] {
+  if (!entries.some((e) => e.kind === 'reasoning' && e.streaming)) return entries
+  return entries.map((e) =>
+    e.kind === 'reasoning' && e.streaming ? { kind: 'reasoning', text: e.text } : e
+  )
+}
+
+/** Hand still-queued influences back to the composer so nothing the user typed is
+ * lost when a turn ends (or is stopped) before the agent could apply them. */
+function restoreQueued(s: SessionRuntime, ids?: string[]): SessionRuntime {
+  const back = s.queued.filter((q) => !ids || ids.includes(q.id))
+  if (back.length === 0) return s
+  const text = back
+    .map((q) => q.text)
+    .filter(Boolean)
+    .join('\n\n')
+  return {
+    ...s,
+    queued: s.queued.filter((q) => !back.includes(q)),
+    draft: {
+      ...s.draft,
+      input: text ? [text, s.draft.input.trim()].filter(Boolean).join('\n\n') : s.draft.input,
+      attachments: [...back.flatMap((q) => q.attachments ?? []), ...s.draft.attachments]
+    }
+  }
+}
+
+function addEntry(s: SessionRuntime, entry: TranscriptEntry): SessionRuntime {
+  return { ...s, entries: [...s.entries, entry] }
+}
+
+/** The turn is over: file what it produced, and clear anything still waiting on
+ * it. `keepReplies` is false when the send itself failed, so replies that never
+ * completed aren't added to the model's history. */
+function endTurn(s: SessionRuntime, onScreen: boolean, keepReplies: boolean): SessionRuntime {
+  return restoreQueued({
+    ...s,
+    entries: settleReasoning(s.entries),
+    history: keepReplies ? [...s.history, ...s.collected] : s.history,
+    collected: [],
+    busy: false,
+    approvals: [],
+    stepLimit: null,
+    napkinChoice: null,
+    pitcherProposal: null,
+    unseen: !onScreen
+  })
+}
+
+/** Apply one event from a session's turn to that session. */
+function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): SessionRuntime {
+  switch (event.type) {
+    case 'assistant_text':
+      return {
+        ...addEntry(s, { kind: 'assistant', text: event.text }),
+        collected: [...s.collected, { role: 'assistant', content: event.text }]
+      }
+    case 'reasoning_delta': {
+      // A chunk of live chain-of-thought. Append to the in-progress reasoning
+      // block if one is still streaming; otherwise start a fresh one.
+      const last = s.entries[s.entries.length - 1]
+      if (last && last.kind === 'reasoning' && last.streaming) {
+        return { ...s, entries: [...s.entries.slice(0, -1), { ...last, text: last.text + event.text }] }
+      }
+      return addEntry(s, { kind: 'reasoning', text: event.text, streaming: true })
+    }
+    case 'reasoning': {
+      // Display-only chain-of-thought, never part of the model-facing history. This
+      // is the final text for the turn: it replaces the live-streamed preview
+      // (authoritative) and drops `streaming` so the panel collapses to a summary.
+      const last = s.entries[s.entries.length - 1]
+      if (last && last.kind === 'reasoning' && last.streaming) {
+        return { ...s, entries: [...s.entries.slice(0, -1), { kind: 'reasoning', text: event.text }] }
+      }
+      return addEntry(s, { kind: 'reasoning', text: event.text })
+    }
+    case 'tool_call':
+      return addEntry(s, {
+        kind: 'tool',
+        label: `${event.server} → ${event.tool}`,
+        detail: JSON.stringify(event.args)
+      })
+    case 'tool_result':
+      return addEntry(s, {
+        kind: 'tool',
+        label: `${event.server} ← ${event.tool}`,
+        detail: event.preview,
+        ok: event.ok
+      })
+    case 'recipe_used':
+      return addEntry(s, {
+        kind: 'tool',
+        label: `recipe → ${event.name}`,
+        detail: 'Loaded recipe instructions',
+        ok: true
+      })
+    case 'plan_updated':
+      // Drives the sticky plan bar above the composer; it updates in place as the
+      // model works through the steps.
+      return { ...s, plan: event.steps }
+    case 'napkin_show':
+      // Open it on the side panel and leave a reopenable chip in the transcript so
+      // it persists with the saved conversation.
+      return { ...addEntry(s, { kind: 'napkin', napkin: event.napkin }), napkin: event.napkin }
+    case 'napkin_choice_request':
+      // The loop stays blocked until the user picks an option.
+      return {
+        ...s,
+        napkinChoice: {
+          id: event.id,
+          title: event.title,
+          prompt: event.prompt,
+          choices: event.choices
+        }
+      }
+    case 'pitcher_proposal_request':
+      return { ...s, pitcherProposal: { id: event.id, draft: event.draft } }
+    case 'context_usage':
+      return { ...s, breakdown: event.breakdown }
+    case 'tool_approval_request':
+      return {
+        ...s,
+        approvals: [
+          ...s.approvals,
+          { id: event.id, server: event.server, tool: event.tool, args: event.args }
+        ]
+      }
+    case 'step_limit_request':
+      return { ...s, stepLimit: { id: event.id, steps: event.steps } }
+    case 'context_warning': {
+      const usable = event.contextSize - event.reserve
+      const text = event.overflow
+        ? `Request too large: ~${event.estimatedTokens} tokens exceed the usable ${usable} of ${event.contextSize} (reserving ${event.reserve} for the reply). It was not sent , shorten the chat, disable tools, or raise the context size.`
+        : `Heads up: this request is ~${event.estimatedTokens} tokens, close to the usable ${usable}-token limit (context ${event.contextSize}).`
+      return addEntry(s, { kind: 'warning', text })
+    }
+    case 'history_compacted':
+      // The agent summarized older messages to reclaim context. Adopt the compacted
+      // model-facing history, which already includes everything collected so far
+      // this turn. The visual transcript is kept.
+      return {
+        ...addEntry(s, { kind: 'warning', text: 'Compacted older messages to free up context.' }),
+        history: event.messages,
+        collected: []
+      }
+    case 'influence_applied': {
+      // The agent picked up a message sent mid-turn: move it from the queue into
+      // the transcript at the point it actually took effect.
+      const item = s.queued.find((q) => q.id === event.id)
+      if (!item) return s
+      return {
+        ...addEntry(s, { kind: 'user', text: item.text, attachments: item.attachments }),
+        queued: s.queued.filter((q) => q !== item),
+        collected: [...s.collected, { role: 'user', content: item.content }]
+      }
+    }
+    case 'completion_interrupted':
+      // The cut-short reply is gone; settle its live reasoning preview.
+      return { ...s, entries: settleReasoning(s.entries) }
+    case 'agent_retry':
+      return addEntry(s, {
+        kind: 'warning',
+        text: `${event.reason} Trying again (${event.attempt}/${event.max}).`
+      })
+    case 'error':
+      return addEntry(s, { kind: 'error', text: event.message })
+    case 'done':
+      return endTurn(s, onScreen, true)
+    case 'audio':
+      // Spoken replies are played by the UI, for the session on screen only.
+      return s
+  }
+}
+
+export type SessionsAction =
+  /** An event from a session's running turn. Unknown sessions are ignored. */
+  | { type: 'event'; sessionId: string; event: AgentEvent }
+  /** The user sent a message: add it and start the turn. */
+  | { type: 'turn_started'; sessionId: string; message: ChatMessage; entry: TranscriptEntry }
+  /** The send itself failed (the turn never reported back). */
+  | { type: 'turn_failed'; sessionId: string; message: string }
+  /** The user typed a message into the running turn. */
+  | { type: 'influence_queued'; sessionId: string; item: QueuedInfluence }
+  /** Hand queued messages (all, or just `ids`) back to the composer. */
+  | { type: 'influence_restored'; sessionId: string; ids?: string[] }
+  /** Put a session on screen. */
+  | { type: 'activate'; sessionId: string }
+  /** Start a fresh, empty session and put it on screen. */
+  | { type: 'create'; sessionId: string }
+  /** Put a saved conversation on screen, unless it is already live. */
+  | { type: 'open'; session: StoredSession }
+  /** Drop a session. If it was on screen, `fallbackId` starts fresh in its place. */
+  | { type: 'remove'; sessionId: string; fallbackId: string }
+  /** Drop every session and start one fresh. */
+  | { type: 'reset'; sessionId: string }
+  /** The model suggested a title (kept only if the session has none yet). */
+  | { type: 'title'; sessionId: string; title: string }
+  /** Small changes to one session (composer draft, panels, a notice). */
+  | { type: 'update'; sessionId: string; update: (s: SessionRuntime) => SessionRuntime }
+  /** The same small change to every session. */
+  | { type: 'update_all'; update: (s: SessionRuntime) => SessionRuntime }
+  /** Answer the approvals and step-limit prompts of every session. */
+  | { type: 'prompts_answered' }
+
+/** Store `next`, bumping its revision when the saved content changed. */
+function commit(state: SessionsState, next: SessionRuntime): SessionsState {
+  const prev = state.byId[next.id]
+  if (prev === next) return state
+  const saved =
+    prev !== undefined &&
+    (next.entries !== prev.entries || next.history !== prev.history || next.title !== prev.title)
+  const runtime = saved ? { ...next, revision: prev.revision + 1 } : next
+  return { ...state, byId: { ...state.byId, [next.id]: runtime } }
+}
+
+export function reduceSessions(state: SessionsState, action: SessionsAction): SessionsState {
+  switch (action.type) {
+    case 'event': {
+      const s = state.byId[action.sessionId]
+      if (!s) return state
+      return commit(state, applyEvent(s, action.event, action.sessionId === state.activeId))
+    }
+    case 'turn_started': {
+      const s = state.byId[action.sessionId]
+      if (!s) return state
+      return commit(state, {
+        ...s,
+        history: [...s.history, action.message],
+        entries: [...s.entries, action.entry],
+        busy: true,
+        collected: [],
+        // Clear the previous turn's plan so the sticky bar reflects only this turn.
+        plan: null,
+        unseen: false,
+        draft: { input: '', attachments: [], recipeIds: [] }
+      })
+    }
+    case 'turn_failed': {
+      const s = state.byId[action.sessionId]
+      if (!s) return state
+      const failed = addEntry(s, { kind: 'error', text: action.message })
+      return commit(state, endTurn(failed, action.sessionId === state.activeId, false))
+    }
+    case 'influence_queued': {
+      const s = state.byId[action.sessionId]
+      if (!s) return state
+      return commit(state, {
+        ...s,
+        queued: [...s.queued, action.item],
+        draft: { ...s.draft, input: '', attachments: [] }
+      })
+    }
+    case 'influence_restored': {
+      const s = state.byId[action.sessionId]
+      return s ? commit(state, restoreQueued(s, action.ids)) : state
+    }
+    case 'activate': {
+      const s = state.byId[action.sessionId]
+      if (!s || (state.activeId === action.sessionId && !s.unseen)) return state
+      return commit({ ...state, activeId: action.sessionId }, { ...s, unseen: false })
+    }
+    case 'create':
+      if (state.byId[action.sessionId]) {
+        return reduceSessions(state, { type: 'activate', sessionId: action.sessionId })
+      }
+      return {
+        activeId: action.sessionId,
+        byId: { ...state.byId, [action.sessionId]: createRuntime(action.sessionId) }
+      }
+    case 'open': {
+      const { id } = action.session
+      if (state.byId[id]) return reduceSessions(state, { type: 'activate', sessionId: id })
+      return { activeId: id, byId: { ...state.byId, [id]: runtimeFromStored(action.session) } }
+    }
+    case 'remove': {
+      if (!state.byId[action.sessionId]) return state
+      const byId = { ...state.byId }
+      delete byId[action.sessionId]
+      if (state.activeId !== action.sessionId) return { ...state, byId }
+      return {
+        activeId: action.fallbackId,
+        byId: { ...byId, [action.fallbackId]: createRuntime(action.fallbackId) }
+      }
+    }
+    case 'reset':
+      return initSessions(action.sessionId)
+    case 'title': {
+      const s = state.byId[action.sessionId]
+      if (!s || s.title || !action.title) return state
+      return commit(state, { ...s, title: action.title })
+    }
+    case 'update': {
+      const s = state.byId[action.sessionId]
+      return s ? commit(state, action.update(s)) : state
+    }
+    case 'update_all': {
+      let next = state
+      for (const s of Object.values(state.byId)) next = commit(next, action.update(s))
+      return next
+    }
+    case 'prompts_answered': {
+      let next = state
+      for (const s of Object.values(state.byId)) {
+        if (s.approvals.length > 0 || s.stepLimit) {
+          next = commit(next, { ...s, approvals: [], stepLimit: null })
+        }
+      }
+      return next
+    }
+  }
+}

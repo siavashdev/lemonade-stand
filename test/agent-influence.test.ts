@@ -60,16 +60,27 @@ function setup(chat: ReturnType<typeof vi.fn>) {
 describe('InfluenceChannel', () => {
   it('only interrupts while a completion is in flight', () => {
     const influence = new InfluenceChannel()
-    expect(influence.push({ id: 'a', content: 'x' }, true)).toBe(false)
+    expect(influence.push({ id: 'a', content: 'x' }, 'interrupt')).toBe(false)
     expect(influence.hasPending()).toBe(true)
 
     const controller = new AbortController()
     influence.bindCompletion(controller)
-    expect(influence.push({ id: 'b', content: 'y' }, true)).toBe(true)
+    expect(influence.push({ id: 'b', content: 'y' }, 'interrupt')).toBe(true)
     expect(controller.signal.aborted).toBe(true)
     expect(influence.consumeInterrupt()).toBe(true)
     expect(influence.consumeInterrupt()).toBe(false)
     expect(influence.drain().map((s) => s.id)).toEqual(['a', 'b'])
+  })
+  it('keeps follow-ups apart until they are promoted', () => {
+    const influence = new InfluenceChannel()
+    expect(influence.push({ id: 'f', content: 'later' }, 'followup')).toBe(false)
+    expect(influence.hasPending()).toBe(false)
+    expect(influence.hasFollowUp()).toBe(true)
+    expect(influence.drain()).toEqual([])
+
+    influence.promoteFollowUps()
+    expect(influence.hasFollowUp()).toBe(false)
+    expect(influence.drain()).toEqual([{ id: 'f', content: 'later', followUp: true }])
   })
 })
 
@@ -80,7 +91,7 @@ describe('Agent influence', () => {
     const chat = vi
       .fn()
       .mockImplementationOnce(async () => {
-        ctx.influence.push({ id: 'i1', content: 'use python instead' }, false)
+        ctx.influence.push({ id: 'i1', content: 'use python instead' }, 'step')
         return planCall
       })
       .mockImplementationOnce(async (messages: unknown) => {
@@ -102,7 +113,7 @@ describe('Agent influence', () => {
     const chat = vi
       .fn()
       .mockImplementationOnce(async () => {
-        ctx.influence.push({ id: 'i1', content: 'actually, make it shorter' }, false)
+        ctx.influence.push({ id: 'i1', content: 'actually, make it shorter' }, 'step')
         return finalReply('long answer')
       })
       .mockResolvedValueOnce(finalReply('short answer'))
@@ -130,7 +141,7 @@ describe('Agent influence', () => {
           new Promise((_resolve, reject) => {
             firstSignal = signal
             signal.addEventListener('abort', () => reject(new Error('Request was aborted.')))
-            setTimeout(() => ctx.influence.push({ id: 'i1', content: 'stop, do X' }, true), 0)
+            setTimeout(() => ctx.influence.push({ id: 'i1', content: 'stop, do X' }, 'interrupt'), 0)
           })
       )
       .mockImplementationOnce(async (messages: unknown) => {
@@ -149,6 +160,54 @@ describe('Agent influence', () => {
     expect(ctx.events).toContainEqual({ type: 'influence_applied', id: 'i1' })
     expect(ctx.events.some((e) => e.type === 'error')).toBe(false)
     expect(ctx.events).toContainEqual({ type: 'assistant_text', text: 'ok' })
+  })
+
+  it('runs a follow-up only after the final answer, as a plain user message', async () => {
+    let ctx!: ReturnType<typeof setup>
+    let seen = ''
+    const chat = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        ctx.influence.push({ id: 'f1', content: 'now write the tests' }, 'followup')
+        return planCall
+      })
+      .mockImplementationOnce(async (messages: unknown) => {
+        // The follow-up must not be injected while the agent is still working.
+        expect(JSON.stringify(messages)).not.toContain('now write the tests')
+        return finalReply('first job done')
+      })
+      .mockImplementationOnce(async (messages: unknown) => {
+        seen = JSON.stringify(messages)
+        return finalReply('tests written')
+      })
+    ctx = setup(chat)
+
+    await ctx.run()
+
+    expect(chat).toHaveBeenCalledTimes(3)
+    expect(seen).toContain('now write the tests')
+    expect(seen).not.toContain('while you were still working')
+    expect(ctx.events).toContainEqual({ type: 'influence_applied', id: 'f1' })
+    const kinds = ctx.events.map((e) => e.type)
+    expect(kinds.indexOf('assistant_text')).toBeLessThan(kinds.indexOf('influence_applied'))
+    expect(ctx.events.filter((e) => e.type === 'done')).toHaveLength(1)
+    expect(ctx.events.at(-1)).toEqual({ type: 'done' })
+  })
+
+  it('does not apply a follow-up when the user stops the turn', async () => {
+    let ctx!: ReturnType<typeof setup>
+    const chat = vi.fn().mockImplementationOnce(async () => {
+      ctx.influence.push({ id: 'f1', content: 'later' }, 'followup')
+      ctx.stop.abort()
+      return finalReply('answer')
+    })
+    ctx = setup(chat)
+
+    await ctx.run()
+
+    expect(chat).toHaveBeenCalledTimes(1)
+    expect(ctx.events.some((e) => e.type === 'influence_applied')).toBe(false)
+    expect(ctx.influence.hasFollowUp()).toBe(true)
   })
 
   it('a user Stop still ends the turn without re-asking', async () => {

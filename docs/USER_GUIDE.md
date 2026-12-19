@@ -16,7 +16,11 @@ direction mid-task. Type a message and press **Enter** to **influence** it: the 
 picks it up after its current step and adjusts its plan. Press **Ctrl+Enter**
 (⌘+Enter on macOS) or click ⚡ to **interrupt now**: the reply being written is
 cut short and thrown away, and the agent carries on with your message right
-away. Your message shows as *Queued* above the box until the agent takes it in.
+away. Press **Alt+Enter**, or hold the 🍋 button and choose **Queue until done**,
+to hold the message until the agent has completely finished (its final answer is
+written and every plan step is done); it then carries on with your message as a
+follow-up, in the same conversation. Your message shows as *Queued* (or *After
+done*) above the box until the agent takes it in.
 If the turn finishes or you press Stop before that happens, the text goes back
 into the chat box.
 
@@ -250,6 +254,34 @@ animating on Windows and macOS, and a running-task count on Ubuntu. It all stops
 nothing is running. When a task finishes (or fails) while Lemonade Stand isn't the
 focused window, you get a desktop notification; click it to jump back. Stopping a
 task yourself doesn't notify.
+
+---
+
+## Working on several sessions at once
+
+Each conversation is its own **session**, and sessions run independently. Start a task,
+then click **＋ New Session** (or open another one from **History**) while it is still
+working: the first session keeps going in the background, and nothing it does (progress,
+retries, tool calls, its plan or Napkin) shows up in the session you are looking at.
+
+- **History** shows what each session is up to: **Running**, **Needs you** (it is waiting
+  for a tool approval, a clarifying question, a "keep going?" answer or a scheduled-task
+  review) or **New result** (it finished while you were elsewhere). The History button
+  carries a count of the other sessions that are running or need you, and turns red when
+  one is waiting on you. A prompt from a background session waits in that session until
+  you open it.
+- **Stop** (the square in the chat box) stops only the session on screen. **Stop
+  inference** in the *Server online* popover stops everything. Deleting a running session
+  from History stops it first.
+- A reply is spoken aloud only for the session you are looking at.
+- Each session keeps its own half-typed message, so switching away and back doesn't lose it.
+
+> **One model, one turn at a time.** Lemonade runs your model with a single slot by
+> default, so sessions take turns at the model: while one is generating, another waits
+> for its next reply (time spent in tools, such as browsing or reading files, overlaps
+> freely). Each session is a little slower while the others are busy. Tools that are
+> single instances, such as the Playwright browser, are shared by every session, so avoid
+> driving the same browser from two sessions at once.
 
 ---
 

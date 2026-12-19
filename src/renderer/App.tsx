@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { JSX, UIEvent } from 'react'
 import type {
-  AgentEvent,
   AgentTool,
   ApprovalDecision,
   CatalogEntry,
@@ -9,6 +8,7 @@ import type {
   ContextBreakdown,
   ContextInfo,
   DownloadJob,
+  InfluenceMode,
   McpServerState,
   MessageAttachment,
   MessageContentPart,
@@ -19,7 +19,6 @@ import type {
   OptionValues,
   Pitcher,
   PitcherEvent,
-  PitcherProposal,
   PitcherTrigger,
   PlanStep,
   Recipe,
@@ -61,6 +60,16 @@ import { LogViewer } from './LogViewer'
 import { MonitorPanel } from './MonitorPanel'
 import { MonitorPill } from './MonitorPill'
 import { groupModels } from './model-list'
+import {
+  initSessions,
+  otherSessions,
+  reduceSessions,
+  sessionStatus,
+  toStoredSession,
+  type QueuedInfluence,
+  type SessionRuntime,
+  type SessionStatus
+} from './sessions'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 
@@ -71,13 +80,8 @@ type Entry = TranscriptEntry
 
 type PermissionMode = 'manual' | 'allow-all'
 
-// A tool call awaiting the user's approval decision.
-interface PendingApproval {
-  id: string
-  server: string
-  tool: string
-  args: unknown
-}
+// How long the influence lemon must be held to reveal its extra options.
+const QUEUE_HOLD_MS = 400
 
 // Reachability of the Lemonade server. 'checking' is the initial/in-flight
 // state before the first probe resolves.
@@ -335,25 +339,65 @@ function buildUserContent(
   return parts
 }
 
-// A message the user sent while the agent was mid-turn. It sits in the composer's
-// queue until the agent folds it in (or the turn ends and it is handed back).
-interface QueuedInfluence {
-  id: string
-  text: string
-  attachments?: MessageAttachment[]
-  content: ChatMessage['content']
-  interrupt: boolean
-}
-
 export function App(): JSX.Element {
-  const [entries, setEntries] = useState<Entry[]>([])
-  const [history, setHistory] = useState<ChatMessage[]>([])
+  // Every chat session the user has open. Each keeps its own transcript, history,
+  // plan, prompts and composer draft, and a turn keeps running in the background
+  // while another session is on screen (see ./sessions). `sessionId` is the one on
+  // screen, and entries, history, busy, plan, ... below are read from its runtime.
+  const [store, dispatch] = useReducer(reduceSessions, undefined, () =>
+    initSessions(crypto.randomUUID())
+  )
+  const sessionId = store.activeId
+  const active = store.byId[sessionId]
+  const {
+    entries,
+    history,
+    busy,
+    plan,
+    napkin,
+    napkinChoice,
+    pitcherProposal,
+    approvals,
+    stepLimit,
+    breakdown
+  } = active
+  // Messages sent while a turn is running, waiting for the agent to pick them up.
+  const queuedInfluences = active.queued
+  const currentTitle = active.title
+  // What is typed into the composer. Files/images the user attached to the next
+  // message (via paste or drag-drop) are previewed and shown to vision models; any
+  // item dragged from disk also carries its absolute path so the agent's
+  // filesystem tools can open it.
+  const input = active.draft.input
+  const attachments = active.draft.attachments
+  const attachedRecipeIds = active.draft.recipeIds
+  // Change one session. Anything that runs after an `await` must pass the id of
+  // the session it started in: by then `sessionId` may be another session.
+  const patchSession = (id: string, update: (s: SessionRuntime) => SessionRuntime): void =>
+    dispatch({ type: 'update', sessionId: id, update })
+  const addEntry = (entry: Entry, id: string = sessionId): void =>
+    patchSession(id, (s) => ({ ...s, entries: [...s.entries, entry] }))
+  const setInput = (value: string | ((prev: string) => string), id: string = sessionId): void =>
+    patchSession(id, (s) => ({
+      ...s,
+      draft: { ...s.draft, input: typeof value === 'function' ? value(s.draft.input) : value }
+    }))
+  const setAttachments = (
+    update: (prev: MessageAttachment[]) => MessageAttachment[],
+    id: string = sessionId
+  ): void =>
+    patchSession(id, (s) => ({
+      ...s,
+      draft: { ...s.draft, attachments: update(s.draft.attachments) }
+    }))
+  const setAttachedRecipeIds = (update: (prev: string[]) => string[]): void =>
+    patchSession(sessionId, (s) => ({
+      ...s,
+      draft: { ...s.draft, recipeIds: update(s.draft.recipeIds) }
+    }))
+  const setNapkin = (next: Napkin | null): void =>
+    patchSession(sessionId, (s) => ({ ...s, napkin: next }))
   const [tools, setTools] = useState<AgentTool[]>([])
-  const [input, setInput] = useState('')
-  // Files/images the user attached to the next message (via paste or drag-drop).
-  // Images are previewed and shown to vision models; any item dragged from disk
-  // also carries its absolute path so the agent's filesystem tools can open it.
-  const [attachments, setAttachments] = useState<MessageAttachment[]>([])
   // The folders the agent's filesystem tools can actually read/write, derived
   // from enabled Filesystem MCP servers. Lets the composer tell the model (and
   // the user) when a dropped file lives outside that boundary instead of letting
@@ -361,11 +405,6 @@ export function App(): JSX.Element {
   const [fsRoots, setFsRoots] = useState<string[]>([])
   // True while a drag hovers the composer, to show the drop affordance.
   const [dragOver, setDragOver] = useState(false)
-  const [busy, setBusy] = useState(false)
-  // Messages sent while a turn is running, waiting for the agent to pick them up.
-  // Mirrored in a ref so the turn's long-lived event listener sees the latest list.
-  const [queuedInfluences, setQueuedInfluences] = useState<QueuedInfluence[]>([])
-  const queuedInfluencesRef = useRef<QueuedInfluence[]>([])
   const [speak, setSpeak] = useState(false)
   // Whether the model may think before answering (toggled from the footer status bar).
   const [thinking, setThinking] = useState(true)
@@ -382,32 +421,8 @@ export function App(): JSX.Element {
   const allowAll = permissionMode === 'allow-all'
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
-  const [approvals, setApprovals] = useState<PendingApproval[]>([])
-  // Pending "keep going past the step limit?" prompt, or null when none.
-  const [stepLimit, setStepLimit] = useState<{ id: string; steps: number } | null>(null)
-  // The agent's current working plan (from the update_plan tool), shown in a
-  // sticky bar above the composer. Null when there's no active plan.
-  const [plan, setPlan] = useState<PlanStep[] | null>(null)
   // Whether the sticky plan bar is expanded to show the full checklist.
   const [planExpanded, setPlanExpanded] = useState(false)
-  // The artifact currently shown in the side Napkin panel (from show_napkin),
-  // or null when nothing is displayed.
-  const [napkin, setNapkin] = useState<Napkin | null>(null)
-  // A pending ask_napkin clarification the user must answer. The agent loop is
-  // blocked until the user picks an option; null when there's no open question.
-  const [napkinChoice, setNapkinChoice] = useState<{
-    id: string
-    title: string
-    prompt: string
-    choices: NapkinChoice[]
-  } | null>(null)
-  // A model-proposed scheduled task awaiting the user's review in a pre-filled
-  // editor. The agent loop is blocked until the user saves or cancels; null when
-  // there's no open proposal.
-  const [pitcherProposal, setPitcherProposal] = useState<{
-    id: string
-    draft: PitcherProposal
-  } | null>(null)
   // User-initiated napkin creation form; shown from the top-bar button.
   const [showNapkinCreator, setShowNapkinCreator] = useState(false)
   const [serverStatus, setServerStatus] = useState<ServerStatus>('checking')
@@ -416,9 +431,6 @@ export function App(): JSX.Element {
   const [context, setContext] = useState<ContextInfo | null>(null)
   const [contextBusy, setContextBusy] = useState(false)
   const [contextError, setContextError] = useState<string | null>(null)
-  // Live per-category context usage for the indicator. Refreshed whenever the
-  // conversation or model context changes.
-  const [breakdown, setBreakdown] = useState<ContextBreakdown | null>(null)
   const [compacting, setCompacting] = useState(false)
   // Exactly one overlay (popover or modal) can be open at a time. Opening any
   // panel replaces whatever was showing, so clicking a second control always
@@ -482,27 +494,76 @@ export function App(): JSX.Element {
     () => (localStorage.getItem('theme') as Theme | null) ?? 'dark'
   )
   const [version, setVersion] = useState('')
-  // Saved-conversation state. `sessionId` identifies the live conversation being
-  // edited; `sessions` backs the history sidebar. `currentTitle` is the
-  // auto-generated title once the first exchange has happened.
+  // Saved conversations on disk, backing the History panel. The ones open in this
+  // window (the store above) are the live truth for those sessions.
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [pitchers, setPitchers] = useState<Pitcher[]>([])
   // Saved recipes (SKILL.md-style procedures). The enabled ones are offered in
   // the composer's picker so the user can attach one to the next message.
   const [recipes, setRecipes] = useState<Recipe[]>([])
-  const [attachedRecipeIds, setAttachedRecipeIds] = useState<string[]>([])
   const [showRecipePicker, setShowRecipePicker] = useState(false)
+  // Holding the influence lemon opens a small menu with the "after done" option.
+  const [showQueueMenu, setShowQueueMenu] = useState(false)
+  const queueMenuRef = useRef<HTMLSpanElement>(null)
+  const queueHoldTimer = useRef<number | null>(null)
+  const queueHoldFired = useRef(false)
+
+  function startQueueHold(): void {
+    queueHoldFired.current = false
+    cancelQueueHold()
+    queueHoldTimer.current = window.setTimeout(() => {
+      queueHoldTimer.current = null
+      queueHoldFired.current = true
+      setShowQueueMenu(true)
+    }, QUEUE_HOLD_MS)
+  }
+
+  function cancelQueueHold(): void {
+    if (queueHoldTimer.current !== null) window.clearTimeout(queueHoldTimer.current)
+    queueHoldTimer.current = null
+  }
+
+  // Close the menu on an outside click or Escape, and when its button goes away.
+  const canInfluence = busy && (input.trim() !== '' || attachments.length > 0)
+  useEffect(() => {
+    if (!canInfluence) {
+      setShowQueueMenu(false)
+      return
+    }
+    if (!showQueueMenu) return
+    const onDown = (e: MouseEvent): void => {
+      if (!queueMenuRef.current?.contains(e.target as Node)) setShowQueueMenu(false)
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setShowQueueMenu(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [canInfluence, showQueueMenu])
   // Ids of Pitchers currently pouring in the background, driven by
   // pitcher_started / pitcher_finished events. Backs the sticky "pouring…" bar
   // shown above the composer, each row with its own Stop button.
   const [runningPitchers, setRunningPitchers] = useState<string[]>([])
-  const [sessionId, setSessionId] = useState<string>(() => crypto.randomUUID())
-  const [currentTitle, setCurrentTitle] = useState('')
-  const createdAtRef = useRef<number>(Date.now())
+  // The revision of each session last written to disk (see persist), so a session
+  // is saved only when something worth saving changed. A session loaded from disk
+  // is recorded as saved, so merely viewing an old chat doesn't bump its timestamp.
+  const savedRevisionRef = useRef<Record<string, number>>({})
+  // The history length each session's title was last requested for, so a failed
+  // suggestion is retried only once the conversation has moved on.
+  const titleRequestedRef = useRef<Record<string, number>>({})
+  // Bumped by every History open, so a slow load can't override a later choice.
+  const openRequestRef = useRef(0)
+  // The session on screen, for listeners registered once that must not act on a
+  // stale one (spoken replies play only for it).
+  const activeIdRef = useRef(sessionId)
+  useEffect(() => {
+    activeIdRef.current = sessionId
+  }, [sessionId])
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  // Set right before loading a saved session so the autosave effect skips the
-  // render caused purely by the load (which would otherwise bump updatedAt).
-  const suppressSaveRef = useRef(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   // Active microphone recorder and the audio chunks it has produced so far.
   // Held in refs (not state) so the MediaRecorder callbacks always see the
@@ -636,38 +697,44 @@ export function App(): JSX.Element {
   // between them without opening the full Models panel.
   const loadedModels = models.filter((m) => m.loaded)
 
-  // Recompute the per-category context usage for the live indicator. Cheap and
-  // local (a size estimate in main), so it's safe to call after every turn.
-  function refreshBreakdown(msgs: ChatMessage[]): void {
+  // Recompute a session's per-category context usage for the live indicator.
+  // Cheap and local (a size estimate in main), so it's safe to call after every
+  // turn. The result goes to the session it was computed for, not whichever one
+  // is on screen when it arrives.
+  function refreshBreakdown(id: string, msgs: ChatMessage[]): void {
     window.api
       .getContextBreakdown(msgs)
-      .then(setBreakdown)
-      .catch(() => setBreakdown(null))
+      .then((b) => patchSession(id, (s) => ({ ...s, breakdown: b })))
+      .catch(() => patchSession(id, (s) => ({ ...s, breakdown: null })))
   }
 
   // The "Compact Conversation" button: summarize older messages on demand,
   // adopt the compacted history, and note it in the transcript.
   async function compactNow(): Promise<void> {
     if (compacting || busy) return
+    const id = sessionId
     setCompacting(true)
     try {
       const compacted = await window.api.compactHistory(history)
       if (compacted) {
-        setHistory(compacted)
-        setEntries((e) => [
-          ...e,
-          { kind: 'warning', text: 'Compacted older messages to free up context.' }
-        ])
-        refreshBreakdown(compacted)
+        patchSession(id, (s) => ({
+          ...s,
+          history: compacted,
+          entries: [
+            ...s.entries,
+            { kind: 'warning', text: 'Compacted older messages to free up context.' }
+          ]
+        }))
+        refreshBreakdown(id, compacted)
       } else {
-        setEntries((e) => [
-          ...e,
-          { kind: 'warning', text: 'Nothing to compact yet , the conversation is still short.' }
-        ])
+        addEntry(
+          { kind: 'warning', text: 'Nothing to compact yet , the conversation is still short.' },
+          id
+        )
       }
       closePanel()
     } catch (err) {
-      setEntries((e) => [...e, { kind: 'error', text: `Couldn't compact: ${String(err)}` }])
+      addEntry({ kind: 'error', text: `Couldn't compact: ${String(err)}` }, id)
     } finally {
       setCompacting(false)
     }
@@ -683,123 +750,102 @@ export function App(): JSX.Element {
     window.api.listPitchers().then(setPitchers).catch(() => setPitchers([]))
   }
 
-  // Reload the saved recipes, dropping any attached id that no longer exists.
+  // Reload the saved recipes, dropping any attached id that no longer exists
+  // from every session's composer.
   function updateRecipes(list: Recipe[]): void {
     setRecipes(list)
-    setAttachedRecipeIds((ids) => ids.filter((id) => list.some((r) => r.id === id && r.enabled)))
+    dispatch({
+      type: 'update_all',
+      update: (s) => ({
+        ...s,
+        draft: {
+          ...s.draft,
+          recipeIds: s.draft.recipeIds.filter((id) => list.some((r) => r.id === id && r.enabled))
+        }
+      })
+    })
   }
   function refreshRecipes(): void {
     window.api.listRecipes().then(updateRecipes).catch(() => updateRecipes([]))
   }
 
-  // Persist the live conversation (model history + visual transcript) under the
-  // current session id. Called by the autosave effect once a turn settles.
-  function persistCurrent(): void {
-    if (history.length === 0) return
-    const firstUser = history.find((m) => m.role === 'user')
-    const firstUserText =
-      typeof firstUser?.content === 'string'
-        ? firstUser.content
-        : (firstUser?.content ?? [])
-            .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
-            .map((p) => p.text)
-            .join(' ')
-    const title = currentTitle || (firstUserText || 'New conversation').trim().slice(0, 60)
+  // Write a session (model history + visual transcript) to disk. Every session is
+  // saved under its own id, whichever one is on screen, once its turn settles.
+  function persist(s: SessionRuntime): void {
+    savedRevisionRef.current[s.id] = s.revision
     window.api
-      .saveSession({
-        id: sessionId,
-        title,
-        createdAt: createdAtRef.current,
-        updatedAt: Date.now(),
-        messageCount: history.length,
-        model: context?.model,
-        history,
-        entries
-      })
+      .saveSession(toStoredSession(s, context?.model))
       .then(setSessions)
       .catch(() => {})
   }
 
-  // Flush the current conversation, then reset to a fresh, empty session so the
-  // old one is preserved and a new topic starts clean.
+  // Start another conversation. The one on screen is left exactly as it is, still
+  // running if a turn is in flight: sessions never stop or clear each other.
   function newSession(): void {
-    persistCurrent()
-    setEntries([])
-    setHistory([])
-    setAttachments([])
-    setCurrentTitle('')
-    createdAtRef.current = Date.now()
-    setSessionId(crypto.randomUUID())
-    setPlan(null)
+    openRequestRef.current++
+    // A blank session is already on screen; reuse it.
+    if (entries.length === 0 && history.length === 0 && !busy) {
+      requestAnimationFrame(() => inputRef.current?.focus())
+      return
+    }
+    dispatch({ type: 'create', sessionId: crypto.randomUUID() })
     setPlanExpanded(false)
-    setNapkin(null)
-    setNapkinChoice(null)
-    cancelProposedPitcher()
     // Move focus to the composer so the user can immediately start typing
     // instead of leaving focus on the button (which would swallow keystrokes).
     requestAnimationFrame(() => inputRef.current?.focus())
   }
 
-  // Load a saved conversation into the live view so the user can continue it.
-  // Saves whatever is current first so nothing is lost when switching.
+  // Put a saved conversation on screen so the user can continue it. A session
+  // that is already open here (running, or just finished) is shown as it is right
+  // now; the copy on disk only holds what was last saved. Whatever was on screen
+  // stays where it is, running if a turn is in flight.
   function openSession(id: string): void {
+    const request = ++openRequestRef.current
     if (id === sessionId) {
       closePanel()
       return
     }
-    persistCurrent()
+    setPlanExpanded(false)
+    if (store.byId[id]) {
+      dispatch({ type: 'activate', sessionId: id })
+      closePanel()
+      return
+    }
     window.api
       .loadSession(id)
       .then((session) => {
-        if (!session) return
-        suppressSaveRef.current = true
-        setSessionId(session.id)
-        setCurrentTitle(session.title)
-        createdAtRef.current = session.createdAt
-        setEntries(session.entries)
-        setHistory(session.history)
-        setAttachments([])
-        setPlan(null)
-        setPlanExpanded(false)
-        setNapkin(null)
-        setNapkinChoice(null)
-        cancelProposedPitcher()
+        // Ignore a slow load once the user has chosen something else.
+        if (!session || request !== openRequestRef.current) return
+        savedRevisionRef.current[session.id] = 0
+        dispatch({ type: 'open', session })
         closePanel()
       })
       .catch(() => {})
   }
 
-  // Delete a saved conversation. If it's the one on screen, start fresh so the
-  // view doesn't keep re-saving a just-deleted session.
+  // Delete a saved conversation. A session open here goes with it, and its turn is
+  // stopped first so it can't keep working for a conversation that no longer
+  // exists. If it's the one on screen, a fresh one takes its place.
   function removeSession(id: string): void {
-    window.api
-      .deleteSession(id)
-      .then((list) => {
-        setSessions(list)
-        if (id === sessionId) {
-          setEntries([])
-          setHistory([])
-          setCurrentTitle('')
-          createdAtRef.current = Date.now()
-          setSessionId(crypto.randomUUID())
-        }
-      })
-      .catch(() => {})
+    if (store.byId[id]?.busy) window.api.cancelMessage(id)
+    delete savedRevisionRef.current[id]
+    delete titleRequestedRef.current[id]
+    dispatch({ type: 'remove', sessionId: id, fallbackId: crypto.randomUUID() })
+    window.api.deleteSession(id).then(setSessions).catch(() => {})
   }
 
-  // Wipe all saved conversations and reset to a fresh, empty session.
+  // Wipe all saved conversations and reset to a fresh, empty session. Every
+  // running turn is stopped, since the sessions they belong to are going away.
   function clearHistory(): void {
-    window.api
-      .clearSessions()
-      .then((list) => {
-        setSessions(list)
-        setEntries([])
-        setHistory([])
-        setCurrentTitle('')
-        createdAtRef.current = Date.now()
-        setSessionId(crypto.randomUUID())
-      })
-      .catch(() => {})
+    for (const s of Object.values(store.byId)) {
+      if (s.busy) window.api.cancelMessage(s.id)
+    }
+    savedRevisionRef.current = {}
+    titleRequestedRef.current = {}
+    openRequestRef.current++
+    dispatch({ type: 'reset', sessionId: crypto.randomUUID() })
+    setPlanExpanded(false)
+    window.api.clearSessions().then(setSessions).catch(() => {})
   }
 
   useEffect(() => {
@@ -835,46 +881,53 @@ export function App(): JSX.Element {
     })
   }, [])
 
-  // Autosave the live conversation whenever a turn settles (busy clears) or the
-  // title arrives. Skips the render triggered purely by loading a saved session
-  // so merely viewing an old chat doesn't bump its timestamp.
+  // Route every agent event to the session whose turn produced it. One listener
+  // for the app's lifetime: a turn keeps reporting to its own session however
+  // many others are running, and whichever one is on screen.
   useEffect(() => {
-    if (suppressSaveRef.current) {
-      suppressSaveRef.current = false
-      return
-    }
-    if (busy || history.length === 0) return
-    persistCurrent()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [history, busy, currentTitle])
+    return window.api.onAgentEvent((id, event) => dispatch({ type: 'event', sessionId: id, event }))
+  }, [])
 
-  // Once the first full exchange exists, ask the model for a short title. Best
-  // effort and non-blocking; failures leave the trimmed-first-message fallback.
+  // Autosave each session whose turn has settled and whose saved content changed
+  // (including ones that finished in the background). Sessions loaded from disk
+  // count as saved, so merely viewing an old chat doesn't bump its timestamp.
   useEffect(() => {
-    if (currentTitle || busy) return
-    const hasUser = history.some((m) => m.role === 'user')
-    const hasAssistant = history.some((m) => m.role === 'assistant')
-    if (!hasUser || !hasAssistant) return
-    let cancelled = false
-    window.api
-      .suggestTitle(history)
-      .then((title) => {
-        if (!cancelled && title) setCurrentTitle(title)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
+    for (const s of Object.values(store.byId)) {
+      if (s.busy || s.history.length === 0) continue
+      if (savedRevisionRef.current[s.id] === s.revision) continue
+      persist(s)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [history, busy, currentTitle])
+  }, [store])
+
+  // Once a session's first full exchange exists, ask the model for a short title.
+  // Best effort and non-blocking; failures leave the trimmed-first-message
+  // fallback. Done for every session, so one that finished in the background
+  // gets its title without being opened.
+  useEffect(() => {
+    for (const s of Object.values(store.byId)) {
+      if (s.title || s.busy || titleRequestedRef.current[s.id] === s.history.length) continue
+      if (!s.history.some((m) => m.role === 'user')) continue
+      if (!s.history.some((m) => m.role === 'assistant')) continue
+      titleRequestedRef.current[s.id] = s.history.length
+      const id = s.id
+      window.api
+        .suggestTitle(s.history)
+        .then((title) => {
+          if (title) dispatch({ type: 'title', sessionId: id, title })
+        })
+        .catch(() => {})
+    }
+  }, [store])
 
   // Keep the context-usage indicator current: recompute the per-category split
-  // whenever the conversation settles or the model's context window changes.
+  // whenever the conversation on screen settles or the model's context window
+  // changes. (While a turn runs, its own context_usage events drive it.)
   useEffect(() => {
     if (busy) return
-    refreshBreakdown(history)
+    refreshBreakdown(sessionId, history)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [history, busy, context?.contextSize, tools.length])
+  }, [history, busy, context?.contextSize, tools.length, sessionId])
 
   // While the agent is working , or audio is being transcribed , cycle a fresh
   // playful phrase. The first phrase is picked when the work starts; subsequent
@@ -1043,15 +1096,17 @@ export function App(): JSX.Element {
 
 
   // Persistent listener for synthesized speech. TTS is fire-and-forget in the
-  // main process, so the 'audio' event often arrives *after* the per-turn
-  // handler in send() has already torn down on 'done'. Handling it here , for
-  // the app's lifetime , means late audio still plays instead of being dropped.
+  // main process, so the 'audio' event often arrives *after* the turn's 'done'.
+  // Handling it here , for the app's lifetime , means late audio still plays
+  // instead of being dropped. Only the session on screen is spoken: a reply that
+  // finished in the background is read, not heard over what you're doing.
   useEffect(() => {
-    const off = window.api.onAgentEvent((event: AgentEvent) => {
+    const off = window.api.onAgentEvent((id, event) => {
       if (event.type !== 'audio') return
       if (window.api.debug) {
         console.log(`[tts] renderer received audio event: ${event.base64.length} b64 chars`)
       }
+      if (id !== activeIdRef.current) return
       void playAudio(event.base64, event.format, (audio) => {
         // A newer reply supersedes any still-playing one: stop the old audio so
         // replies don't overlap, then track the new element and mark us speaking.
@@ -1073,10 +1128,17 @@ export function App(): JSX.Element {
         .catch((err) => {
           setSpeaking(false)
           console.error('[tts] renderer playback failed:', err)
-          setEntries((e) => [
-            ...e,
-            { kind: 'error', text: `Couldn't play spoken reply: ${String(err)}` }
-          ])
+          dispatch({
+            type: 'update',
+            sessionId: id,
+            update: (s) => ({
+              ...s,
+              entries: [
+                ...s.entries,
+                { kind: 'error', text: `Couldn't play spoken reply: ${String(err)}` }
+              ]
+            })
+          })
         })
     })
     return off
@@ -1084,14 +1146,14 @@ export function App(): JSX.Element {
 
   function decide(id: string, decision: ApprovalDecision): void {
     window.api.respondApproval(id, decision)
-    setApprovals((a) => a.filter((p) => p.id !== id))
+    patchSession(sessionId, (s) => ({ ...s, approvals: s.approvals.filter((p) => p.id !== id) }))
   }
 
   // Answer the "keep going past the step limit?" prompt. Continuing grants the
   // agent another budget; stopping ends the turn.
   function decideContinue(cont: boolean): void {
     if (stepLimit) window.api.respondStepLimit(stepLimit.id, cont)
-    setStepLimit(null)
+    patchSession(sessionId, (s) => ({ ...s, stepLimit: null }))
   }
 
   // Answer a pending ask_napkin clarification: send the chosen option id back to
@@ -1101,8 +1163,11 @@ export function App(): JSX.Element {
     if (!napkinChoice) return
     window.api.respondNapkinChoice(napkinChoice.id, choiceId)
     const picked = napkinChoice.choices.find((c) => c.id === choiceId)
-    setEntries((e) => [...e, { kind: 'user', text: picked ? picked.label : choiceId }])
-    setNapkinChoice(null)
+    patchSession(sessionId, (s) => ({
+      ...s,
+      napkinChoice: null,
+      entries: [...s.entries, { kind: 'user', text: picked ? picked.label : choiceId }]
+    }))
   }
 
   // Answer a pending create_pitcher proposal. Saving persists the reviewed task
@@ -1111,12 +1176,13 @@ export function App(): JSX.Element {
   // resumes.
   async function saveProposedPitcher(p: Pitcher): Promise<void> {
     if (!pitcherProposal) return
+    const owner = sessionId
     const { id } = pitcherProposal
     try {
       setPitchers(await window.api.savePitcher(p))
     } finally {
       window.api.respondPitcherProposal(id, { saved: true, name: p.name })
-      setPitcherProposal(null)
+      patchSession(owner, (s) => ({ ...s, pitcherProposal: null }))
     }
   }
   function cancelProposedPitcher(): void {
@@ -1125,7 +1191,7 @@ export function App(): JSX.Element {
       saved: false,
       name: pitcherProposal.draft.name
     })
-    setPitcherProposal(null)
+    patchSession(sessionId, (s) => ({ ...s, pitcherProposal: null }))
   }
 
   async function toggleSpeak(): Promise<void> {
@@ -1143,8 +1209,12 @@ export function App(): JSX.Element {
     localStorage.setItem('permissionMode', mode)
     window.api.setBypassApprovals(mode === 'allow-all')
     if (mode === 'allow-all') {
-      for (const p of approvals) decide(p.id, 'approve')
-      if (stepLimit) decideContinue(true)
+      // Answer what is waiting in every session, not just the one on screen.
+      for (const s of Object.values(store.byId)) {
+        for (const p of s.approvals) window.api.respondApproval(p.id, 'approve')
+        if (s.stepLimit) window.api.respondStepLimit(s.stepLimit.id, true)
+      }
+      dispatch({ type: 'prompts_answered' })
     }
     closePanel()
   }
@@ -1167,8 +1237,9 @@ export function App(): JSX.Element {
   }
 
   // Transcribe the just-finished recording and drop the recognized text into
-  // the composer so the user can review/edit it before sending.
-  async function transcribeRecording(): Promise<void> {
+  // the composer of the session it was recorded in, so the user can review/edit
+  // it before sending (even if they have since switched to another session).
+  async function transcribeRecording(id: string): Promise<void> {
     const chunks = chunksRef.current
     chunksRef.current = []
     if (chunks.length === 0) return
@@ -1180,12 +1251,12 @@ export function App(): JSX.Element {
       // 16 kHz mono WAV before sending.
       const wav = await blobToWavBytes(blob)
       const text = (await window.api.transcribe(bytesToBase64(wav), 'audio/wav')).trim()
-      if (text) setInput((prev) => (prev ? `${prev} ${text}` : text))
+      if (text) setInput((prev) => (prev ? `${prev} ${text}` : text), id)
     } catch (err) {
       // A user-triggered halt rejects the transcribe call; swallow it rather
       // than reporting a failure the user deliberately caused.
       if (!transcribeCancelledRef.current) {
-        setEntries((e) => [...e, { kind: 'error', text: `Couldn't transcribe audio: ${String(err)}` }])
+        addEntry({ kind: 'error', text: `Couldn't transcribe audio: ${String(err)}` }, id)
       }
     } finally {
       setTranscribing(false)
@@ -1196,6 +1267,7 @@ export function App(): JSX.Element {
   // the recorded audio is transcribed once recording stops.
   async function startRecording(): Promise<void> {
     if (recording || busy || transcribing) return
+    const id = sessionId
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       const recorder = new MediaRecorder(stream)
@@ -1207,16 +1279,13 @@ export function App(): JSX.Element {
         // Release the mic so the OS indicator clears, then transcribe.
         stream.getTracks().forEach((track) => track.stop())
         recorderRef.current = null
-        void transcribeRecording()
+        void transcribeRecording(id)
       }
       recorderRef.current = recorder
       recorder.start()
       setRecording(true)
     } catch (err) {
-      setEntries((e) => [
-        ...e,
-        { kind: 'error', text: `Couldn't access the microphone: ${String(err)}` }
-      ])
+      addEntry({ kind: 'error', text: `Couldn't access the microphone: ${String(err)}` }, id)
     }
   }
 
@@ -1232,10 +1301,11 @@ export function App(): JSX.Element {
     else void startRecording()
   }
 
-  // Halt whatever the send lemon is currently busy with , an in-flight agent
-  // turn or an audio transcription , so the user can immediately start over.
+  // Halt whatever the send lemon is currently busy with , the turn of the session
+  // on screen or an audio transcription , so the user can immediately start over.
+  // Other sessions keep running.
   function stop(): void {
-    if (busy) window.api.cancelMessage()
+    if (busy) window.api.cancelMessage(sessionId)
     if (transcribing) {
       transcribeCancelledRef.current = true
       window.api.cancelTranscribe()
@@ -1246,6 +1316,8 @@ export function App(): JSX.Element {
   // data URL for the thumbnail (and vision); every item keeps its on-disk path
   // when the OS provides one so the agent can operate on it via file tools.
   async function addFiles(files: File[]): Promise<void> {
+    // Reading an image is async; the files belong to the session they were dropped in.
+    const id = sessionId
     const next: MessageAttachment[] = []
     for (const file of files) {
       const path = window.api.getPathForFile(file) || undefined
@@ -1269,57 +1341,39 @@ export function App(): JSX.Element {
         size: file.size
       })
     }
-    if (next.length > 0) setAttachments((a) => [...a, ...next])
+    if (next.length > 0) setAttachments((a) => [...a, ...next], id)
   }
 
   function removeAttachment(index: number): void {
     setAttachments((a) => a.filter((_, i) => i !== index))
   }
 
-  function updateQueuedInfluences(fn: (q: QueuedInfluence[]) => QueuedInfluence[]): void {
-    queuedInfluencesRef.current = fn(queuedInfluencesRef.current)
-    setQueuedInfluences(queuedInfluencesRef.current)
-  }
-
-  // Hand still-queued influences back to the composer so nothing the user typed is
-  // lost when a turn ends (or is stopped) before the agent could apply them.
-  function restoreQueuedInfluences(ids?: string[]): void {
-    const back = queuedInfluencesRef.current.filter((q) => !ids || ids.includes(q.id))
-    if (back.length === 0) return
-    updateQueuedInfluences((q) => q.filter((x) => !back.includes(x)))
-    const text = back
-      .map((q) => q.text)
-      .filter(Boolean)
-      .join('\n\n')
-    if (text) setInput((cur) => [text, cur.trim()].filter(Boolean).join('\n\n'))
-    const atts = back.flatMap((q) => q.attachments ?? [])
-    if (atts.length > 0) setAttachments((a) => [...atts, ...a])
-  }
-
-  // Send the composer's text into the running turn. `interrupt` also aborts the
-  // model call in flight so the agent reacts right away instead of after its
+  // Send the composer's text into the running turn. 'interrupt' also aborts the
+  // model call in flight so the agent reacts right away; 'followup' holds the
+  // message until the agent has nothing left to do; 'step' applies it after the
   // current step.
-  async function influence(interrupt: boolean): Promise<void> {
+  async function influence(mode: InfluenceMode): Promise<void> {
     const text = input.trim()
     const atts = attachments
     if ((!text && atts.length === 0) || !busy) return
+    setShowQueueMenu(false)
+    const id = sessionId
     const item: QueuedInfluence = {
       id: crypto.randomUUID(),
       text,
       attachments: atts.length > 0 ? atts : undefined,
       content: buildUserContent(text, atts, fsRoots),
-      interrupt
+      mode
     }
-    setInput('')
-    setAttachments([])
-    updateQueuedInfluences((q) => [...q, item])
+    dispatch({ type: 'influence_queued', sessionId: id, item })
     let accepted = false
     try {
-      accepted = await window.api.influenceMessage(item.id, item.content, interrupt)
+      accepted = await window.api.influenceMessage(id, item.id, item.content, mode)
     } catch {
       // Treated like a rejection below.
     }
-    if (!accepted) restoreQueuedInfluences([item.id])
+    // Hand it back to the composer so nothing the user typed is lost.
+    if (!accepted) dispatch({ type: 'influence_restored', sessionId: id, ids: [item.id] })
   }
 
   async function send(): Promise<void> {
@@ -1327,13 +1381,10 @@ export function App(): JSX.Element {
     const atts = attachments
     const attached = recipes.filter((r) => r.enabled && attachedRecipeIds.includes(r.id))
     if ((!text && atts.length === 0) || busy) return
-    setInput('')
-    setAttachments([])
-    setAttachedRecipeIds([])
+    // The turn belongs to this session for good: its events are routed back by id,
+    // so switching to another session while it runs changes nothing about it.
+    const id = sessionId
     setShowRecipePicker(false)
-    setBusy(true)
-    // Clear any previous turn's plan so the sticky bar reflects only this turn.
-    setPlan(null)
     setPlanExpanded(false)
 
     // Attached recipes travel with the message (after what the user typed) so the
@@ -1351,160 +1402,33 @@ export function App(): JSX.Element {
           )
     const userMsg: ChatMessage = { role: 'user', content: userContent }
     const nextHistory = [...history, userMsg]
-    setHistory(nextHistory)
-    setEntries((e) => [
-      ...e,
-      {
-        kind: 'user',
-        text,
-        attachments: atts.length > 0 ? atts : undefined,
-        recipes: attached.length > 0 ? attached.map((r) => r.name) : undefined
-      }
-    ])
-
-    const collected: ChatMessage[] = []
-    const off = window.api.onAgentEvent((event: AgentEvent) => {
-      if (event.type === 'assistant_text') {
-        collected.push({ role: 'assistant', content: event.text })
-        setEntries((e) => [...e, { kind: 'assistant', text: event.text }])
-      } else if (event.type === 'reasoning_delta') {
-        // A chunk of live chain-of-thought. Append to the in-progress reasoning
-        // block if one is still streaming; otherwise start a fresh one.
-        setEntries((e) => {
-          const last = e[e.length - 1]
-          if (last && last.kind === 'reasoning' && last.streaming) {
-            return [...e.slice(0, -1), { ...last, text: last.text + event.text }]
-          }
-          return [...e, { kind: 'reasoning', text: event.text, streaming: true }]
-        })
-      } else if (event.type === 'reasoning') {
-        // Display-only chain-of-thought: shown in the transcript but never added
-        // to `collected` (the model-facing history), so it can't bloat context.
-        // This is the final text for the turn , replace the live-streamed preview
-        // (authoritative) and drop `streaming` so the panel collapses to a summary.
-        setEntries((e) => {
-          const last = e[e.length - 1]
-          if (last && last.kind === 'reasoning' && last.streaming) {
-            return [...e.slice(0, -1), { kind: 'reasoning', text: event.text }]
-          }
-          return [...e, { kind: 'reasoning', text: event.text }]
-        })
-      } else if (event.type === 'tool_call') {
-        setEntries((e) => [
-          ...e,
-          {
-            kind: 'tool',
-            label: `${event.server} → ${event.tool}`,
-            detail: JSON.stringify(event.args)
-          }
-        ])
-      } else if (event.type === 'tool_result') {
-        setEntries((e) => [
-          ...e,
-          { kind: 'tool', label: `${event.server} ← ${event.tool}`, detail: event.preview, ok: event.ok }
-        ])
-      } else if (event.type === 'recipe_used') {
-        setEntries((e) => [
-          ...e,
-          { kind: 'tool', label: `recipe → ${event.name}`, detail: 'Loaded recipe instructions', ok: true }
-        ])
-      } else if (event.type === 'plan_updated') {
-        // The model laid out or revised its plan. Drive the sticky plan bar
-        // above the composer; it stays visible and updates in place as the
-        // model works through the steps.
-        setPlan(event.steps)
-      } else if (event.type === 'napkin_show') {
-        // The agent put a rich artifact on the side Napkin panel. Open it and
-        // drop a reopenable chip into the transcript so it persists with the
-        // saved conversation.
-        setNapkin(event.napkin)
-        setEntries((e) => [...e, { kind: 'napkin', napkin: event.napkin }])
-      } else if (event.type === 'napkin_choice_request') {
-        // The agent needs the user to pick a direction. The panel renders the
-        // choices; the loop stays blocked until chooseNapkin() answers.
-        setNapkinChoice({
-          id: event.id,
-          title: event.title,
-          prompt: event.prompt,
-          choices: event.choices
-        })
-      } else if (event.type === 'pitcher_proposal_request') {
-        // The agent proposed a scheduled task. Open a pre-filled editor; the
-        // loop stays blocked until saveProposedPitcher()/cancelProposedPitcher()
-        // answers. The user reviews the trigger and grants the tool whitelist.
-        setPitcherProposal({ id: event.id, draft: event.draft })
-      } else if (event.type === 'context_usage') {
-        // Live in-flight prompt size (tool calls/results included) , keep the
-        // usage badge honest while the agent works, not just between turns.
-        setBreakdown(event.breakdown)
-      } else if (event.type === 'tool_approval_request') {
-        setApprovals((a) => [
-          ...a,
-          { id: event.id, server: event.server, tool: event.tool, args: event.args }
-        ])
-      } else if (event.type === 'step_limit_request') {
-        setStepLimit({ id: event.id, steps: event.steps })
-      } else if (event.type === 'context_warning') {
-        const usable = event.contextSize - event.reserve
-        const text = event.overflow
-          ? `Request too large: ~${event.estimatedTokens} tokens exceed the usable ${usable} of ${event.contextSize} (reserving ${event.reserve} for the reply). It was not sent , shorten the chat, disable tools, or raise the context size.`
-          : `Heads up: this request is ~${event.estimatedTokens} tokens, close to the usable ${usable}-token limit (context ${event.contextSize}).`
-        setEntries((e) => [...e, { kind: 'warning', text }])
-      } else if (event.type === 'history_compacted') {
-        // The agent summarized older messages to reclaim context. Adopt the
-        // compacted model-facing history; new assistant turns from this same
-        // reply are still appended on 'done'. The visual transcript is kept.
-        setHistory(event.messages)
-        // Those messages already include everything collected so far this turn.
-        collected.length = 0
-        setEntries((e) => [
-          ...e,
-          { kind: 'warning', text: 'Compacted older messages to free up context.' }
-        ])
-      } else if (event.type === 'influence_applied') {
-        // The agent picked up a message sent mid-turn: move it from the queue
-        // into the transcript at the point it actually took effect.
-        const item = queuedInfluencesRef.current.find((q) => q.id === event.id)
-        if (item) {
-          updateQueuedInfluences((q) => q.filter((x) => x.id !== item.id))
-          collected.push({ role: 'user', content: item.content })
-          setEntries((e) => [...e, { kind: 'user', text: item.text, attachments: item.attachments }])
-        }
-      } else if (event.type === 'completion_interrupted') {
-        // The cut-short reply is gone; settle its live reasoning preview.
-        setEntries((e) => {
-          const last = e[e.length - 1]
-          if (last && last.kind === 'reasoning' && last.streaming) {
-            return [...e.slice(0, -1), { kind: 'reasoning', text: last.text }]
-          }
-          return e
-        })
-      } else if (event.type === 'agent_retry') {
-        setEntries((e) => [
-          ...e,
-          {
-            kind: 'warning',
-            text: `${event.reason} Trying again (${event.attempt}/${event.max}).`
-          }
-        ])
-      } else if (event.type === 'error') {
-        setEntries((e) => [...e, { kind: 'error', text: event.message }])
-      } else if (event.type === 'done') {
-        off()
-        setStepLimit(null)
-        setHistory((h) => [...h, ...collected])
-        restoreQueuedInfluences()
-        setBusy(false)
-      }
-    })
+    const userEntry: Entry = {
+      kind: 'user',
+      text,
+      attachments: atts.length > 0 ? atts : undefined,
+      recipes: attached.length > 0 ? attached.map((r) => r.name) : undefined
+    }
+    // Starts the turn: adds the message, locks the session and clears its composer
+    // and previous plan so the sticky bar reflects only this turn.
+    dispatch({ type: 'turn_started', sessionId: id, message: userMsg, entry: userEntry })
+    // A brand-new session is saved now rather than when its first turn settles, so
+    // it is already in History (and can be switched back to) while it runs.
+    if (savedRevisionRef.current[id] === undefined) {
+      window.api
+        .saveSession(
+          toStoredSession(
+            { ...active, history: nextHistory, entries: [...entries, userEntry] },
+            context?.model
+          )
+        )
+        .then(setSessions)
+        .catch(() => {})
+    }
 
     try {
-      await window.api.sendMessage(nextHistory)
+      await window.api.sendMessage(id, nextHistory)
     } catch (err) {
-      off()
-      setEntries((e) => [...e, { kind: 'error', text: String(err) }])
-      restoreQueuedInfluences()
-      setBusy(false)
+      dispatch({ type: 'turn_failed', sessionId: id, message: String(err) })
     }
   }
 
@@ -1513,6 +1437,18 @@ export function App(): JSX.Element {
   // the thought finishes (or when there's no reasoning at all).
   const lastEntry = entries[entries.length - 1]
   const reasoningActive = lastEntry?.kind === 'reasoning' && !!lastEntry.streaming
+
+  // What the other sessions are up to, for the History button's badge: work that
+  // is still running, waiting on the user, or finished while they were elsewhere.
+  const others = otherSessions(store)
+  const othersCount = others.running + others['needs-input'] + others.unseen
+  const othersSummary = [
+    others['needs-input'] > 0 && `${others['needs-input']} waiting for you`,
+    others.running > 0 && `${others.running} running`,
+    others.unseen > 0 && `${others.unseen} finished`
+  ]
+    .filter(Boolean)
+    .join(', ')
 
   return (
     <div className="app">
@@ -1631,17 +1567,28 @@ export function App(): JSX.Element {
             <button
               className="session-seg-btn primary"
               onClick={newSession}
-              disabled={busy}
-              title="Save this chat and start a new one"
+              title="Start a new chat. This one is saved, and keeps running if it is still working"
             >
               ＋ New Session
             </button>
             <button
               className="session-seg-btn"
               onClick={() => setActivePanel('history')}
-              title="Browse and continue past conversations"
+              title={
+                othersSummary
+                  ? `Browse and continue past conversations (${othersSummary})`
+                  : 'Browse and continue past conversations'
+              }
             >
               <ClockIcon /> History
+              {othersCount > 0 && (
+                <span
+                  className={`tools-badge ${others['needs-input'] > 0 ? 'attention' : ''}`}
+                  aria-label={othersSummary}
+                >
+                  {othersCount}
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -1837,7 +1784,11 @@ export function App(): JSX.Element {
             {queuedInfluences.map((q) => (
               <div key={q.id} className="queued-influence" title={q.text}>
                 <span className="queued-influence-tag">
-                  {q.interrupt ? '⚡ Interrupting' : 'Queued'}
+                  {q.mode === 'interrupt'
+                    ? '⚡ Interrupting'
+                    : q.mode === 'followup'
+                      ? '🕓 After done'
+                      : 'Queued'}
                 </span>
                 <span className="queued-influence-text">
                   {q.text || `(${q.attachments?.length ?? 0} attachment)`}
@@ -1942,7 +1893,7 @@ export function App(): JSX.Element {
               : transcribing
                 ? 'Transcribing your audio…'
                 : busy
-                  ? 'Influence the agent… Enter applies it after this step · Ctrl+Enter interrupts now'
+                  ? 'Influence the agent… Enter after this step · Ctrl+Enter interrupts now · Alt+Enter when it is done'
                   : 'What do you need help with?'
           }
           onChange={(e) => setInput(e.target.value)}
@@ -1959,8 +1910,9 @@ export function App(): JSX.Element {
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
-              if (busy) void influence(e.ctrlKey || e.metaKey)
-              else void send()
+              if (busy) {
+                void influence(e.altKey ? 'followup' : e.ctrlKey || e.metaKey ? 'interrupt' : 'step')
+              } else void send()
             }
           }}
         />
@@ -1981,17 +1933,42 @@ export function App(): JSX.Element {
         </button>
         {busy && (input.trim() || attachments.length > 0) && (
           <>
-            <button
-              className="send-btn influence-btn"
-              onClick={() => void influence(false)}
-              aria-label="Influence after this step"
-              title="Influence: the agent picks this up after its current step (Enter)"
-            >
-              <span className="send-lemon">🍋</span>
-            </button>
+            <span className="influence-wrap" ref={queueMenuRef}>
+              <button
+                className="send-btn influence-btn"
+                onClick={() => {
+                  // The press that opened the menu also ends in a click; ignore that one.
+                  if (queueHoldFired.current) queueHoldFired.current = false
+                  else void influence('step')
+                }}
+                onPointerDown={startQueueHold}
+                onPointerUp={cancelQueueHold}
+                onPointerLeave={cancelQueueHold}
+                onPointerCancel={cancelQueueHold}
+                onContextMenu={(e) => e.preventDefault()}
+                aria-label="Influence after this step"
+                aria-haspopup="menu"
+                aria-expanded={showQueueMenu}
+                title="Influence: the agent picks this up after its current step (Enter). Hold for more options."
+              >
+                <span className="send-lemon">🍋</span>
+              </button>
+              {showQueueMenu && (
+                <div className="queue-menu" role="menu">
+                  <button
+                    className="queue-menu-item"
+                    role="menuitem"
+                    onClick={() => void influence('followup')}
+                    title="Wait until the agent has finished everything, then send this as a follow-up (Alt+Enter)"
+                  >
+                    🕓 Queue until done
+                  </button>
+                </div>
+              )}
+            </span>
             <button
               className="send-btn influence-btn interrupt"
-              onClick={() => void influence(true)}
+              onClick={() => void influence('interrupt')}
               aria-label="Interrupt now"
               title="Interrupt now: cut short the current reply and apply this immediately (Ctrl+Enter)"
             >
@@ -2047,7 +2024,7 @@ export function App(): JSX.Element {
             onClose={() => setShowNapkinCreator(false)}
             onCreateNapkin={(napkin) => {
               setNapkin(napkin)
-              setEntries((e) => [...e, { kind: 'napkin', napkin }])
+              addEntry({ kind: 'napkin', napkin })
               setShowNapkinCreator(false)
             }}
           />
@@ -2299,6 +2276,7 @@ export function App(): JSX.Element {
         <History
           sessions={sessions}
           activeId={sessionId}
+          statusOf={(id) => (store.byId[id] ? sessionStatus(store.byId[id]) : 'idle')}
           onOpen={openSession}
           onDelete={removeSession}
           onClear={clearHistory}
@@ -2908,10 +2886,20 @@ function ReplyCapEditor({
 
 // The conversation-history slide-over (left side): lists saved conversations
 // newest-first and lets the user reopen one to continue it, or delete it. The
-// currently open conversation is marked so it's clear what's live.
+// currently open conversation is marked so it's clear what's live, and a session
+// that is still running (or waiting on the user, or finished while they were
+// elsewhere) says so.
+const SESSION_STATUS_LABEL: Record<SessionStatus, string> = {
+  'needs-input': 'Needs you',
+  running: 'Running',
+  unseen: 'New result',
+  idle: ''
+}
+
 function History({
   sessions,
   activeId,
+  statusOf,
   onOpen,
   onDelete,
   onClear,
@@ -2919,6 +2907,7 @@ function History({
 }: {
   sessions: SessionSummary[]
   activeId: string
+  statusOf: (id: string) => SessionStatus
   onOpen: (id: string) => void
   onDelete: (id: string) => void
   onClear: () => void
@@ -2989,29 +2978,37 @@ function History({
           {sessions.length > 0 && filtered.length === 0 && (
             <div className="empty">No conversations match "{query}".</div>
           )}
-          {filtered.map((s) => (
-            <div
-              key={s.id}
-              className={`history-item ${s.id === activeId ? 'active' : ''}`}
-            >
-              <button className="history-open" onClick={() => onOpen(s.id)} title="Open this conversation">
-                <span className="history-title">{s.title || 'Untitled conversation'}</span>
-                <span className="history-meta">
-                  {new Date(s.updatedAt).toLocaleString()} · {s.messageCount} message
-                  {s.messageCount === 1 ? '' : 's'}
-                  {s.id === activeId ? ' · current' : ''}
-                </span>
-              </button>
-              <button
-                className="history-del"
-                onClick={() => onDelete(s.id)}
-                aria-label="Delete conversation"
-                title="Delete conversation"
+          {filtered.map((s) => {
+            const status = statusOf(s.id)
+            return (
+              <div
+                key={s.id}
+                className={`history-item ${s.id === activeId ? 'active' : ''}`}
               >
-                <TrashIcon />
-              </button>
-            </div>
-          ))}
+                <button className="history-open" onClick={() => onOpen(s.id)} title="Open this conversation">
+                  <span className="history-title">{s.title || 'Untitled conversation'}</span>
+                  <span className="history-meta">
+                    {status !== 'idle' && (
+                      <span className={`history-status ${status}`}>{SESSION_STATUS_LABEL[status]}</span>
+                    )}
+                    {new Date(s.updatedAt).toLocaleString()} · {s.messageCount} message
+                    {s.messageCount === 1 ? '' : 's'}
+                    {s.id === activeId ? ' · current' : ''}
+                  </span>
+                </button>
+                <button
+                  className="history-del"
+                  onClick={() => onDelete(s.id)}
+                  aria-label="Delete conversation"
+                  title={
+                    status === 'idle' ? 'Delete conversation' : 'Stop and delete this conversation'
+                  }
+                >
+                  <TrashIcon />
+                </button>
+              </div>
+            )
+          })}
         </div>
       </aside>
     </div>

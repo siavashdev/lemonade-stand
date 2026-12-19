@@ -1,10 +1,13 @@
-import type { MessageContentPart } from '../../shared/types'
+import type { InfluenceMode, MessageContentPart } from '../../shared/types'
 
 export type InfluenceContent = string | MessageContentPart[]
 
 export interface InfluenceItem {
   id: string
   content: InfluenceContent
+  /** A follow-up is a new request made once the work is done, so it is not framed
+   * as a change of direction. */
+  followUp?: boolean
 }
 
 /**
@@ -13,16 +16,22 @@ export interface InfluenceItem {
  * A normal influence waits in the queue until the loop reaches its next step
  * boundary. An interrupt additionally aborts the model completion that is in
  * flight, so the loop can discard it and re-ask with the influence included.
+ * A follow-up waits apart until the agent is about to give its final answer.
  */
 export class InfluenceChannel {
   private queue: InfluenceItem[] = []
+  private followUps: InfluenceItem[] = []
   private completion: AbortController | null = null
   private interrupted = false
 
   /** Queue an influence. Returns true when it cut short an in-flight completion. */
-  push(item: InfluenceItem, interrupt: boolean): boolean {
+  push(item: InfluenceItem, mode: InfluenceMode): boolean {
+    if (mode === 'followup') {
+      this.followUps.push({ ...item, followUp: true })
+      return false
+    }
     this.queue.push(item)
-    if (!interrupt || !this.completion || this.completion.signal.aborted) return false
+    if (mode !== 'interrupt' || !this.completion || this.completion.signal.aborted) return false
     this.interrupted = true
     this.completion.abort()
     return true
@@ -30,6 +39,15 @@ export class InfluenceChannel {
 
   hasPending(): boolean {
     return this.queue.length > 0
+  }
+
+  hasFollowUp(): boolean {
+    return this.followUps.length > 0
+  }
+
+  /** The agent is done: make the waiting follow-ups the next thing it works on. */
+  promoteFollowUps(): void {
+    this.queue.push(...this.followUps.splice(0))
   }
 
   drain(): InfluenceItem[] {
@@ -48,6 +66,11 @@ export class InfluenceChannel {
     this.interrupted = false
     return was
   }
+}
+
+/** The mode arrives over IPC, so anything unrecognised falls back to the gentlest one. */
+export function normalizeInfluenceMode(mode: unknown): InfluenceMode {
+  return mode === 'interrupt' || mode === 'followup' ? mode : 'step'
 }
 
 /** Frame an influence so the model treats it as a change of direction, not a new task. */

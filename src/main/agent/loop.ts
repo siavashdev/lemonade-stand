@@ -778,6 +778,11 @@ export class Agent {
             continue
           }
           emit({ type: 'assistant_text', text: cleaned })
+          // Everything is finished: only now do messages queued "after done" run.
+          if (!signal?.aborted && influence?.hasFollowUp()) {
+            influence.promoteFollowUps()
+            continue
+          }
           emit({ type: 'done' })
           return
         }
@@ -1045,7 +1050,7 @@ export class Agent {
     for (const item of items) {
       messages.push({
         role: 'user',
-        content: wrapInfluence(item.content)
+        content: item.followUp ? item.content : wrapInfluence(item.content)
       } as ChatCompletionMessageParam)
       emit({ type: 'influence_applied', id: item.id })
     }

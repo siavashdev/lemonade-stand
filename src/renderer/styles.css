@@ -2096,6 +2096,39 @@ body {
   font-size: 16px;
 }
 
+/* Hold the influence lemon to reveal "Queue until done". */
+.influence-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.queue-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 20;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel, var(--bg));
+  box-shadow: 0 6px 24px -8px rgba(0, 0, 0, 0.45);
+}
+
+.composer .queue-menu-item {
+  white-space: nowrap;
+  padding: 6px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.composer .queue-menu-item:hover {
+  background: var(--bg);
+}
+
 .attachment {
   display: inline-flex;
   align-items: center;
@@ -2191,9 +2224,10 @@ body {
 
 .composer textarea {
   flex: 1;
-  resize: none;
+  /* Drag the bottom-right corner to make the prompt box taller. */
+  resize: vertical;
   min-height: 44px;
-  max-height: 160px;
+  max-height: 60vh;
   padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -3204,6 +3238,54 @@ button.server-status:hover {
 .history-del:hover {
   color: #e05a5a;
   background: var(--panel);
+}
+
+/* Live state of a session that is open in this window: still running, waiting on
+   the user, or finished while they were looking at another one. */
+.history-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: 8px;
+  padding: 1px 8px 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.history-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.history-status.running {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.history-status.running::before {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.history-status.needs-input {
+  color: #e05a5a;
+  border-color: color-mix(in srgb, #e05a5a 55%, var(--border));
+}
+
+.history-status.unseen {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+}
+
+/* The History button's badge turns red when another session is waiting on you. */
+.tools-badge.attention {
+  background: #e05a5a;
+  color: #fff;
 }
 
 /* --- Pitchers (scheduled tasks) ------------------------------------------- */
