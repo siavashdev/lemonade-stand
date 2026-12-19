@@ -60,6 +60,7 @@ import {
 import { LogViewer } from './LogViewer'
 import { MonitorPanel } from './MonitorPanel'
 import { MonitorPill } from './MonitorPill'
+import { groupModels } from './model-list'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 
@@ -3987,21 +3988,23 @@ function Models({
     return haystack.includes(query)
   }
 
-  // Only chat models can drive the agent; surface those first and separately.
-  const llms = models.filter((m) => m.type === 'llm')
-  const others = models.filter((m) => m.type !== 'llm')
+  const filtered = models.filter((m) => matchesFilter(m) && matchesSearch(m))
+  const { loaded, llms, others } = groupModels(filtered)
+  const nothingMatches = !loading && models.length > 0 && filtered.length === 0
 
-  // Agent-ready models first, then by name, so the best choices float to top.
-  // Omni models lead the list since they're recommended for agentic use.
-  const rankedLlms = [...llms]
-    .sort((a, b) => {
-      if (a.omni !== b.omni) return a.omni ? -1 : 1
-      if (a.agentReady !== b.agentReady) return a.agentReady ? -1 : 1
-      return a.id.localeCompare(b.id)
-    })
-    .filter((m) => matchesFilter(m) && matchesSearch(m))
-  const filteredOthers = others.filter((m) => matchesFilter(m) && matchesSearch(m))
-  const nothingMatches = !loading && models.length > 0 && rankedLlms.length === 0 && filteredOthers.length === 0
+  const renderModel = (m: ModelInfo): JSX.Element => (
+    <ModelCard
+      key={m.id}
+      model={m}
+      busy={busyId === m.id}
+      download={downloads[m.id]}
+      onLoad={() => void load(m.id)}
+      onUnload={() => void unload(m.id)}
+      onDownload={() => void download(m.id)}
+      onCancelDownload={() => downloads[m.id] && void cancelDownload(downloads[m.id])}
+      onDelete={() => void remove(m.id)}
+    />
+  )
 
   return (
     <div className="pantry-overlay" onClick={onClose}>
@@ -4078,36 +4081,19 @@ function Models({
           )}
           {error && <div className="card-status err">{error}</div>}
 
-          {rankedLlms.map((m) => (
-            <ModelCard
-              key={m.id}
-              model={m}
-              busy={busyId === m.id}
-              download={downloads[m.id]}
-              onLoad={() => void load(m.id)}
-              onUnload={() => void unload(m.id)}
-              onDownload={() => void download(m.id)}
-              onCancelDownload={() => downloads[m.id] && void cancelDownload(downloads[m.id])}
-              onDelete={() => void remove(m.id)}
-            />
-          ))}
+          {loaded.length > 0 && (
+            <>
+              <div className="pantry-section">Loaded models</div>
+              {loaded.map(renderModel)}
+            </>
+          )}
 
-          {filteredOthers.length > 0 && (
+          {llms.map(renderModel)}
+
+          {others.length > 0 && (
             <>
               <div className="pantry-section">Other models (not for chat/agent)</div>
-              {filteredOthers.map((m) => (
-                <ModelCard
-                  key={m.id}
-                  model={m}
-                  busy={busyId === m.id}
-                  download={downloads[m.id]}
-                  onLoad={() => void load(m.id)}
-                  onUnload={() => void unload(m.id)}
-                  onDownload={() => void download(m.id)}
-                  onCancelDownload={() => downloads[m.id] && void cancelDownload(downloads[m.id])}
-                  onDelete={() => void remove(m.id)}
-                />
-              ))}
+              {others.map(renderModel)}
             </>
           )}
         </div>
@@ -4160,6 +4146,9 @@ function ModelCard({
             <span className="badge rec">★ Great for agents</span>
           )}
           {model.active && <span className="badge">Active</span>}
+          {model.loaded && model.type !== 'llm' && (
+            <span className="badge">{model.type} · not for chat</span>
+          )}
           {/* Surface the download size up front for models not yet on disk, so
               the user knows how much they're about to pull before clicking. */}
           {!model.downloaded && !downloading && size && (

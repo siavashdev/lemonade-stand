@@ -100,6 +100,15 @@ cp .env.example .env      # then edit LEMONADE_BASE_URL / LEMONADE_MODEL
 npm run dev
 ```
 
+If Electron aborts with `The SUID sandbox helper binary was found, but is not
+configured correctly`, run the dev server with the Chromium sandbox disabled.
+Ubuntu 24.04 blocks the unprivileged-namespace sandbox, and the SUID helper
+can't work when the repo is on an NTFS drive (mounted `nosuid`):
+
+```bash
+ELECTRON_DISABLE_SANDBOX=1 npm run dev
+```
+
 Notes:
 
 - **Never reuse a `node_modules` folder installed on Windows or macOS** (for
@@ -136,6 +145,55 @@ docker run -d `
   -v lemonade-llama:/opt/lemonade/llama `
   -v lemonade-data:/opt/lemonade/.cache/lemonade `
   -v lemonade-config:/opt/lemonade/.config/lemonade `
+  ghcr.io/lemonade-sdk/lemonade-server:latest
+```
+
+Running lemonade on Ubuntu with ROCM
+```bash
+docker run -d \
+  --name lemonade-server \
+  -p 13305:13305 \
+  -v lemonade-cache:/opt/lemonade/.cache/huggingface \
+  -v lemonade-llama:/opt/lemonade/llama \
+  -v lemonade-data:/opt/lemonade/.cache/lemonade \
+  -v lemonade-config:/opt/lemonade/.config/lemonade \
+  --device=/dev/kfd \
+  --device=/dev/dri \
+  --group-add "$(getent group video  | cut -d: -f3)" \
+  --group-add "$(getent group render | cut -d: -f3)" \
+  ghcr.io/lemonade-sdk/lemonade-server:latest
+```
+
+If the ROCm container fails with `Permission denied` when downloading a model,
+the volumes are root-owned (left over from an older image). Fix them in place:
+```bash
+docker exec -u 0 lemonade-server chown -R lemonade:lemonade \
+  /opt/lemonade/.cache/huggingface /opt/lemonade/llama
+```
+
+Running lemonade on Ubuntu using the models already downloaded on a Windows
+(NTFS) drive, by mounting its Hugging Face cache instead of the
+`lemonade-cache` volume. NTFS only lets your own user write to it, so the
+container runs as your uid and the other volumes must be owned by it:
+```bash
+# one-time, if the volumes already exist and the container is running
+docker exec -u 0 lemonade-server chown -R 1000:999 \
+  /opt/lemonade/.cache/lemonade /opt/lemonade/.config/lemonade /opt/lemonade/llama
+docker rm -f lemonade-server
+
+docker run -d \
+  --name lemonade-server \
+  --user 1000:999 \
+  -p 13305:13305 \
+  --tmpfs /run/lemonade:rw,uid=1000,gid=999,mode=0755 \
+  -v "/media/siavash/16888D2E888D0E05/Users/siava/.cache/huggingface:/opt/lemonade/.cache/huggingface" \
+  -v lemonade-llama:/opt/lemonade/llama \
+  -v lemonade-data:/opt/lemonade/.cache/lemonade \
+  -v lemonade-config:/opt/lemonade/.config/lemonade \
+  --device=/dev/kfd \
+  --device=/dev/dri \
+  --group-add "$(getent group video  | cut -d: -f3)" \
+  --group-add "$(getent group render | cut -d: -f3)" \
   ghcr.io/lemonade-sdk/lemonade-server:latest
 ```
 
@@ -176,6 +234,11 @@ Then retry:
 
 ```powershell
 npm run dev
+```
+
+Ubuntu run:
+```bash
+ELECTRON_DISABLE_SANDBOX=1 npm run dev
 ```
 
 ## Enabling tools (MCP servers)

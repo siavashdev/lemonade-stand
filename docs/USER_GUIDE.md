@@ -348,6 +348,8 @@ folder next to your settings, one folder per recipe.
   every request the app has open. If the server still reports busy, another
   client is driving it; unload the model from **Models** (the **Unload** button
   works on the active model too, and it reloads on the next request).
+- **Find loaded models.** Open **Models** in the status bar; models in server
+  memory appear at the top, subject to the search and filter controls.
 - **Confirm what's loaded.** Ask the agent *"What tools do you have?"* at any
   time.
 

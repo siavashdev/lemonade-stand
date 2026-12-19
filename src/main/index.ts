@@ -53,6 +53,7 @@ import {
   writeServers,
   writeSettings
 } from './config'
+import { DEV_DESKTOP_ID, registerDevDesktopEntry } from './linux-desktop'
 import { LemonadeClient } from './lemonade/client'
 import { ServerLogStream } from './lemonade/logs'
 import { MonitorHub } from './lemonade/monitor'
@@ -246,6 +247,18 @@ function resolveIconPath(): string {
 // so Windows doesn't tie the electron.exe process to the installed app's
 // shortcut and cached taskbar icon.
 const APP_USER_MODEL_ID = app.isPackaged ? 'com.lemonadestand.app' : 'com.lemonadestand.app.dev'
+
+// Linux desktops match the window's app_id to a .desktop file to find its icon.
+// Packaged builds get theirs from electron-builder; dev runs get a hidden
+// per-user one under their own id, so they never collide with an installed copy.
+if (process.platform === 'linux' && !app.isPackaged) {
+  app.setDesktopName(`${DEV_DESKTOP_ID}.desktop`)
+  registerDevDesktopEntry({
+    execPath: process.execPath,
+    appPath: app.getAppPath(),
+    iconPath: resolveIconPath()
+  })
+}
 
 // Windows picks the taskbar button's icon from the window's AppUserModel
 // properties (and any Start Menu shortcut sharing the ID) before it falls back
