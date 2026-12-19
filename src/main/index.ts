@@ -53,6 +53,7 @@ import {
   writeServers,
   writeSettings
 } from './config'
+import { BusyIndicator } from './busy'
 import { DEV_DESKTOP_ID, registerDevDesktopEntry } from './linux-desktop'
 import { LemonadeClient } from './lemonade/client'
 import { ServerLogStream } from './lemonade/logs'
@@ -275,6 +276,73 @@ function applyWindowIcon(win: BrowserWindow): void {
   win.setIcon(image)
   if (process.platform === 'win32') {
     win.setAppDetails({ appId: APP_USER_MODEL_ID, appIconPath: iconPath, appIconIndex: 0 })
+  }
+}
+
+const busyFrameCache: Array<Electron.NativeImage | undefined> = []
+
+function busyFrameImage(index: number): Electron.NativeImage {
+  const cached = busyFrameCache[index]
+  if (cached) return cached
+  const base = app.isPackaged ? process.resourcesPath : app.getAppPath()
+  const image = nativeImage.createFromPath(join(base, 'resources', 'busy', `frame-${index}.png`))
+  busyFrameCache[index] = image
+  return image
+}
+
+// Taskbar/dock activity indicator, held open by each interactive turn and each
+// Pitcher pour (see BusyIndicator).
+const busy = new BusyIndicator(
+  {
+    setProgress: (value) => {
+      for (const w of BrowserWindow.getAllWindows()) w.setProgressBar(value)
+    },
+    setFrame: (index) => {
+      const image =
+        index === null ? nativeImage.createFromPath(resolveIconPath()) : busyFrameImage(index)
+      if (image.isEmpty()) return
+      if (process.platform === 'darwin') app.dock?.setIcon(image)
+      // Ubuntu's dock icon comes from the .desktop file and can't change at runtime.
+      else if (process.platform === 'win32') {
+        for (const w of BrowserWindow.getAllWindows()) w.setIcon(image)
+      }
+    },
+    setBadge: (count) => {
+      if (process.platform === 'linux') app.setBadgeCount(count)
+    }
+  },
+  process.platform
+)
+
+// Kept referenced until dismissed so a click can't be lost to garbage collection.
+const liveNotifications = new Set<Notification>()
+
+// Desktop notification for finished work, raised only when none of the app's
+// windows has focus (someone watching the window already sees the result).
+// One-line, length-capped preview of an assistant reply for a notification body.
+function summarize(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > 120 ? `${flat.slice(0, 117)}…` : flat
+}
+
+function notifyWhenAway(title: string, body: string): void {
+  if (BrowserWindow.getFocusedWindow() || !Notification.isSupported()) return
+  try {
+    const note = new Notification({ title, body, icon: resolveIconPath() })
+    const forget = (): void => void liveNotifications.delete(note)
+    note.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+        mainWindow.focus()
+      }
+      forget()
+    })
+    note.on('close', forget)
+    liveNotifications.add(note)
+    note.show()
+  } catch (err) {
+    console.error('[notify] could not raise a notification:', err)
   }
 }
 
@@ -1093,6 +1161,8 @@ function describeEvent(e: AgentEvent): string {
       return `history_compacted messages=${e.messages.length}`
     case 'influence_applied':
       return `influence_applied id=${e.id}`
+    case 'agent_retry':
+      return `agent_retry ${e.attempt}/${e.max} ${e.reason}`
     case 'error':
       return `error ${e.message}`
     case 'done':
@@ -1115,8 +1185,12 @@ ipcMain.handle('agent:send', async (event, messages: ChatMessage[]) => {
   // blocks the loop, and a TTS failure only logs.
   // TTS is on. Fire-and-forget: playback lags the text slightly but never
   // blocks the loop, and a TTS failure only logs.
+  let finalText = ''
+  let failure: string | null = null
   const emit = (agentEvent: AgentEvent): void => {
     send(agentEvent)
+    if (agentEvent.type === 'assistant_text') finalText = agentEvent.text
+    if (agentEvent.type === 'error') failure = agentEvent.message
     // Failures always reach the log (not just in debug), so the viewer can
     // explain why a turn ended in an error.
     if (agentEvent.type === 'error') console.error(`[agent] ${agentEvent.message}`)
@@ -1199,6 +1273,7 @@ ipcMain.handle('agent:send', async (event, messages: ChatMessage[]) => {
   currentAgentAbort = abort
   const influence = new InfluenceChannel()
   currentInfluence = influence
+  const releaseBusy = busy.begin()
   try {
     await agent.run(
       messages,
@@ -1210,7 +1285,13 @@ ipcMain.handle('agent:send', async (event, messages: ChatMessage[]) => {
       proposePitcher,
       influence
     )
+    // A Stop is the user's own doing, so it never notifies.
+    if (!abort.signal.aborted) {
+      if (failure) notifyWhenAway('Lemonade Stand: task failed', summarize(failure))
+      else notifyWhenAway('Lemonade Stand: task complete', summarize(finalText) || 'Your reply is ready.')
+    }
   } finally {
+    releaseBusy()
     if (currentAgentAbort === abort) currentAgentAbort = null
     if (currentInfluence === influence) currentInfluence = null
   }
@@ -1320,6 +1401,15 @@ const POUR_TIMEOUT_MS = 5 * 60_000
 // vanishing. A desktop notification is raised when the window isn't focused, and
 // a bounded retry guards against a flaky local model.
 async function pourPitcher(p: Pitcher): Promise<PitcherRunResult> {
+  const releaseBusy = busy.begin()
+  try {
+    return await runPour(p)
+  } finally {
+    releaseBusy()
+  }
+}
+
+async function runPour(p: Pitcher): Promise<PitcherRunResult> {
   // Clear any stale cancel flag from a prior pour of this Pitcher so a Stop that
   // landed just as the last run finished can't wrongly mark this fresh run.
   cancelledPours.delete(p.id)
@@ -1534,22 +1624,9 @@ async function pourPitcher(p: Pitcher): Promise<PitcherRunResult> {
   // No desktop notification for a user-initiated Stop , they're right here and
   // already know they stopped it. Guarded so a notification failure can't skip
   // the finished event below.
-  if (!stopped && mainWindow && !mainWindow.isFocused() && Notification.isSupported()) {
-    try {
-      new Notification(
-        failed
-          ? {
-              title: `Pitcher failed: ${p.name}`,
-              body: error ?? 'Open the run to see what happened.'
-            }
-          : {
-              title: `Fresh pour: ${p.name}`,
-              body: finalText.slice(0, 120) || 'Ready in your history.'
-            }
-      ).show()
-    } catch (err) {
-      console.error(`[pitcher] failed to raise notification for "${p.name}":`, err)
-    }
+  if (!stopped) {
+    if (failed) notifyWhenAway(`Pitcher failed: ${p.name}`, error ?? 'Open the run to see what happened.')
+    else notifyWhenAway(`Fresh pour: ${p.name}`, finalText.slice(0, 120) || 'Ready in your history.')
   }
 
   emitPitcher({ type: 'pitcher_finished', id: p.id, ok: !failed, sessionId, error, stopped })

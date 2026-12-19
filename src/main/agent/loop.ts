@@ -89,6 +89,69 @@ const FORCE_PLAN_NUDGE =
 // a model that genuinely can't finish isn't looped forever.
 const MAX_PLAN_FINISH_NUDGES = 3
 
+// A model call that fails for a recoverable reason (the server choked on the
+// model's malformed tool-call JSON, a 5xx, a dropped connection) is retried
+// until this many attempts in total, then reported to the user.
+const MAX_MODEL_ATTEMPTS = 3
+
+// Consecutive turns in which every real tool call failed before the agent is
+// told to stop calling tools and explain the problem to the user.
+const MAX_TOOL_FAILURE_STREAK = 3
+
+const TOOL_FAILURE_STOP_NUDGE =
+  `Your last ${MAX_TOOL_FAILURE_STREAK} tool turns all failed. Do not call any more tools. ` +
+  'Tell the user briefly what you were trying to do, what went wrong (quote the key error), ' +
+  'and what they could do or what you would try next.'
+
+const TOOL_FAILURE_HINT =
+  '\n\n(This tool call failed. Work out why, then retry with corrected arguments or take a ' +
+  'different approach. If it keeps failing, stop and explain the problem to the user.)'
+
+const PARSE_FAILURE_NUDGE =
+  'Your last reply was rejected because its tool call arguments were not valid JSON ' +
+  '(likely truncated or badly escaped). Retry the step with short, valid JSON arguments: ' +
+  'split large payloads (such as file contents) into smaller calls, or take a different approach.'
+
+type ModelFailure = 'parse' | 'transient'
+
+/**
+ * Whether a failed chat completion is worth another attempt. `parse` is the
+ * server rejecting the model's own tool-call JSON (the model should adjust);
+ * `transient` is a server/connection hiccup. Everything else (aborts, auth,
+ * context overflow, unavailable models) is final.
+ */
+export function classifyModelFailure(err: unknown): ModelFailure | null {
+  const text = err instanceof Error ? err.message : String(err)
+  if (
+    (err instanceof Error && err.name === 'AbortError') ||
+    /request was aborted|aborterror/i.test(text) ||
+    parseContextOverflow(text) ||
+    /can't chat yet/i.test(text)
+  ) {
+    return null
+  }
+  if (/failed to parse tool call|json\.exception|parse_error/i.test(text)) return 'parse'
+  const status = (err as { status?: unknown } | null)?.status
+  if (typeof status === 'number') {
+    return status >= 500 || status === 408 || status === 429 ? 'transient' : null
+  }
+  if (
+    /connection error|fetch failed|econnreset|econnrefused|etimedout|socket hang up|terminated|premature close|timed? ?out|returned no choices/i.test(
+      text
+    )
+  ) {
+    return 'transient'
+  }
+  return null
+}
+
+// Running tally of real (non-built-in) tool calls in one turn, so the loop can
+// tell a turn where everything failed from one that made progress.
+interface ToolOutcome {
+  ok: number
+  failed: number
+}
+
 // Name of the built-in planning tool. It is not backed by an MCP server: the
 // loop synthesizes it, handles its calls internally, and surfaces the plan to
 // the UI. Kept flat (no `__` namespace) so it can't collide with a server tool.
@@ -528,6 +591,9 @@ export class Agent {
     private getRecipes: () => Recipe[] = () => []
   ) {}
 
+  /** Pause (ms) before each retry of a transiently failed model call. */
+  retryBackoffMs: number[] = [500, 1500]
+
   /** The system prompt plus, when any recipes are enabled, their catalogue. */
   fullSystemPrompt(): string {
     const catalog = buildRecipeCatalog(this.getRecipes())
@@ -581,7 +647,10 @@ export class Agent {
       // finish unfinished steps, so a premature stop can be caught and resumed.
       let currentPlan: PlanStep[] = []
       let finishNudges = 0
-      // Seed the badge with the starting prompt size (system + tools) before the
+      // Consecutive turns where every real tool call failed, and whether the
+      // agent has been told to stop and explain (so the next call is tool-less).
+      let toolFailureStreak = 0
+      let wrappingUp = false      // Seed the badge with the starting prompt size (system + tools) before the
       // first model call, so it reflects reality from the outset.
       await this.emitUsage(messages, tools, emit)
       for (;;) {
@@ -633,9 +702,9 @@ export class Agent {
 
         let choice: Awaited<ReturnType<LemonadeClient['chat']>>
         try {
-          choice = await this.chatWithOverflowRetry(
+          choice = await this.chatWithRetry(
             messages,
-            tools,
+            wrappingUp ? [] : tools,
             emit,
             signal,
             currentPlan,
@@ -661,6 +730,18 @@ export class Agent {
         // text with any <think> block stripped, reused wherever we store history.
         const { reasoning, content } = splitReasoning(message)
         if (reasoning) emit({ type: 'reasoning', text: reasoning })
+
+        // After repeated tool failures the model was told to explain rather than
+        // act. Take whatever it said (ignoring any stray tool calls) as the end.
+        if (wrappingUp) {
+          const text =
+            content.trim() ||
+            'I stopped because my last few tool calls kept failing. Check the tool results above for the error.'
+          messages.push({ role: 'assistant', content: text })
+          emit({ type: 'assistant_text', text })
+          emit({ type: 'done' })
+          return
+        }
 
         // Final answer (no tool calls). If the model is trying to stop while its
         // plan still has unfinished steps (often after a mid-task compaction
@@ -734,6 +815,7 @@ export class Agent {
         // Execute every requested call. A turn "did real work" if it invoked at
         // least one non-planning tool; a plan-only turn stays free.
         let didRealWork = false
+        const outcome: ToolOutcome = { ok: 0, failed: 0 }
         for (const call of toolCalls) {
           if (call.type === 'function' && call.function.name === PLAN_TOOL) {
             hasPlanned = true
@@ -746,12 +828,21 @@ export class Agent {
             emit,
             approve,
             askNapkin,
-            proposePitcher
+            proposePitcher,
+            outcome
           )
           // Track the latest plan so a premature stop can be detected against it.
           if (planned) currentPlan = planned
         }
 
+        // A turn where every real tool call failed counts toward the streak; any
+        // success clears it. After too many in a row, have the model explain
+        // instead of flailing (the next completion is sent without tools).
+        if (outcome.ok > 0) toolFailureStreak = 0
+        else if (outcome.failed > 0 && ++toolFailureStreak >= MAX_TOOL_FAILURE_STREAK) {
+          messages.push({ role: 'user', content: TOOL_FAILURE_STOP_NUDGE })
+          wrappingUp = true
+        }
         // The prompt grew by this turn's tool calls/results , refresh the badge.
         await this.emitUsage(messages, tools, emit)
 
@@ -835,6 +926,64 @@ export class Agent {
     if (budget.estimatedTokens <= budget.budget * this.compactThreshold) return
     if (await this.compactMessages(messages, signal, plan)) {
       emit({ type: 'history_compacted', messages: messages as ChatMessage[] })
+    }
+  }
+
+  /**
+   * A chat completion that survives recoverable failures. A parse failure (the
+   * server rejecting the model's malformed tool-call JSON) is retried straight
+   * away with a corrective nudge so the model changes how it calls the tool; a
+   * transient server/connection error is retried after a short backoff. After
+   * MAX_MODEL_ATTEMPTS the error is raised with a summary for the user. Aborts,
+   * interrupts and non-recoverable errors propagate immediately.
+   */
+  private async chatWithRetry(
+    messages: ChatCompletionMessageParam[],
+    tools: ChatCompletionTool[],
+    emit: (event: AgentEvent) => void,
+    signal: AbortSignal | undefined,
+    plan: PlanStep[],
+    influence?: InfluenceChannel
+  ): ReturnType<LemonadeClient['chat']> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.chatWithOverflowRetry(messages, tools, emit, signal, plan, influence)
+      } catch (err) {
+        const kind = signal?.aborted ? null : classifyModelFailure(err)
+        const detail = err instanceof Error ? err.message : String(err)
+        if (!kind) throw err
+        if (attempt >= MAX_MODEL_ATTEMPTS) {
+          throw new Error(
+            `The model call failed ${MAX_MODEL_ATTEMPTS} times in a row, so the agent stopped. ` +
+              `Last error: ${detail}`
+          )
+        }
+        console.warn(`[agent] model call failed (attempt ${attempt}): ${detail}`)
+        emit({
+          type: 'agent_retry',
+          attempt: attempt + 1,
+          max: MAX_MODEL_ATTEMPTS,
+          reason:
+            kind === 'parse'
+              ? 'The model sent a tool call the server could not parse.'
+              : 'The model call failed.'
+        })
+        if (kind === 'parse') {
+          messages.push({ role: 'user', content: PARSE_FAILURE_NUDGE })
+        } else {
+          const wait = this.retryBackoffMs[attempt - 1] ?? this.retryBackoffMs.at(-1) ?? 0
+          await new Promise<void>((resolve) => {
+            const done = (): void => {
+              clearTimeout(timer)
+              signal?.removeEventListener('abort', done)
+              resolve()
+            }
+            const timer = setTimeout(done, wait)
+            signal?.addEventListener('abort', done, { once: true })
+          })
+          if (signal?.aborted) throw err
+        }
+      }
     }
   }
 
@@ -1144,7 +1293,8 @@ export class Agent {
     emit: (event: AgentEvent) => void,
     approve: ApproveFn,
     askNapkin?: AskNapkinFn,
-    proposePitcher?: ProposePitcherFn
+    proposePitcher?: ProposePitcherFn,
+    outcome?: ToolOutcome
   ): Promise<PlanStep[] | undefined> {
     if (call.type !== 'function') return
     const qualified = call.function.name
@@ -1152,8 +1302,19 @@ export class Agent {
     let args: Record<string, unknown> = {}
     try {
       args = call.function.arguments ? JSON.parse(call.function.arguments) : {}
-    } catch {
-      // Malformed arguments -> hand the error back to the model to retry.
+    } catch (err) {
+      // Never run a tool on guessed arguments: tell the model exactly what was
+      // wrong so it can resend valid JSON.
+      if (outcome) outcome.failed++
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        content:
+          `The arguments for ${qualified} were not valid JSON (${err instanceof Error ? err.message : String(err)}), ` +
+          'so nothing was run. Resend the call with valid, complete JSON arguments; if the ' +
+          'payload is large, split it into smaller calls.'
+      })
+      return
     }
 
     // The built-in planning tool is handled in-process: no MCP server owns it
@@ -1329,7 +1490,11 @@ export class Agent {
     // than ruminating. No-op for successful calls and non-image failures.
     const recovery = imageModelRecoveryHint(toolLabel, resultText)
     if (recovery) resultText = recovery
-
+    const failed = !ok || resultText.startsWith('Tool error:')
+    if (outcome) {
+      if (failed) outcome.failed++
+      else outcome.ok++
+    }
     // Surface any image the tool produced (e.g. lemonade_generate_image) on the
     // napkin panel so the user actually sees it , the bytes are kept out of the
     // model's context, so without this they'd be lost and the model would only
@@ -1371,7 +1536,7 @@ export class Agent {
     messages.push({
       role: 'tool',
       tool_call_id: call.id,
-      content: resultText
+      content: failed && !recovery ? resultText + TOOL_FAILURE_HINT : resultText
     })
   }
 }

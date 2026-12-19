@@ -1479,6 +1479,14 @@ export function App(): JSX.Element {
           }
           return e
         })
+      } else if (event.type === 'agent_retry') {
+        setEntries((e) => [
+          ...e,
+          {
+            kind: 'warning',
+            text: `${event.reason} Trying again (${event.attempt}/${event.max}).`
+          }
+        ])
       } else if (event.type === 'error') {
         setEntries((e) => [...e, { kind: 'error', text: event.message }])
       } else if (event.type === 'done') {

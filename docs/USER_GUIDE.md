@@ -242,6 +242,17 @@ install, and the agent will relay it.
 
 ---
 
+## Working indicator and notifications
+
+While the agent is working (a chat turn or a Pitcher pour), the app's icon on the
+taskbar or dock shows it: a progress bar everywhere, plus the logo's awning
+animating on Windows and macOS, and a running-task count on Ubuntu. It all stops once
+nothing is running. When a task finishes (or fails) while Lemonade Stand isn't the
+focused window, you get a desktop notification; click it to jump back. Stopping a
+task yourself doesn't notify.
+
+---
+
 ## Recipes
 
 A **recipe** is a saved, step-by-step procedure the agent follows to finish a

@@ -518,6 +518,9 @@ export type AgentEvent =
   // The in-flight model completion was aborted by an interrupt. Its partial
   // reply is discarded; the renderer should settle any live reasoning preview.
   | { type: 'completion_interrupted' }
+  // A model call or the tool loop hit a recoverable failure and the agent is
+  // trying again (`attempt` of `max`). Display-only.
+  | { type: 'agent_retry'; attempt: number; max: number; reason: string }
   | { type: 'error'; message: string }
   | { type: 'done' }
 

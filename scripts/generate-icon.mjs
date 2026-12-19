@@ -1,6 +1,6 @@
 // Rasterizes resources/icon.svg into the PNG and ICO assets used for the
 // Electron window / Windows taskbar icon. Run with: npm run icons
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import sharp from 'sharp'
@@ -25,4 +25,28 @@ const icoPngs = await Promise.all(
 )
 await writeFile(join(resources, 'icon.ico'), await pngToIco(icoPngs))
 
-console.log('Wrote resources/icon.png and resources/icon.ico')
+// Busy-indicator frames: the awning's white stripes slide one stripe period
+// (12 units) across the frames, so cycling them makes the awning march. The
+// first frame is the idle icon. src/main/busy.ts cycles these on Windows/macOS.
+const FRAME_COUNT = 8
+const STRIPE_PERIOD = 12
+await mkdir(join(resources, 'busy'), { recursive: true })
+for (let i = 0; i < FRAME_COUNT; i++) {
+  const shift = (i * STRIPE_PERIOD) / FRAME_COUNT
+  const stripes = [-1, 0, 1, 2, 3, 4]
+    .map((n) => 12 + n * STRIPE_PERIOD + shift)
+    .filter((x) => x < 60)
+    .map((x) => `M${x} 18 V24`)
+    .join(' ')
+  const frame = svg
+    .toString()
+    .replace(
+      /<path d="M12 18 V24[^>]*\/>/,
+      `<clipPath id="awning"><rect x="4" y="18" width="56" height="6"/></clipPath>` +
+        `<path d="${stripes}" stroke="#ffffff" stroke-width="4" clip-path="url(#awning)"/>`
+    )
+  const out = await sharp(Buffer.from(frame), { density: 512 }).resize(512, 512).png().toBuffer()
+  await writeFile(join(resources, 'busy', `frame-${i}.png`), out)
+}
+
+console.log(`Wrote resources/icon.png, resources/icon.ico and ${FRAME_COUNT} busy frames`)

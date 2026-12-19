@@ -137,6 +137,49 @@ generating with nothing on screen to stop it.
   `/unload`, which the Models panel offers for loaded and active models alike.
 - Tests: `force stop` in [`test/lemonade-client.test.ts`](../test/lemonade-client.test.ts).
 
+# Failure recovery
+
+The agent loop ([`loop.ts`](../src/main/agent/loop.ts)) tries to recover from failures
+instead of ending the turn, and only gives up after a bounded number of attempts.
+
+- **Model-call failures.** `chatWithRetry` wraps every completion. `classifyModelFailure`
+  marks an error as `parse` (the server rejected the model's own tool-call JSON, e.g.
+  `Failed to parse tool call arguments as JSON`) or `transient` (5xx/408/429, dropped
+  connection, no choices). A parse failure is retried at once after a corrective user
+  message; a transient one after `retryBackoffMs`. Each retry emits an `agent_retry`
+  event (shown as a warning). After `MAX_MODEL_ATTEMPTS` (3) it raises an error that
+  says so. Aborts, interrupts, auth errors, context overflow (handled by
+  `chatWithOverflowRetry`) and unavailable models are never retried.
+- **Malformed tool arguments.** `executeCall` no longer runs a tool on `{}` when the
+  arguments aren't valid JSON; the model gets a tool result explaining the problem.
+- **Failing tools.** Failed tool results carry a hint to diagnose and change approach.
+  After `MAX_TOOL_FAILURE_STREAK` (3) consecutive turns where every real tool call
+  failed (denials and built-in tools don't count; any success resets it), the model is
+  told to stop and the next completion is sent without tools so it explains what went
+  wrong to the user.
+- Tests: [`test/agent-recovery.test.ts`](../test/agent-recovery.test.ts).
+
+# Busy indicator and notifications
+
+While the agent works, the taskbar/dock icon shows it. `BusyIndicator` in
+[`src/main/busy.ts`](../src/main/busy.ts) is reference-counted: each interactive turn
+(`agent:send`) and each Pitcher pour (`pourPitcher`) holds a token from `begin()`, and
+everything stops when the last one is released, including after Stop, an error or a
+reload.
+
+- **Windows / macOS:** an indeterminate progress bar (`setProgressBar(2)`) plus the
+  awning animation: the 8 frames in `resources/busy/` (made by `npm run icons`,
+  see [`scripts/generate-icon.mjs`](../scripts/generate-icon.mjs)) swapped via
+  `setIcon` / `dock.setIcon`.
+- **Ubuntu:** the dock icon comes from the `.desktop` file and can't change at runtime,
+  so it gets a swept progress bar and a running-task count through the Unity launcher
+  API (needs the `desktopName` match, see `linux-desktop.ts`). That API has no
+  indeterminate mode and hides the bar at exactly 0 and 1, so the sweep stays inside.
+- **Notifications:** `notifyWhenAway()` raises a desktop notification when a turn or
+  pour finishes (or fails) while no app window is focused; clicking it focuses the
+  window. A user Stop never notifies.
+- Tests: [`test/busy.test.ts`](../test/busy.test.ts).
+
 # Thinking toggle
 
 The **Thinking** button in the footer status bar (between the context usage badge and the
