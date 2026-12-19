@@ -153,6 +153,9 @@ export class LemonadeClient {
   // Hard cap on the reply length (max_completion_tokens). Bounds runaway
   // reasoning/output. 0 = no cap (server default).
   private maxCompletionTokens: number
+  // Whether reasoning models may think before answering. When false, chat()
+  // asks the chat template to skip the thinking phase.
+  private enableThinking: boolean
   // Cached server-reported context size, so we don't refetch every step. Only a
   // successful lookup is cached; failures fall back and retry next turn.
   private cachedServerContext?: number
@@ -195,7 +198,8 @@ export class LemonadeClient {
     model: string,
     contextOverride?: number,
     completionReserve = 512,
-    maxCompletionTokens = 0
+    maxCompletionTokens = 0,
+    enableThinking = true
   ) {
     this.client = new OpenAI({
       baseURL,
@@ -210,6 +214,18 @@ export class LemonadeClient {
     this.preferredContextSize = this.contextOverride
     this.completionReserve = completionReserve
     this.maxCompletionTokens = maxCompletionTokens > 0 ? maxCompletionTokens : 0
+    this.enableThinking = enableThinking
+  }
+
+  /** Whether the model is allowed to think before answering. */
+  get thinkingEnabled(): boolean {
+    return this.enableThinking
+  }
+
+  /** Turn model thinking on or off live (no server reload). Takes effect on the
+   * next chat completion. */
+  setEnableThinking(enabled: boolean): void {
+    this.enableThinking = Boolean(enabled)
   }
 
   /** The current reply-length cap (max_completion_tokens); 0 means no cap. */
@@ -1198,7 +1214,14 @@ export class LemonadeClient {
         // Cap the reply so a ruminating reasoning model can't generate until it
         // exhausts the context window ("overthinks it and takes forever"). 0
         // leaves it uncapped (server default).
-        max_completion_tokens: this.maxCompletionTokens > 0 ? this.maxCompletionTokens : undefined
+        max_completion_tokens: this.maxCompletionTokens > 0 ? this.maxCompletionTokens : undefined,
+        // llama.cpp-backed models (e.g. Qwen3) skip their thinking phase when the
+        // chat template is told so. Sent only when off, so the model's own
+        // default stays untouched when on. Omni collections are run by the
+        // server's own loop, so they're left alone.
+        ...(!this.enableThinking && !this.collectionKinds.get(this.model)
+          ? { chat_template_kwargs: { enable_thinking: false } }
+          : {})
       },
       { signal }
     )

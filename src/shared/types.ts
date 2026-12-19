@@ -691,6 +691,10 @@ export interface RendererApi {
   /** Set the reply-length cap (max_completion_tokens) live; 0 disables it.
    * Returns the refreshed context info reflecting the new cap. */
   setMaxCompletionTokens(tokens: number): Promise<ContextInfo>
+  /** Whether the model is allowed to think before answering. */
+  getThinking(): Promise<boolean>
+  /** Turn model thinking on or off live (no reload). Returns the effective state. */
+  setThinking(enabled: boolean): Promise<boolean>
   /** List models the Lemonade server knows about, for the model picker. */
   listModels(): Promise<ModelInfo[]>
   /** Load a model on the server and make it the app's active chat model.

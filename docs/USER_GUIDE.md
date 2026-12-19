@@ -363,6 +363,19 @@ Click the hamburger button (☰) next to **Lemonade Stand** in the top bar:
 In either one you can search, filter by level, pause scrolling with **Follow**,
 and **Copy** the lines shown to paste into a bug report.
 
+### Turning model thinking on or off
+
+Many local models (for example Qwen3) reason in a hidden "thinking" phase before they
+answer. The **Thinking** button in the bottom toolbar (between the context usage badge
+and the monitor) turns that on or off for the next reply, and the choice is remembered
+between launches. It is highlighted while thinking is on.
+
+- **Off** is faster and uses fewer tokens, and works well for simple, tool-driven
+  tasks such as opening a page and extracting data.
+- **On** (the default) is better for harder questions, planning and judgment calls.
+
+It only affects models that support switching thinking off; others ignore it.
+
 ### Watching resource usage and inference speed
 
 The **Monitoring pill** at the left of the status bar always shows the model's

@@ -156,7 +156,8 @@ const lemonade = new LemonadeClient(
   config.model,
   config.contextSize,
   config.completionReserve,
-  config.maxCompletionTokens
+  config.maxCompletionTokens,
+  config.enableThinking
 )
 const mcp = new McpManager()
 const agent = new Agent(
@@ -888,6 +889,15 @@ ipcMain.handle('agent:set-max-completion-tokens', async (_event, tokens: number)
   lemonade.setMaxCompletionTokens(tokens)
   writeSettings(appPath, { maxCompletionTokens: lemonade.replyCap })
   return lemonade.getContextInfo()
+})
+
+// Model thinking on/off. Applies live to the next completion and persists like
+// the other UI choices, so it survives restarts.
+ipcMain.handle('agent:get-thinking', () => lemonade.thinkingEnabled)
+ipcMain.handle('agent:set-thinking', (_event, enabled: boolean) => {
+  lemonade.setEnableThinking(enabled)
+  writeSettings(appPath, { enableThinking: lemonade.thinkingEnabled })
+  return lemonade.thinkingEnabled
 })
 
 // Models the server knows about, for the model picker.

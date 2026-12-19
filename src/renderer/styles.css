@@ -1184,6 +1184,12 @@ body {
   border-color: var(--accent);
 }
 
+/* Footer Thinking toggle: lit in the accent colour while thinking is enabled. */
+.statusbar-btn.thinking-toggle.on {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 /* --- Footer loaded-models control: the Models button plus a count pill that
    opens a quick switch/unload popover when several models are resident. ------ */
 .models-control {

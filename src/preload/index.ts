@@ -144,6 +144,14 @@ const api: RendererApi = {
     return ipcRenderer.invoke('agent:set-max-completion-tokens', tokens)
   },
 
+  getThinking(): Promise<boolean> {
+    return ipcRenderer.invoke('agent:get-thinking')
+  },
+
+  setThinking(enabled: boolean): Promise<boolean> {
+    return ipcRenderer.invoke('agent:set-thinking', enabled)
+  },
+
   listModels() {
     return ipcRenderer.invoke('agent:list-models')
   },

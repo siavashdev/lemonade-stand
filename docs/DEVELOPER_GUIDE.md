@@ -137,6 +137,24 @@ generating with nothing on screen to stop it.
   `/unload`, which the Models panel offers for loaded and active models alike.
 - Tests: `force stop` in [`test/lemonade-client.test.ts`](../test/lemonade-client.test.ts).
 
+# Thinking toggle
+
+The **Thinking** button in the footer status bar (between the context usage badge and the
+monitor pill) turns the model's reasoning phase on or off live, with no model reload.
+
+- **Request.** While off, `LemonadeClient.chat` adds `chat_template_kwargs:
+  { enable_thinking: false }` to the completion; while on, it sends nothing so the
+  model's own default (and any server-level `--chat-template-kwargs`) stays in force.
+  Omni collections are never sent it: the server runs those itself.
+- **Plumbing.** `agent:get-thinking` / `agent:set-thinking` in
+  [`src/main/index.ts`](../src/main/index.ts) call `LemonadeClient.setEnableThinking` and
+  persist `enableThinking` in settings (dev: `config/settings.local.json`).
+  `LEMONADE_ENABLE_THINKING=false` is the initial default before the user picks.
+- **Scope.** It only affects models whose chat template understands `enable_thinking`
+  (e.g. Qwen3); others ignore it. Off roughly halves output tokens for tool-driven work
+  such as Playwright extraction, but leave it on for tasks that need judgment.
+- Tests: `chat() thinking toggle` in [`test/lemonade-client.test.ts`](../test/lemonade-client.test.ts).
+
 # Monitor
 
 A **Monitoring pill** in the status bar ([`src/renderer/MonitorPill.tsx`](../src/renderer/MonitorPill.tsx):

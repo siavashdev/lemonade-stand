@@ -52,6 +52,10 @@ export interface AppConfig {
   /** Hard cap on the reply length (max_completion_tokens) sent to the server,
    * bounding runaway reasoning/output. 0 disables the cap (server default). */
   maxCompletionTokens: number
+  /** Let reasoning models think before answering (default true). When false the
+   * chat template is asked to skip the thinking phase, for faster, cheaper
+   * replies on simple tasks. */
+  enableThinking: boolean
   /** System prompt that primes the model to actually call tools. */
   systemPrompt: string
   /** Prompt the user before every MCP tool call (default true). */
@@ -111,6 +115,8 @@ export function loadConfig(cwd: string = process.cwd()): AppConfig {
     maxCompletionTokens:
       saved.maxCompletionTokens ??
       Number(process.env.LEMONADE_MAX_COMPLETION_TOKENS ?? '2048'),
+    enableThinking:
+      saved.enableThinking ?? (process.env.LEMONADE_ENABLE_THINKING ?? 'true') !== 'false',
     systemPrompt: process.env.AGENT_SYSTEM_PROMPT ?? DEFAULT_SYSTEM_PROMPT,
     requireApproval: (process.env.AGENT_REQUIRE_APPROVAL ?? 'true') !== 'false',
     compactThreshold: clampFraction(
@@ -197,6 +203,8 @@ export interface AppSettings {
    * the UI. Bounds runaway reasoning/output; 0 disables the cap. Restored on
    * the next launch so the choice survives restarts. */
   maxCompletionTokens?: number
+  /** Whether the user left model thinking on (default) or off in the menu. */
+  enableThinking?: boolean
   /** Ids of recipes the user switched off. Kept here (not in the recipe's own
    * SKILL.md) so recipe files stay portable. */
   disabledRecipes?: string[]

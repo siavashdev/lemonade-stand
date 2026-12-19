@@ -366,6 +366,8 @@ export function App(): JSX.Element {
   const [queuedInfluences, setQueuedInfluences] = useState<QueuedInfluence[]>([])
   const queuedInfluencesRef = useRef<QueuedInfluence[]>([])
   const [speak, setSpeak] = useState(false)
+  // Whether the model may think before answering (toggled from the footer status bar).
+  const [thinking, setThinking] = useState(true)
   // True while a synthesized reply is actively playing, so the UI can offer a
   // stop control (spoken replies are otherwise unstoppable once started).
   const [speaking, setSpeaking] = useState(false)
@@ -431,12 +433,12 @@ export function App(): JSX.Element {
       .then((focused) => (focused ? closePanel() : setActivePanel('monitor')))
       .catch(() => setActivePanel('monitor'))
   }
-  // The footer popovers (context, replycap, usage, connection, loaded) are
-  // small anchored dropdowns with no backdrop of their own , unlike the
+  // Anchored popovers have no backdrop of their own, unlike the
   // full-screen panels (Pantry, History, Models, …) which already close on a
   // backdrop click. Each wrapper below is ref'd so a pointerdown anywhere
   // outside the open popover's own wrapper closes it, matching how the other
   // panels behave instead of requiring the explicit × button.
+  const menuPanelRef = useRef<HTMLDivElement>(null)
   const contextPanelRef = useRef<HTMLDivElement>(null)
   const replyCapPanelRef = useRef<HTMLDivElement>(null)
   const usagePanelRef = useRef<HTMLDivElement>(null)
@@ -445,6 +447,7 @@ export function App(): JSX.Element {
   const permissionsPanelRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const refByPanel: Partial<Record<Panel, React.RefObject<HTMLDivElement | null>>> = {
+      menu: menuPanelRef,
       context: contextPanelRef,
       replycap: replyCapPanelRef,
       usage: usagePanelRef,
@@ -802,6 +805,7 @@ export function App(): JSX.Element {
     refreshTools()
     refreshFsRoots()
     window.api.getSpeak().then(setSpeak).catch(() => setSpeak(false))
+    window.api.getThinking().then(setThinking).catch(() => setThinking(true))
     refreshContext()
     refreshModels()
     refreshSessions()
@@ -1536,7 +1540,7 @@ export function App(): JSX.Element {
             />
           </svg>
           Lemonade Stand
-          <div className="brand-menu-wrap">
+          <div className="brand-menu-wrap" ref={menuPanelRef}>
             <button
               className="hamburger-btn"
               onClick={() => togglePanel('menu')}
@@ -2162,6 +2166,23 @@ export function App(): JSX.Element {
             )}
           </div>
         )}
+        <button
+          className={`statusbar-btn thinking-toggle ${thinking ? 'on' : ''}`}
+          onClick={() => {
+            window.api
+              .setThinking(!thinking)
+              .then(setThinking)
+              .catch(() => {})
+          }}
+          aria-pressed={thinking}
+          title={
+            thinking
+              ? 'Thinking is on: reasoning models think before answering. Click to turn off for faster, cheaper replies on simple tasks.'
+              : 'Thinking is off: the model skips its reasoning phase. Click to turn on for harder tasks.'
+          }
+        >
+          <LightBulbIcon /> Thinking
+        </button>
         <MonitorPill onOpen={openMonitoring} />
         <div className="statusbar-right">
           <div className="context-control statusbar-item server-connection" ref={connectionPanelRef}>

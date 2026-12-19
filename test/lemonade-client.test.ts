@@ -294,6 +294,38 @@ describe('chat() with an ordinary model', () => {
   })
 })
 
+describe('chat() thinking toggle', () => {
+  const sentBody = (): Record<string, unknown> =>
+    JSON.parse(chatPosts()[chatPosts().length - 1].body) as Record<string, unknown>
+
+  beforeEach(() => {
+    fake.entries['Qwen3-4B'] = { id: 'Qwen3-4B', recipe: 'llamacpp', downloaded: true }
+  })
+
+  it('leaves the chat template alone while thinking is on', async () => {
+    client = new LemonadeClient(fake.url, '', 'Qwen3-4B')
+    await client.chat([{ role: 'user', content: 'x' }], [])
+    expect(sentBody()).not.toHaveProperty('chat_template_kwargs')
+  })
+
+  it('asks the chat template to skip thinking once it is switched off, and back on again', async () => {
+    client = new LemonadeClient(fake.url, '', 'Qwen3-4B')
+    client.setEnableThinking(false)
+    await client.chat([{ role: 'user', content: 'x' }], [])
+    expect(sentBody().chat_template_kwargs).toEqual({ enable_thinking: false })
+    client.setEnableThinking(true)
+    await client.chat([{ role: 'user', content: 'y' }], [])
+    expect(sentBody()).not.toHaveProperty('chat_template_kwargs')
+  })
+
+  it('does not send the flag to an Omni collection, which the server runs itself', async () => {
+    fake.entries[OMNI] = omniEntry(COMPONENTS)
+    client = new LemonadeClient(fake.url, '', OMNI, 131072, 512, 2048, false)
+    await client.chat([{ role: 'user', content: 'x' }], [])
+    expect(sentBody()).not.toHaveProperty('chat_template_kwargs')
+  })
+})
+
 describe('force stop', () => {
   it('aborts a chat stream that has no caller left to cancel it', async () => {
     fake.chatHang = true
