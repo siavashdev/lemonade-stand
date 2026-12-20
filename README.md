@@ -1,6 +1,6 @@
 # Lemonade Stand
 
-[![Latest Release](https://img.shields.io/github/v/release/siavashdev/lemonade-stand?label=Latest%20Release&color=f5c542)](https://github.com/siavashdev/lemonade-stand/releases/latest)
+[![Latest Release](https://img.shields.io/github/package-json/v/siavashdev/lemonade-stand/main?label=Latest%20Release&color=f5c542)](https://github.com/siavashdev/lemonade-stand/releases/latest)
 [![GitHub downloads](https://img.shields.io/github/downloads/siavashdev/lemonade-stand/total?label=GitHub%20downloads&color=22b07d)](https://github.com/siavashdev/lemonade-stand/releases)
 [![Release pipeline](https://img.shields.io/github/actions/workflow/status/siavashdev/lemonade-stand/release.yml?label=Release%20pipeline)](https://github.com/siavashdev/lemonade-stand/actions/workflows/release.yml)
 

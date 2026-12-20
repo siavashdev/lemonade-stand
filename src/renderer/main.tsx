@@ -3,6 +3,9 @@ import type { JSX } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { MonitorPanel } from './MonitorPanel'
+import '@fontsource-variable/inter/wght.css'
+import '@fontsource-variable/inter/wght-italic.css'
+import '@fontsource-variable/jetbrains-mono/wght.css'
 import './styles.css'
 
 const root = document.getElementById('root')
