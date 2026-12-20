@@ -148,7 +148,7 @@ docker run -d `
   ghcr.io/lemonade-sdk/lemonade-server:latest
 ```
 
-Running lemonade on Ubuntu with ROCM
+#### Running lemonade on Ubuntu with ROCM
 ```bash
 docker run -d \
   --name lemonade-server \
@@ -171,7 +171,7 @@ docker exec -u 0 lemonade-server chown -R lemonade:lemonade \
   /opt/lemonade/.cache/huggingface /opt/lemonade/llama
 ```
 
-Running lemonade on Ubuntu using the models already downloaded on a Windows
+#### Running lemonade on Ubuntu using the models already downloaded on a Windows
 (NTFS) drive, by mounting its Hugging Face cache instead of the
 `lemonade-cache` volume. NTFS only lets your own user write to it, so the
 container runs as your uid and the other volumes must be owned by it:
@@ -207,6 +207,46 @@ command above again; the volumes keep your models and settings. See the
 for GPU options and volume-ownership notes when upgrading from older images.
 
 Otherwise you can download the server from Lemonade server it self: (https://github.com/lemonade-sdk/lemonade)
+
+
+#### Running lemonade on Ubuntu using Loom
+
+Loom models (for example `Qwen4-35B-A3B-Loom`) run on the `loom-serve` backend,
+which allocates GPU-visible memory with NUMA placement. Docker's default seccomp
+profile blocks the `mbind`/`set_mempolicy` calls that needs, so the container
+must be started with `--cap-add SYS_NICE`. Without it, the first prompt fails
+with:
+
+```
+Backend for model 'Qwen4-35B-A3B-Loom' crashed before streaming started and could not be reloaded: ... CURL error: Server returned nothing (no headers, no data)
+```
+
+and the Lemonade server log shows `IREE HAL device event ... PERMISSION_DENIED`
+from `memory.c` (`libamdf`). Add the flag to whichever `docker run` command you
+use above, for example:
+
+```bash
+docker rm -f lemonade-server
+
+docker run -d \
+  --name lemonade-server \
+  --cap-add SYS_NICE \
+  -p 13305:13305 \
+  -v lemonade-cache:/opt/lemonade/.cache/huggingface \
+  -v lemonade-llama:/opt/lemonade/llama \
+  -v lemonade-data:/opt/lemonade/.cache/lemonade \
+  -v lemonade-config:/opt/lemonade/.config/lemonade \
+  --device=/dev/kfd \
+  --device=/dev/dri \
+  --group-add "$(getent group video  | cut -d: -f3)" \
+  --group-add "$(getent group render | cut -d: -f3)" \
+  ghcr.io/lemonade-sdk/lemonade-server:latest
+```
+
+The volumes keep your models and settings, so recreating the container is safe;
+any loaded model is unloaded and reloads on its next use. If the error persists,
+also add `--security-opt seccomp=unconfined`. With docker compose, use
+`cap_add: [SYS_NICE]`.
 
 ## Troubleshooting
 
