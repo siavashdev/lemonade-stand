@@ -191,7 +191,7 @@ describe('Agent influence', () => {
     const kinds = ctx.events.map((e) => e.type)
     expect(kinds.indexOf('assistant_text')).toBeLessThan(kinds.indexOf('influence_applied'))
     expect(ctx.events.filter((e) => e.type === 'done')).toHaveLength(1)
-    expect(ctx.events.at(-1)).toEqual({ type: 'done' })
+    expect(ctx.events.at(-1)).toMatchObject({ type: 'done', reason: 'final' })
   })
 
   it('does not apply a follow-up when the user stops the turn', async () => {
@@ -227,6 +227,6 @@ describe('Agent influence', () => {
     expect(ctx.events.some((e) => e.type === 'error' || e.type === 'completion_interrupted')).toBe(
       false
     )
-    expect(ctx.events.at(-1)).toEqual({ type: 'done' })
+    expect(ctx.events.at(-1)).toMatchObject({ type: 'done', reason: 'aborted' })
   })
 })

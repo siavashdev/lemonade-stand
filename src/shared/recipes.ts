@@ -126,7 +126,39 @@ export function serializeRecipeMarkdown(r: Pick<Recipe, 'name' | 'description' |
 export function buildRecipeAppendix(recipes: Pick<Recipe, 'name' | 'body'>[]): string {
   if (recipes.length === 0) return ''
   const blocks = recipes.map((r) => `### Recipe: ${r.name}\n${r.body.trim()}`)
-  return '\n\n---\nFollow these recipe instructions for the request above:\n\n' + blocks.join('\n\n')
+  return RECIPE_APPENDIX_INTRO + blocks.join('\n\n')
+}
+
+const RECIPE_APPENDIX_INTRO = '\n\n---\nFollow these recipe instructions for the request above:\n\n'
+
+/** A recipe block as written by `buildRecipeAppendix`. */
+export interface RecipeBlock {
+  name: string
+  body: string
+}
+
+/** Read `### Recipe: <name>` blocks back out of text built by `buildRecipeAppendix`
+ * (or of the same blocks kept in a pinned system message). */
+export function parseRecipeBlocks(text: string): RecipeBlock[] {
+  const blocks: RecipeBlock[] = []
+  for (const part of text.split(/^### Recipe: /m).slice(1)) {
+    const newline = part.indexOf('\n')
+    const name = (newline < 0 ? part : part.slice(0, newline)).trim()
+    const body = (newline < 0 ? '' : part.slice(newline + 1)).trim()
+    if (name && body) blocks.push({ name, body })
+  }
+  return blocks
+}
+
+/** Split a user message into what the user typed and the recipes attached to it,
+ * the inverse of `buildRecipeAppendix`. Text without an appendix comes back as is. */
+export function parseRecipeAppendix(content: string): { text: string; recipes: RecipeBlock[] } {
+  const at = content.lastIndexOf(RECIPE_APPENDIX_INTRO)
+  if (at < 0) return { text: content, recipes: [] }
+  const recipes = parseRecipeBlocks(content.slice(at + RECIPE_APPENDIX_INTRO.length))
+  return recipes.length === 0
+    ? { text: content, recipes: [] }
+    : { text: content.slice(0, at), recipes }
 }
 
 /** A `/word` the user is typing in the composer, which opens the recipe list. */

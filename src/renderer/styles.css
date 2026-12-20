@@ -1784,6 +1784,37 @@ body {
   border-top: 1px solid var(--border);
 }
 
+/* Quiet "Continue" pill above the composer once a turn ended early (step limit,
+   repeated calls, ...). One click sends the canned "carry on" message. */
+.continue-row {
+  flex: 0 0 auto;
+  display: flex;
+  margin: 8px 12px 6px;
+}
+
+.continue-chip {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.continue-chip:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.continue-chip:focus-visible {
+  outline: 2px solid var(--accent-glow);
+  outline-offset: 2px;
+}
+
 /* --- Pour bar: background Pitcher pour indicator + Stop ---------------------
    A sticky bar above the composer while one or more Pitchers pour in the
    background. Shares the plan-bar look; an indeterminate stripe up top signals

@@ -7,6 +7,7 @@ import type {
   OptionValues,
   Pitcher
 } from '@shared/types'
+import { DEFAULT_SYSTEM_PROMPT } from './agent/prompt'
 
 // Minimal .env loader, avoids a dependency. Parses KEY=VALUE lines, ignores
 // comments/blank lines, and does not override variables already in the real
@@ -33,6 +34,21 @@ function loadDotEnv(cwd: string): void {
 function clampFraction(value: number, fallback: number): number {
   if (!Number.isFinite(value)) return fallback
   return Math.min(1, Math.max(0, value))
+}
+
+// A possibly-bad numeric env value that must not be negative, with a fallback. A
+// value that is not set (or blank) takes the fallback too.
+function nonNegative(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback
+}
+
+// A numeric env var, or undefined when it is unset, blank or not a number (a blank
+// line must not read as 0, which several settings use to mean "off").
+function envNumber(name: string): number | undefined {
+  const raw = process.env[name]?.trim()
+  if (!raw) return undefined
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : undefined
 }
 
 export interface AppConfig {
@@ -63,6 +79,15 @@ export interface AppConfig {
   /** Fraction (0-1) of the usable context budget at which older messages are
    * auto-summarized to reclaim room. 0 disables auto-compaction. */
   compactThreshold: number
+  /** Seconds a model request may stay silent before it is abandoned and retried;
+   * 0 turns the watchdog off. */
+  stallTimeoutSeconds: number
+  /** Seconds one tool call may take before it is given up on; 0 waits as long as
+   * the server does. */
+  toolTimeoutSeconds: number
+  /** Largest tool result (characters) kept whole in the conversation. Unset picks a
+   * size from the context window; 0 keeps results whole. */
+  toolResultMaxChars?: number
   tts: {
     enabled: boolean
     model: string
@@ -93,6 +118,7 @@ export function loadConfig(cwd: string = process.cwd()): AppConfig {
   // default before the user has ever chosen one. Precedence for each:
   // saved choice, then env default, then the built-in default.
   const saved = readSettings(cwd)
+  const toolResultMaxChars = envNumber('AGENT_TOOL_RESULT_MAX_CHARS')
 
   return {
     // 13305 is Lemonade Server's default port (its OpenAI-compatible routes live
@@ -114,15 +140,20 @@ export function loadConfig(cwd: string = process.cwd()): AppConfig {
     // env vars; the env var is only the initial default before they change it.
     maxCompletionTokens:
       saved.maxCompletionTokens ??
-      Number(process.env.LEMONADE_MAX_COMPLETION_TOKENS ?? '2048'),
+      Number(process.env.LEMONADE_MAX_COMPLETION_TOKENS ?? '8192'),
     enableThinking:
       saved.enableThinking ?? (process.env.LEMONADE_ENABLE_THINKING ?? 'true') !== 'false',
     systemPrompt: process.env.AGENT_SYSTEM_PROMPT ?? DEFAULT_SYSTEM_PROMPT,
     requireApproval: (process.env.AGENT_REQUIRE_APPROVAL ?? 'true') !== 'false',
     compactThreshold: clampFraction(
-      Number(process.env.AGENT_COMPACT_THRESHOLD ?? '0.9'),
-      0.9
+      Number(process.env.AGENT_COMPACT_THRESHOLD ?? '0.85'),
+      0.85
     ),
+    stallTimeoutSeconds: nonNegative(envNumber('AGENT_STALL_TIMEOUT_SECONDS'), 180),
+    toolTimeoutSeconds: nonNegative(envNumber('AGENT_TOOL_TIMEOUT_SECONDS'), 120),
+    // Unset, blank or invalid sizes the cap from the context window; 0 turns it off.
+    toolResultMaxChars:
+      toolResultMaxChars !== undefined && toolResultMaxChars >= 0 ? toolResultMaxChars : undefined,
     tts: {
       enabled: saved.speak ?? (process.env.LEMONADE_TTS_ENABLED ?? 'false') === 'true',
       model: process.env.LEMONADE_TTS_MODEL ?? 'kokoro-v1',
@@ -137,29 +168,6 @@ export function loadConfig(cwd: string = process.cwd()): AppConfig {
     servers
   }
 }
-
-// Primes the model to use its tools instead of narrating what the user should
-// do. Weak local models default to chatty behavior without this nudge.
-const DEFAULT_SYSTEM_PROMPT =
-  'You are Lemonade Stand, a local AI agent with tools provided by MCP servers. ' +
-  'When the user asks for something a tool can do \u2014 create or edit a file, fetch a URL, ' +
-  'query a database, run a command \u2014 you MUST call the appropriate tool to actually do it. ' +
-  'Never print code, file contents, or step-by-step instructions for the user to run themselves ' +
-  'when a tool can perform the action directly. Only reply in plain text when no tool fits, or to ' +
-  'briefly report results after your tool calls have completed. ' +
-  'For a task that takes several steps or tool calls, first call the update_plan tool to lay out ' +
-  'a short todo list, then call it again as you go to mark steps in-progress and completed. ' +
-  'Skip planning for simple, one-step requests. ' +
-  'To show an image, a diagram, or other rich/copyable artifact, call the show_napkin tool so it ' +
-  'renders in the side panel. Never paste base64 data or a data: URL into your chat reply , the ' +
-  'chat cannot render it. When a tool returns an image, it is already shown to the user on the ' +
-  'napkin panel; just acknowledge it briefly instead of trying to reproduce the bytes. ' +
-  'When the user asks to schedule, automate, or repeat a task (e.g. "every morning", "every ' +
-  'Monday", "each time the app opens"), call the create_pitcher tool to propose it, listing the exact tools it will ' +
-  'need in allowedTools; the user reviews the pre-filled editor and confirms it before anything ' +
-  'is scheduled. If the task , scheduled or not , needs a capability you have no connected tool ' +
-  'for (e.g. fetching a web page but no fetch tool is available), tell the user to enable that ' +
-  "tool's server in the Pantry first instead of proceeding with a task that can't run."
 
 const SERVERS_FILE = 'config/servers.json'
 // Optional, gitignored per-developer override merged over SERVERS_FILE. Keeps

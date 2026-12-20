@@ -252,8 +252,43 @@ While the agent is working (a chat turn or a Pitcher pour), the app's icon on th
 taskbar or dock shows it: a progress bar everywhere, plus the logo's awning
 animating on Windows and macOS, and a running-task count on Ubuntu. It all stops once
 nothing is running. When a task finishes (or fails) while Lemonade Stand isn't the
-focused window, you get a desktop notification; click it to jump back. Stopping a
-task yourself doesn't notify.
+focused window, you get a desktop notification; click it to jump back. A task that
+stopped before it finished says it **needs your attention** instead of "task
+complete". Stopping a task yourself doesn't notify.
+
+---
+
+## When the agent stops early
+
+The agent works hard to finish what you asked, and it deals with most problems itself:
+it retries a model call that failed or went silent, gives a reply that hit the output
+limit more room, shortens old tool output and summarizes older messages when a long
+conversation fills the model's window (your instructions, any recipes you attached and
+the current plan are kept), and holds back a tool call it keeps repeating. When it still
+has to stop, it says so in a line under its last message, and for most of these a
+**Continue** button appears above the message box.
+
+| You see | What happened | What to do |
+|---|---|---|
+| *Stopped at the step limit* | It used its step budget (20 by default) and you declined the "Keep going?" question. | Click **Continue** to give it another round. |
+| *Stopped because tool calls kept failing* | The very same tool call (same tool, same arguments) failed five times without anything working in between. Failing on a different page or file each time is not this: the agent goes on with the next item, and reminds itself of your rules about what to do with one that can't be done. | Read the last tool results, fix the cause (a path, a login, a disabled server), then click **Continue**. |
+| *Stopped because the agent kept repeating the same tool call* | The same call ran again and again without changing anything. | Send a message that says what to do differently. |
+| *Stopped because the model kept repeating itself* | The model's reply looped. | Try again, or turn **Thinking** off. |
+| *The reply was cut off at the output limit* | A reply needed more room than the **reply length cap** (the button in the status bar) allows, even after the agent raised it. | Raise the cap, or ask for the work in smaller pieces. |
+| *Stopped because the model kept returning empty replies* | The model answered with nothing, several times. | Try again, or load another model. |
+| *Stopped because the request did not fit the model's context window* | The conversation and the tool list are larger than the window, even after trimming. | Raise the context size from the status bar, turn off some tools, or start a new session (no **Continue** here). |
+
+**Continue** sends "Continue where you left off." in the same conversation. The agent
+still has its earlier tool calls and results, so it picks up from there instead of
+starting over.
+
+Two limits also protect a task that would otherwise hang. A model call that goes silent
+for three minutes is cancelled and retried, and a tool call that takes more than two
+minutes is given up on (the model is told its outcome is unknown). Both can be changed
+with the `AGENT_STALL_TIMEOUT_SECONDS` and `AGENT_TOOL_TIMEOUT_SECONDS` settings (see
+`.env.example`). A scheduled Pitcher is only stopped after ten minutes with no activity at
+all (a model call that is still being written counts as activity), or an hour in total,
+retries included, so a long job that keeps working is not cut off.
 
 ---
 
@@ -365,6 +400,18 @@ folder next to your settings, one folder per recipe.
 
 ## Troubleshooting
 
+- **The agent stopped before it finished.** The line under its last message says why
+  (see [When the agent stops early](#when-the-agent-stops-early)); **Continue** picks up
+  where it left off.
+- **It forgot a rule in a long conversation.** When old messages are summarized, your
+  rules are carried into the summary and the latest request is kept word for word. For a
+  rule that must always hold, put it in a [recipe](#recipes) and attach it: attached
+  recipes are kept verbatim however long the conversation gets.
+- **"The system prompt and tool definitions take about N% of the context window."** The
+  tools the agent can use are described to the model on every request, and with a small
+  context window they leave little room for the conversation, so long tasks fold or stop
+  early. Raise the context size from the status bar, or turn off tool servers you don't
+  need in the Pantry. The agent shows this once when more than 40% of the window is taken.
 - **"I don't have that tool."** The server isn't enabled, or the app wasn't
   restarted after enabling it. Check `config/servers.json` and restart.
 - **A tool never runs.** You may have denied its approval card, or a

@@ -25,6 +25,7 @@ import type {
   AgentEvent,
   ApprovalDecision,
   ChatMessage,
+  DoneReason,
   ForceStopResult,
   InfluenceMode,
   McpServerConfig,
@@ -36,7 +37,8 @@ import type {
   PitcherRunResult,
   Recipe,
   StoredSession,
-  TranscriptEntry
+  TranscriptEntry,
+  TurnStats
 } from '@shared/types'
 import {
   loadCatalog,
@@ -61,9 +63,19 @@ import { ServerLogStream } from './lemonade/logs'
 import { MonitorHub } from './lemonade/monitor'
 import { parseBackendTiming } from './lemonade/inference'
 import { McpManager } from './mcp/manager'
-import { Agent, type ApproveFn, type AskNapkinFn, type ContinueFn, type ProposePitcherFn } from './agent/loop'
+import {
+  Agent,
+  type ApproveFn,
+  type AskNapkinFn,
+  type ContinueFn,
+  type ProposePitcherFn,
+  type RunHooks
+} from './agent/loop'
+import { RunDeadline } from './agent/deadline'
+import { DEFAULT_SYSTEM_PROMPT, buildEnvironmentBlock } from './agent/prompt'
 import { PromptBroker, TurnRegistry } from './agent/turns'
 import { normalizeInfluenceMode } from './agent/influence'
+import { endNotice } from '@shared/end-reasons'
 import { PitcherScheduler } from './pitcher/scheduler'
 import {
   deleteRecipe,
@@ -164,12 +176,33 @@ const lemonade = new LemonadeClient(
   config.enableThinking
 )
 const mcp = new McpManager()
+// How long the model may stay silent, and one tool call may run, before each is
+// given up on (0 waits for as long as the server does).
+lemonade.setStallTimeoutSeconds(config.stallTimeoutSeconds)
+mcp.toolTimeoutMs = config.toolTimeoutSeconds * 1000
 const agent = new Agent(
   lemonade,
   mcp,
   config.maxSteps,
   config.systemPrompt,
-  config.compactThreshold
+  config.compactThreshold,
+  {
+    // Where the agent is working, said afresh each turn (servers can be switched on
+    // and off at any time, and the date changes). Only the app's own prompt gets it:
+    // a prompt the user wrote themselves is sent exactly as written.
+    environment:
+      config.systemPrompt === DEFAULT_SYSTEM_PROMPT
+        ? () =>
+            buildEnvironmentBlock({
+              platform: process.platform,
+              now: new Date(),
+              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+              roots: configuredServerRoots(),
+              servers: [...new Set(mcp.getTools().map((tool) => tool.serverId))]
+            })
+        : undefined,
+    toolResultMaxChars: config.toolResultMaxChars
+  }
 )
 
 // --- Session state -----------------------------------------------------------
@@ -942,7 +975,7 @@ ipcMain.handle('agent:context-breakdown', (_event, messages: ChatMessage[]) =>
   lemonade.contextBreakdown(
     messages as never,
     mcp.getOpenAiTools(),
-    agent.systemPrompt
+    agent.currentSystemPrompt()
   )
 )
 
@@ -1144,10 +1177,14 @@ function describeEvent(e: AgentEvent): string {
       return `influence_applied id=${e.id}`
     case 'agent_retry':
       return `agent_retry ${e.attempt}/${e.max} ${e.reason}`
+    case 'agent_notice':
+      return `agent_notice ${e.text}`
+    case 'history_sync':
+      return `history_sync messages=${e.messages.length}`
     case 'error':
       return `error ${e.message}`
     case 'done':
-      return 'done'
+      return `done reason=${e.reason ?? 'unknown'}`
     default:
       return e.type
   }
@@ -1181,10 +1218,25 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
   // blocks the loop, and a TTS failure only logs.
   let finalText = ''
   let failure: string | null = null
+  // How the turn ended, taken from its `done` event.
+  let ended = null as { reason?: DoneReason; stats?: TurnStats } | null
   const emit = (agentEvent: AgentEvent): void => {
     send(agentEvent)
     if (agentEvent.type === 'assistant_text') finalText = agentEvent.text
     if (agentEvent.type === 'error') failure = agentEvent.message
+    if (agentEvent.type === 'done') {
+      ended = { reason: agentEvent.reason, stats: agentEvent.stats }
+      // One line per turn, always (not only in debug), so "why did it stop?" can be
+      // answered from the log without reconstructing the whole run.
+      const s = agentEvent.stats
+      console.log(
+        `[agent] ${tag} turn ended: reason=${agentEvent.reason ?? 'unknown'}` +
+          (s
+            ? ` steps=${s.steps} tools=${s.toolCalls} failed=${s.toolFailures} ` +
+              `retries=${s.modelRetries} compactions=${s.compactions} ms=${s.durationMs}`
+            : '')
+      )
+    }
     // Failures always reach the log (not just in debug), so the viewer can
     // explain why a turn ended in an error.
     if (agentEvent.type === 'error') console.error(`[agent] ${tag} ${agentEvent.message}`)
@@ -1269,10 +1321,20 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
       proposePitcher,
       turn.influence
     )
-    // A Stop is the user's own doing, so it never notifies.
+    // A Stop is the user's own doing, so it never notifies. A turn that stopped
+    // early without an error (a step limit, a failure streak, a repeated call) is
+    // not "complete": say it needs the user instead.
     if (!turn.abort.signal.aborted) {
+      const reason = ended?.reason
       if (failure) notifyWhenAway('Lemonade Stand: task failed', summarize(failure))
-      else notifyWhenAway('Lemonade Stand: task complete', summarize(finalText) || 'Your reply is ready.')
+      else if (reason && reason !== 'final' && reason !== 'aborted') {
+        notifyWhenAway(
+          'Lemonade Stand: needs your attention',
+          summarize(endNotice(reason) ?? 'The task stopped before it finished.')
+        )
+      } else {
+        notifyWhenAway('Lemonade Stand: task complete', summarize(finalText) || 'Your reply is ready.')
+      }
     }
   } finally {
     releaseBusy()
@@ -1382,12 +1444,29 @@ const runningPours = new Map<string, AbortController>()
 // outcome and skips its retry instead of treating the abort as a real failure.
 const cancelledPours = new Set<string>()
 
-// Hard ceiling on how long a single headless pour may run. A scheduled task has
-// no user watching to hit Stop, so without this a hung tool call (e.g. a fetch
-// that never returns) would leave the pour executing forever , no conversation,
-// no status, just "still running" in the logs. On timeout the pour is aborted
-// and recorded as a failure so it always persists something inspectable.
-const POUR_TIMEOUT_MS = 5 * 60_000
+// How long a single headless pour may go without any sign of life. A scheduled
+// task has no user watching to hit Stop, so without a limit a hung tool call (e.g.
+// a fetch that never returns) would leave the pour executing forever , no
+// conversation, no status, just "still running" in the logs. The limit is on
+// inactivity: every agent event (a tool result, a reply, a reasoning chunk) and a
+// model call of this pour that is still in flight start it over, so a long
+// multi-item job that keeps working is never cut off (a call that goes silent is
+// ended by the client's own stall watchdog). On timeout the pour is aborted and
+// recorded as a failure so it always persists something inspectable. POUR_MAX_MS
+// bounds the whole pour, a retry included, however busy it is.
+const POUR_IDLE_TIMEOUT_MS = 10 * 60_000
+const POUR_MAX_MS = 60 * 60_000
+
+// Turn end reasons that mean the pour did not do its job although the loop raised
+// no error event (it stopped itself): recorded as failures, like an emitted error.
+const FAILED_POUR_REASONS: ReadonlySet<DoneReason> = new Set([
+  'failure_streak',
+  'repeat_guard',
+  'repetition',
+  'length',
+  'overflow',
+  'empty_reply'
+])
 
 // Run one Pitcher end-to-end. Auto-approves only tools on its allowlist; every
 // other tool call is denied so a scheduled task can't be steered (e.g. by
@@ -1427,11 +1506,16 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
   // than a thrown exception , the loop emits it then returns normally. Capture
   // it so such a run is recorded as a failure instead of a silent "(no reply)".
   let emittedError: string | null = null
+  // How the last attempt's loop ended (its `done` event), and a hook the attempt
+  // sets so every event restarts its inactivity timer.
+  let endedReason: DoneReason | undefined
+  let touch: () => void = () => {}
   // A live transcript of the pour so a saved run shows the tool calls, denials,
   // and errors , not just the final text. Reset at the start of each attempt.
   let entries: TranscriptEntry[] = []
 
   const emit = (e: AgentEvent): void => {
+    touch()
     if (e.type === 'assistant_text') {
       finalText = e.text
       entries.push({ kind: 'assistant', text: e.text })
@@ -1442,10 +1526,16 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
       entries.push({ kind: 'tool', label: `${e.server} → ${e.tool}`, detail: JSON.stringify(e.args) })
     } else if (e.type === 'tool_result') {
       entries.push({ kind: 'tool', label: `${e.server} ← ${e.tool}`, detail: e.preview, ok: e.ok })
+    } else if (e.type === 'agent_notice') {
+      entries.push({ kind: 'warning', text: e.text })
     } else if (e.type === 'error') {
       emittedError = e.message
       entries.push({ kind: 'error', text: e.message })
       console.error(`[pitcher] "${p.name}": ${e.message}`)
+    } else if (e.type === 'done') {
+      endedReason = e.reason
+      const notice = endNotice(e.reason)
+      if (notice) entries.push({ kind: 'warning', text: notice })
     }
     // Deliberately not forwarded to the chat: a pour is headless, and its events
     // (a 'done' above all) would be taken by an open conversation as its own.
@@ -1469,11 +1559,15 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
     })
   }
 
+  // One ceiling for the whole pour: a retry only gets what is left of it.
+  const ceilingAt = Date.now() + POUR_MAX_MS
   let lastErr: unknown = null
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0 && Date.now() >= ceilingAt) break
     napkin = null
     finalText = ''
     emittedError = null
+    endedReason = undefined
     entries = []
     const abort = new AbortController()
     // Expose this attempt's controller so the renderer's Stop button can abort
@@ -1482,26 +1576,55 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
     let timedOut = false
     // Bound the pour: race the run against a deadline so a hung tool call can't
     // leave it executing forever with nothing ever saved. On timeout we abort
-    // and reject, so the pour drops into the failure path and still persists.
-    let timer: NodeJS.Timeout | undefined
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
+    // and reject, so the pour drops into the failure path and still persists. The
+    // deadline is an inactivity timer that every agent event restarts, plus the
+    // pour's absolute ceiling.
+    let expire: (message: string) => void = () => {}
+    const expired = new Promise<never>((_, reject) => {
+      expire = (message): void => {
         timedOut = true
         abort.abort()
-        reject(
-          new Error(
-            `Pour timed out after ${Math.round(POUR_TIMEOUT_MS / 60000)} minutes , a tool call may have hung.`
-          )
-        )
-      }, POUR_TIMEOUT_MS)
+        reject(new Error(message))
+      }
     })
+    // This pour's own model calls in flight. A reply that is still being written
+    // (its text, the arguments of its tool calls) emits no agent event, but it is
+    // work, and the client's watchdog ends one that has gone silent. Only this
+    // pour's calls count: another session's chat says nothing about this pour.
+    let modelCalls = 0
+    const deadline = new RunDeadline({
+      idleMs: POUR_IDLE_TIMEOUT_MS,
+      ceilingAt,
+      busy: () => modelCalls > 0,
+      onExpire: (kind) =>
+        expire(
+          kind === 'idle'
+            ? `Pour made no progress for ${Math.round(POUR_IDLE_TIMEOUT_MS / 60000)} minutes , a tool call may have hung.`
+            : `Pour was still running after ${Math.round(POUR_MAX_MS / 60000)} minutes and was stopped.`
+        )
+    })
+    touch = () => deadline.touch()
+    const hooks: RunHooks = {
+      onModelCall: (inFlight) => {
+        modelCalls = Math.max(0, modelCalls + (inFlight ? 1 : -1))
+        deadline.touch()
+      }
+    }
     try {
       // No onLimit/askNapkin: a headless pour must not block on user input, so
-      // the loop stops at its step budget and skips clarification instead.
-      await Promise.race([agent.run(messages, emit, approve, abort.signal), deadline])
+      // at its step budget the loop has the model report its progress, and it
+      // skips clarification.
+      await Promise.race([
+        agent.run(messages, emit, approve, abort.signal, undefined, undefined, undefined, undefined, hooks),
+        expired
+      ])
       // An emitted error means the loop gave up without a real answer; treat it
       // as a failed attempt so it retries and, if it persists, is recorded as an
-      // error rather than a success.
+      // error rather than a success. A turn that stopped itself for one of the
+      // failure reasons without an error event counts the same way.
+      if (!emittedError && endedReason && FAILED_POUR_REASONS.has(endedReason)) {
+        emittedError = endNotice(endedReason) ?? 'The task stopped before it finished.'
+      }
       if (emittedError) {
         lastErr = new Error(emittedError)
         continue
@@ -1516,7 +1639,8 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
       // The user hit Stop; don't retry, drop into the "stopped" path below.
       if (cancelledPours.has(p.id)) break
     } finally {
-      if (timer) clearTimeout(timer)
+      touch = () => {}
+      deadline.stop()
       if (runningPours.get(p.id) === abort) runningPours.delete(p.id)
     }
   }

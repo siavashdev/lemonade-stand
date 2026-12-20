@@ -15,6 +15,8 @@ import {
   buildRecipeAppendix,
   findSlashToken,
   matchRecipes,
+  parseRecipeAppendix,
+  parseRecipeBlocks,
   removeSlashToken,
   parseRecipeMarkdown,
   serializeRecipeMarkdown,
@@ -80,6 +82,29 @@ describe('buildRecipeAppendix', () => {
     expect(out.startsWith('\n\n---')).toBe(true)
     expect(out).toContain('### Recipe: One\nsteps')
     expect(buildRecipeAppendix([])).toBe('')
+  })
+})
+
+describe('parseRecipeAppendix', () => {
+  it('reads back what buildRecipeAppendix wrote, with the request text untouched', () => {
+    const recipes = [
+      { name: 'Extract', body: 'Step one.\n\n### Notes\nKeep this heading.\nStep two.' },
+      { name: 'Report', body: 'Write it up.' }
+    ]
+    const message = `do the job${buildRecipeAppendix(recipes)}`
+
+    expect(parseRecipeAppendix(message)).toEqual({ text: 'do the job', recipes })
+  })
+
+  it('leaves a message without an appendix alone', () => {
+    expect(parseRecipeAppendix('plain request')).toEqual({ text: 'plain request', recipes: [] })
+    expect(parseRecipeBlocks('no blocks here')).toEqual([])
+  })
+
+  it('uses the last appendix when the request itself mentions the marker text', () => {
+    const pasted = buildRecipeAppendix([{ name: 'Quoted', body: 'not real' }])
+    const message = `look at this: ${pasted}${buildRecipeAppendix([{ name: 'Real', body: 'steps' }])}`
+    expect(parseRecipeAppendix(message).recipes).toEqual([{ name: 'Real', body: 'steps' }])
   })
 })
 

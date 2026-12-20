@@ -522,8 +522,42 @@ export type AgentEvent =
   // A model call or the tool loop hit a recoverable failure and the agent is
   // trying again (`attempt` of `max`). Display-only.
   | { type: 'agent_retry'; attempt: number; max: number; reason: string }
+  // The agent did something worth telling the user about (a guard stepped in, the
+  // reply cap was raised, ...). Display-only: shown as a warning in the transcript.
+  | { type: 'agent_notice'; text: string }
+  // The turn's final model-facing history: every assistant tool call and tool
+  // result is kept (so "continue" has something to continue from) while the base
+  // system prompt is left out. The renderer adopts it in place of what it sent.
+  | { type: 'history_sync'; messages: ChatMessage[] }
   | { type: 'error'; message: string }
-  | { type: 'done' }
+  // The turn is over. `reason` says why (see DoneReason); `stats` summarises it.
+  | { type: 'done'; reason?: DoneReason; stats?: TurnStats }
+
+/** Why a turn ended. `final` is the model finishing its own answer; every other
+ * value is an early end the user should be told about. */
+export type DoneReason =
+  | 'final'
+  | 'aborted'
+  | 'error'
+  | 'step_limit'
+  | 'failure_streak'
+  | 'repeat_guard'
+  | 'repetition'
+  | 'length'
+  | 'overflow'
+  | 'empty_reply'
+
+/** What one turn did, for the always-on one-line log and the status notices. */
+export interface TurnStats {
+  /** Model calls that requested real (non built-in) tools. */
+  steps: number
+  toolCalls: number
+  toolFailures: number
+  /** Model calls repeated because the first attempt failed or was cut off. */
+  modelRetries: number
+  compactions: number
+  durationMs: number
+}
 
 /** Severity of a log line, normalized to lower case. The Lemonade server reports
  * Trace…Fatal; the app's own logs use debug / info / warning / error. */

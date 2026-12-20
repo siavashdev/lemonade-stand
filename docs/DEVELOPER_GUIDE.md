@@ -69,7 +69,9 @@ the system prompt, no `use_recipe` tool), so recipes cost nothing until chosen.
   first paragraph), `serializeRecipeMarkdown` and `buildRecipeAppendix`.
 - **Agent loop.** `Agent` knows nothing about recipes: its system prompt is the
   configured one and it has no recipe tool. A recipe reaches the model only as
-  text appended to the user message (`buildRecipeAppendix`).
+  text appended to the user message (`buildRecipeAppendix`). When a conversation is
+  compacted, `compactConversation` finds those blocks again (`parseRecipeAppendix`) and
+  pins them verbatim, so a recipe stays in force after its message has been summarized.
 - **Choosing recipes.** The composer's book button and typing `/` both open the
   recipe picker and toggle `draft.recipeIds` (`/` filters by name and, on pick,
   removes the typed `/query`). The renderer appends the chosen bodies to the user
@@ -201,24 +203,246 @@ generating with nothing on screen to stop it.
 # Failure recovery
 
 The agent loop ([`loop.ts`](../src/main/agent/loop.ts)) tries to recover from failures
-instead of ending the turn, and only gives up after a bounded number of attempts.
+instead of ending the turn, and only gives up after a bounded number of attempts. When it
+does give up, it says why (see *How a turn ends*).
 
 - **Model-call failures.** `chatWithRetry` wraps every completion. `classifyModelFailure`
-  marks an error as `parse` (the server rejected the model's own tool-call JSON, e.g.
-  `Failed to parse tool call arguments as JSON`) or `transient` (5xx/408/429, dropped
-  connection, no choices). A parse failure is retried at once after a corrective user
-  message; a transient one after `retryBackoffMs`. Each retry emits an `agent_retry`
-  event (shown as a warning). After `MAX_MODEL_ATTEMPTS` (3) it raises an error that
-  says so. Aborts, interrupts, auth errors, context overflow (handled by
-  `chatWithOverflowRetry`) and unavailable models are never retried.
-- **Malformed tool arguments.** `executeCall` no longer runs a tool on `{}` when the
-  arguments aren't valid JSON; the model gets a tool result explaining the problem.
-- **Failing tools.** Failed tool results carry a hint to diagnose and change approach.
-  After `MAX_TOOL_FAILURE_STREAK` (3) consecutive turns where every real tool call
-  failed (denials and built-in tools don't count; any success resets it), the model is
-  told to stop and the next completion is sent without tools so it explains what went
-  wrong to the user.
-- Tests: [`test/agent-recovery.test.ts`](../test/agent-recovery.test.ts).
+  sorts an error into `parse` (the server rejected the model's own tool-call JSON, e.g.
+  `Failed to parse tool call arguments as JSON`), `truncated` (the same, because the reply
+  was cut off in the middle of the call), `repetition` (below) or `transient` (5xx/408/429,
+  a dropped connection, no choices, a stalled request). A parse failure is retried at once
+  after a corrective note; a transient one after `retryBackoffMs`. Each retry emits an
+  `agent_retry` event (shown as a warning). After `MAX_MODEL_ATTEMPTS` (3) it raises an
+  error that says so. Aborts, interrupts, auth errors, context overflow (see *Context
+  control*) and unavailable models are never retried.
+- **Reply cap.** The reply limit (`maxCompletionTokens`, 8192 by default) is a ceiling for
+  one reply, not a fixed budget. A reply that ends at the limit, or a tool call cut off in
+  the middle, is asked again with the limit doubled (`raiseCap`: at most
+  `MAX_CAP_ESCALATIONS` (3) times for one model call, never past `MAX_REPLY_CAP`, half the
+  window or what the prompt leaves free), and an `agent_notice` tells the user. The raised
+  cap stays for the rest of the turn; the count starts over with the next model call. With
+  no room left, a text reply is kept and marked as cut off, and a tool call that keeps
+  being cut off (`MAX_CUT_OFF_CALLS`) ends the turn as `length`.
+- **A cut-off batch runs nothing.** When a reply ends at the limit, `callIsComplete` checks
+  every tool call in it: the arguments must be one whole JSON document, and empty
+  arguments only count for a tool whose schema has no properties (the model may have been
+  cut off before writing them). If any call fails the check, none of the batch runs, not
+  even the complete calls before it: the reply is dropped and asked for again with more
+  room, so a half-written batch is never half-executed.
+- **Repetition and stalls.** `LemonadeClient.chat` watches the stream. `RepetitionWatch`
+  ([`repetition.ts`](../src/main/lemonade/repetition.ts)) aborts a reply, or a stretch of
+  thinking, that loops on itself; a timer aborts a request that goes silent for
+  `AGENT_STALL_TIMEOUT_SECONDS` (the first token gets longer: at least 120 s, more for a
+  long prompt; Omni collections are not watched). Aborting the stream makes the server stop
+  generating. They surface as `RepetitionError` / `StallError`
+  ([`errors.ts`](../src/main/lemonade/errors.ts)): a stall is a transient failure, and a
+  repetition is retried once with a note (with thinking off when the thinking looped), then
+  ends the turn as `repetition`.
+- **Empty replies.** A reply with no text and no tool call (or only reasoning) is never
+  stored or shown (the reducer also ignores an empty `assistant_text`). A reply that ends
+  as a request for a tool call (`finish_reason: tool_calls`) but holds none is treated the
+  same way, with a note that names it. The model is asked again with a note
+  (`MAX_EMPTY_RETRIES` (2) in a row; the second retry also turns thinking off and raises
+  the cap), then once more with tools off to report; only then does the turn end as
+  `empty_reply`. A reply with text or a tool call starts the count over, and
+  `MAX_RESUME_NOTES` still bounds the turn. The same tool-stop reply *with* text is shown
+  and asked about once per turn (`toolStopNoted`); after that the text is taken as the
+  answer, so a server that mislabels its replies costs one extra call, not a loop.
+- **Malformed tool arguments.** `executeCall` never runs a tool on `{}` when the arguments
+  aren't valid JSON; the model gets a tool result explaining the problem. Valid JSON is
+  fitted to the tool's schema first by `prepareToolArguments`
+  ([`tool-args.ts`](../src/main/agent/tool-args.ts)): numbers and booleans sent as strings
+  (`"100"`), the numbers `1` and `0` for a boolean, objects sent as JSON text and a lone
+  value where a list is wanted are repaired. A tool name that doesn't exist is matched to
+  the one the model meant (`resolveToolName`: case, separators, a server prefix) or
+  answered with the real names (`describeUnknownTool`).
+- **Failing tools.** A failed result carries a hint (`errorHint`,
+  [`error-hints.ts`](../src/main/agent/error-hints.ts)) that says what to change.
+  `applyFailurePolicy` counts turns where every real call failed (denials and built-in
+  tools don't count; any success or a message from the user starts over). Every third
+  failed turn, at most three times in one run of failures, the model is reminded to follow
+  the user's own rules for what to do when something can't be done, and tools stay on.
+  Whether the turn is *stuck* is decided by call identity (`callIdentity`: the tool and
+  its arguments), never by what the error says: the same call failing
+  `WRAP_UP_AT_SAME_CALL` (5) times in the run, even with other calls in between, sends the
+  next completion without tools so it reports what went wrong (`failure_streak`). Failing
+  on a new item each time (ten pages that all refuse the request, the user having said to
+  mark each one and go on) is the job going on, not a retry loop, so it is never wrapped up
+  for failing alone; a runaway is bounded by the step limit. Errors are not compared by
+  text because a blocked site and a dead server read the same, and only the model's
+  next move tells them apart.
+- **Tool timeouts.** `McpManager.callTool` gives up on a call after
+  `AGENT_TOOL_TIMEOUT_SECONDS` (120; a server that reports progress starts the clock over)
+  and returns "outcome unknown", so the model checks the state before it retries something
+  with side effects. A Stop aborts the call too.
+- Tests: [`test/agent-recovery.test.ts`](../test/agent-recovery.test.ts),
+  [`test/agent-failure-policy.test.ts`](../test/agent-failure-policy.test.ts),
+  [`test/agent-incomplete-turns.test.ts`](../test/agent-incomplete-turns.test.ts),
+  [`test/tool-args.test.ts`](../test/tool-args.test.ts),
+  [`test/repetition.test.ts`](../test/repetition.test.ts),
+  [`test/mcp-calls.test.ts`](../test/mcp-calls.test.ts) and the stall watchdog cases in
+  [`test/lemonade-client.test.ts`](../test/lemonade-client.test.ts). The loop tests drive
+  `Agent` with the scripted model in
+  [`test/helpers/scripted-agent.ts`](../test/helpers/scripted-agent.ts).
+
+# Loop guards
+
+[`LoopGuard`](../src/main/agent/guards.ts) watches the real tool calls of one turn
+(built-in tools don't count). `executeCall` asks it before running a call and tells it the
+result afterwards; any message from the user resets it.
+
+- **The same call again and again.** The same tool with the same arguments (key order
+  ignored, and compared as the call will be sent, after argument repair) gets a note on its
+  result the 3rd and 8th time in a row, and the 12th is not
+  run: it is answered with a "not run" result and the turn ends as `repeat_guard`. Tools
+  that observe something that changes (snapshots, waits, status, clicks, `list_*`/`get_*`;
+  see `RESULT_AWARE`) only count as a repeat while their results stay identical too. Results
+  are compared whole, not by their first part: a page whose header stays put while the rest
+  changes is not a repeat.
+- **Same tool 10 times in a row, same result 4 times in a row.** A note, never a stop.
+- **Announcements.** A turn that already did work and ends on "I will now ..."
+  (`looksLikeUnfinishedAnnouncement`) shows the text and is asked once to take the action.
+  A question, or "I will wait for ...", is the model waiting for the user and is left alone.
+- **Plans.** A final answer while the model's own plan has open steps is answered with a
+  note (`MAX_PLAN_FINISH_NUDGES` (3)). A plan restored from an earlier turn is shown and
+  pinned but never nagged about. A multi-step task with no plan gets one forced planning
+  round (`FORCE_PLAN_AFTER`), and `MAX_PLAN_ONLY_STREAK` (8) turns of only editing the
+  plan stop the turn.
+- **One label for everything the app says.** Every message the app adds to the
+  conversation is built in [`notes.ts`](../src/main/agent/notes.ts) and starts with
+  `[Lemonade Stand note, not from the user]`; the system prompt says these never override
+  the user. Tool results go through `neutralizeNoteLabel` so a web page can't pass itself
+  off as one, and compaction uses `isHarnessNote` so a note is never taken for the user's
+  request. A turn adds at most `MAX_RESUME_NOTES` (5) "carry on" notes.
+- Tests: [`test/agent-guards.test.ts`](../test/agent-guards.test.ts),
+  [`test/agent-notes.test.ts`](../test/agent-notes.test.ts).
+
+# Context control
+
+A local model's window (8k to 32k tokens) fills fast, mostly with tool output. The loop
+keeps a turn inside it with layers that run cheapest first. They change the model-facing
+history only; the transcript the user sees is untouched.
+
+- **Bound each result.** `executeCall` passes every tool result through `boundToolResult`
+  ([`tool-results.ts`](../src/main/agent/tool-results.ts)). Over `resolveResultCap`
+  characters (16k, 32k from a 100k window, 64k from 200k, never more than 30% of the
+  window; `AGENT_TOOL_RESULT_MAX_CHARS` overrides it and 0 turns it off) the first 65% and
+  last 35% are kept, and a note in the middle says how much was left out and to ask for a
+  narrower slice.
+- **Prune old results.** Independent of the compaction threshold, `maybeCompact` runs
+  `pruneToolResults` on every iteration: from 30% of the usable budget it trims results older
+  than the latest three assistant turns (anything over 4000 characters keeps its first and
+  last 1500), and from 50% of the budget, with 50,000 characters of old results left, it
+  replaces the oldest with a one-line placeholder. No model call, and the recent results the
+  model is working with stay whole. (`AGENT_COMPACT_THRESHOLD=0` turns all automatic
+  context management off, this included.)
+- **Summarize.** Only if the request is still past `AGENT_COMPACT_THRESHOLD` (0.85) after
+  that, `compactConversation`
+  ([`compaction.ts`](../src/main/agent/compaction.ts)) folds the older messages into one
+  structured summary from `LemonadeClient.summarize` (goal, rules, done, in progress, next
+  steps, facts and identifiers, problems already tried), with a harsher second pass. The
+  summarizer reads the old messages through
+  [`renderTranscript`](../src/main/lemonade/transcript.ts), which names each tool call and
+  caps long results. What keeps it safe: the cut is chosen by size, not by message, so it
+  also works inside one long tool-heavy turn; a tool call and its results are never
+  separated; the user's current request is re-inserted word for word, so a chat template
+  that needs a user message (Qwen's) still has one and the model still knows its task; and
+  the live plan (`PLAN_PIN_PREFIX`, [`plan-pin.ts`](../src/shared/plan-pin.ts)) and the
+  recipes the user attached (`RULES_PREFIX`; newest first, so an edited recipe counts as the
+  newest and is the last to be let go; one too long for the pin is cut, never dropped) are
+  pinned however often the conversation is folded. A fold is a model call, so
+  it only happens when it is worth one: at least `MIN_FOLDED_TOKENS` of older messages
+  besides the request, and a result at least `MIN_SAVED_TOKENS` smaller, or nothing
+  changes. The verbatim tail is sized from the room the tool definitions leave
+  (`overheadTokens`), not from the whole window, so a small window full of tool schemas
+  doesn't fold on every step. The **Compact Conversation** button uses the same code with
+  `force`.
+- **Server refusal.** When the server still rejects the prompt as too long (the app's
+  count is an estimate), `makeRoomAfterOverflow` clears old tool output outright, folds
+  with a smaller tail and retries once.
+- **A valid history.** `beginTurn` runs `sanitizeInPlace`
+  ([`history.ts`](../src/main/agent/history.ts)) on the history it is given: empty
+  assistant messages and orphan or duplicate tool results are dropped, a tool call with no
+  result (an interrupted turn) gets a placeholder, and stray reasoning fields are
+  stripped, so a conversation saved by an earlier turn or version can't make the server
+  reject the request. What the loop itself saves is clean too: a picture the model pastes
+  into its reply (`extractInlineImages`) goes onto the napkin panel and is left out of both
+  the transcript and the history, on every path that keeps assistant text, because a base64
+  blob in the history would go back to the server with every later request.
+- **System prompt and environment.** The app's own prompt is never kept in a
+  conversation: `beginTurn` drops any stored copy and puts the current one first, so a
+  prompt change reaches old chats. [`prompt.ts`](../src/main/agent/prompt.ts) holds the
+  default prompt (short sections: how to work, when a tool fails, instructions and
+  priority, display and scheduling) and `buildEnvironmentBlock`, which
+  `currentSystemPrompt()` appends while the default prompt is in use: today's date (never
+  the clock time, so the server's prompt cache stays warm all day), the platform, the
+  folders the filesystem server may use and the connected servers. The context usage badge
+  counts the same text.
+- **Room for the reply.** `LemonadeClient.reserveFor` holds back the reply cap, but never
+  more than 25% of the window, so a large cap can't starve a small context of room for
+  the prompt.
+- **A window the tools already fill.** When the system prompt and the tool definitions take
+  more than `TOOL_BUDGET_WARN_SHARE` (40%) of the window, `warnIfToolsCrowdTheWindow` (run
+  with each usage update) emits one `agent_notice` per window size and tool set, with the two
+  ways out: raise the context size, or disable tool servers. Past that point every turn
+  folds and re-reads, so the warning is the fix the loop can't make itself.
+- Tests: [`test/agent-context.test.ts`](../test/agent-context.test.ts),
+  [`test/agent-turn-history.test.ts`](../test/agent-turn-history.test.ts), and the
+  `summarize` and reserve cases in
+  [`test/lemonade-client.test.ts`](../test/lemonade-client.test.ts).
+
+# How a turn ends
+
+Every way out of `Agent.run` goes through `finish(reason)`, which emits `history_sync`
+(the conversation as it should be saved) and then `done { reason, stats }`. Neither can be
+skipped by a failure on the way: if the history to save cannot be built, `history_sync` is
+left out and `done` still goes; and if the turn cannot even be set up (an unreadable
+history), `run` emits an `error` and `done { reason: 'error' }` instead of throwing.
+
+- **Reasons.** `DoneReason` in [`types.ts`](../src/shared/types.ts) (wording in
+  [`end-reasons.ts`](../src/shared/end-reasons.ts)): `final`, `aborted` (Stop), `error`,
+  `step_limit`, `failure_streak`, `repeat_guard`, `repetition`, `length`, `overflow` and
+  `empty_reply`. A turn that stops on a failure streak first gets one last completion with
+  tools off, so it reports what went wrong instead of ending in silence. At the step limit
+  an interactive turn asks the user whether to keep going; a scheduled run has nobody to
+  ask and gets that last completion instead.
+- **`history_sync`** replaces the renderer's model history with the loop's own: the app's
+  prompt left out, made valid by `sanitizeHistory`, old tool output trimmed by
+  `trimForStorage`. A turn that ended early used to save only the user message and the
+  last text, so "continue" had nothing to continue from; now the tool calls and results
+  stay. An unfinished plan travels with it as a pinned system message (`renderPlanPin` /
+  `parsePlanPin`) that `turn_started` restores, and a turn that stopped between a tool
+  call and its answer ends with a note (`interruptionNote`) so the next turn knows.
+- **Early ends are visible.** The renderer ends the transcript of an early end with a
+  one-line notice (`endNotice`), unless the turn's last line is already an error that says
+  why, and writes `agent_notice` events (cap raised, window too small for the tools) as
+  warnings. It shows a **Continue** chip after the reasons in `CONTINUABLE_REASONS`, which
+  sends `CONTINUE_MESSAGE`. The "keep going?" question at the step limit shows how many
+  plan steps are done.
+- **Stop is not an answer.** A Stop aborts the turn and then declines what it had open
+  (a tool approval, a clarifying question, a proposed scheduled task, the "keep going?"
+  question). The loop checks the signal after each of these awaits, answers the call with
+  `notExecutedResult()` and ends the turn as `aborted`, so no denial or choice the user
+  never made is saved into the history that the next turn continues from.
+- **Notifications and logs.** `agent:send` says "task complete" only for `final`; any
+  other early end raises "needs your attention". Every turn logs one line with the reason,
+  steps, tool calls, failures, retries, compactions and duration (`stats`).
+- **Scheduled runs (Pitcher pours).** A pour has nobody to ask at the step limit, so it
+  gets the same last completion to report its progress instead of failing. Reasons in
+  `FAILED_POUR_REASONS` are recorded as failures. Its deadline is a
+  [`RunDeadline`](../src/main/agent/deadline.ts): 10 minutes without a sign of life, or the
+  ceiling, 60 minutes from the start of the pour and shared by its attempts, so a retry only
+  gets what is left of the hour. Every agent event is a sign of life, and so is a model
+  call of this pour in flight: `Agent.run` takes `RunHooks` (`onModelCall`, also fired
+  around the summarizer) because a reply being written emits no event. It has to be this
+  pour's own calls: another session's chat says nothing about a pour that has gone quiet.
+  A call that goes silent is ended by the client's stall watchdog, so waiting for it never
+  hides a hang.
+- Tests: [`test/agent-incomplete-turns.test.ts`](../test/agent-incomplete-turns.test.ts),
+  [`test/agent-turn-history.test.ts`](../test/agent-turn-history.test.ts),
+  [`test/run-deadline.test.ts`](../test/run-deadline.test.ts),
+  [`test/sessions.test.ts`](../test/sessions.test.ts) and
+  [`test/history-store.test.ts`](../test/history-store.test.ts).
 
 # Busy indicator and notifications
 

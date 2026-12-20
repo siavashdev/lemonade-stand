@@ -136,11 +136,13 @@ describe("Agent tool-failure recovery", () => {
     ).toBe(true);
   });
 
-  it("stops calling tools after 3 failed turns in a row and explains", async () => {
+  it("keeps going after 3 failed turns, and wraps up and explains once the same failure comes back 5 times", async () => {
     const callTool = vi.fn().mockRejectedValue(new Error("disk on fire"));
     const chat = vi
       .fn()
       .mockResolvedValueOnce(plan())
+      .mockResolvedValueOnce(toolCall("{}"))
+      .mockResolvedValueOnce(toolCall("{}"))
       .mockResolvedValueOnce(toolCall("{}"))
       .mockResolvedValueOnce(toolCall("{}"))
       .mockResolvedValueOnce(toolCall("{}"))
@@ -149,13 +151,17 @@ describe("Agent tool-failure recovery", () => {
 
     await run();
 
-    expect(callTool).toHaveBeenCalledTimes(3);
-    expect(chat).toHaveBeenCalledTimes(5);
-    expect(chat.mock.calls[4][1]).toEqual([]);
+    expect(callTool).toHaveBeenCalledTimes(5);
+    expect(chat).toHaveBeenCalledTimes(7);
+    // The first four failures still had tools on; only the wrap-up is tool-less.
+    expect(chat.mock.calls[3][1]).not.toEqual([]);
+    expect(chat.mock.calls[4][1]).not.toEqual([]);
+    expect(chat.mock.calls[6][1]).toEqual([]);
     expect(events).toContainEqual({
       type: "assistant_text",
       text: "The disk is on fire.",
     });
+    expect(events.at(-1)).toMatchObject({ type: "done", reason: "failure_streak" });
   });
 
   it("a successful tool call resets the failure streak", async () => {

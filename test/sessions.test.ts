@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentEvent, ChatMessage, ContextBreakdown, StoredSession } from '../src/shared/types'
+import type {
+  AgentEvent,
+  ChatMessage,
+  ContextBreakdown,
+  PlanStep,
+  StoredSession
+} from '../src/shared/types'
+import { endNotice } from '../src/shared/end-reasons'
+import { renderPlanPin } from '../src/shared/plan-pin'
 import {
   initSessions,
   otherSessions,
@@ -66,9 +74,11 @@ const everyEvent: AgentEvent[] = [
   { type: 'step_limit_request', id: 'sl', steps: 20 },
   { type: 'context_warning', estimatedTokens: 9, contextSize: 10, reserve: 1, overflow: false },
   { type: 'history_compacted', messages: [{ role: 'user', content: 'summary' }] },
+  { type: 'history_sync', messages: [{ role: 'user', content: 'synced' }] },
   { type: 'influence_applied', id: 'nope' },
   { type: 'completion_interrupted' },
   { type: 'agent_retry', attempt: 2, max: 3, reason: 'flaky' },
+  { type: 'agent_notice', text: 'heads up' },
   { type: 'error', message: 'boom' },
   { type: 'done' },
   { type: 'audio', format: 'wav', base64: '' }
@@ -309,6 +319,150 @@ describe('turn lifecycle', () => {
   })
 })
 
+describe('how a turn ends', () => {
+  const toolTurn: ChatMessage[] = [
+    { role: 'user', content: 'task A' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c1' }] },
+    { role: 'tool', content: 'file contents', tool_call_id: 'c1' },
+    { role: 'assistant', content: 'A final' }
+  ]
+
+  it('adopts the synced history instead of the messages collected so far, and never adds them twice', () => {
+    const synced = run(
+      twoRunningSessions(),
+      emit('a', { type: 'assistant_text', text: 'A final' }),
+      emit('a', { type: 'history_sync', messages: toolTurn })
+    )
+
+    expect(synced.byId.a.history).toEqual(toolTurn)
+    expect(synced.byId.a.collected).toEqual([])
+    expect(synced.byId.a.busy).toBe(true)
+
+    const done = reduceSessions(synced, emit('a', { type: 'done', reason: 'final' }))
+
+    expect(done.byId.a.history).toEqual(toolTurn)
+    expect(done.byId.a.entries.filter((e) => e.kind === 'assistant')).toHaveLength(1)
+  })
+
+  it('ignores an empty reply: no entry in the transcript and nothing kept for the history', () => {
+    const before = twoRunningSessions()
+
+    const after = run(
+      before,
+      emit('a', { type: 'assistant_text', text: '' }),
+      emit('a', { type: 'assistant_text', text: '  \n ' })
+    )
+
+    expect(after.byId.a.entries).toEqual(before.byId.a.entries)
+    expect(after.byId.a.collected).toEqual(before.byId.a.collected)
+  })
+
+  it('shows what the agent reports as a warning in the transcript', () => {
+    const state = reduceSessions(
+      twoRunningSessions(),
+      emit('a', { type: 'agent_notice', text: 'Raised the reply limit for this turn.' })
+    )
+
+    expect(state.byId.a.entries.at(-1)).toEqual({
+      kind: 'warning',
+      text: 'Raised the reply limit for this turn.'
+    })
+    expect(state.byId.a.busy).toBe(true)
+  })
+
+  it('explains an early end as the last line of the turn and remembers why it ended', () => {
+    const notice = endNotice('step_limit')
+    expect(notice).toBeTruthy()
+
+    const state = run(
+      twoRunningSessions(),
+      emit('a', { type: 'reasoning_delta', text: 'thinking' }),
+      emit('a', { type: 'done', reason: 'step_limit' })
+    )
+
+    expect(state.byId.a.endReason).toBe('step_limit')
+    expect(state.byId.a.busy).toBe(false)
+    expect(state.byId.a.entries.slice(-2)).toEqual([
+      { kind: 'reasoning', text: 'thinking' },
+      { kind: 'warning', text: notice }
+    ])
+  })
+
+  it.each(['final', 'aborted', 'error'] as const)('a %s end adds no notice', (reason) => {
+    const before = twoRunningSessions()
+
+    const after = reduceSessions(before, emit('a', { type: 'done', reason }))
+
+    expect(after.byId.a.entries).toEqual(before.byId.a.entries)
+    expect(after.byId.a.endReason).toBe(reason)
+  })
+
+  it('does not explain an end twice when the turn already finished on an error that says why', () => {
+    const before = twoRunningSessions()
+    const message = 'The model returned an empty reply even after being asked again, so the turn was stopped.'
+
+    const after = run(
+      before,
+      emit('a', { type: 'error', message }),
+      emit('a', { type: 'done', reason: 'empty_reply' })
+    )
+
+    expect(after.byId.a.entries).toEqual([...before.byId.a.entries, { kind: 'error', text: message }])
+    expect(after.byId.a.endReason).toBe('empty_reply')
+  })
+
+  it('has no end reason when the turn reports none', () => {
+    const after = reduceSessions(twoRunningSessions(), emit('a', { type: 'done' }))
+
+    expect(after.byId.a.endReason).toBeNull()
+  })
+
+  describe('continuing', () => {
+    const pin = (steps: PlanStep[]): ChatMessage => ({ role: 'system', content: renderPlanPin(steps) })
+    const endedWith = (steps: PlanStep[]): SessionsState =>
+      run(
+        initSessions('a'),
+        send('a', 'task'),
+        emit('a', { type: 'history_sync', messages: [{ role: 'user', content: 'task' }, pin(steps)] }),
+        emit('a', { type: 'done', reason: 'step_limit' })
+      )
+
+    it('forgets why the last turn ended once a new one starts', () => {
+      const ended = endedWith([])
+      expect(ended.byId.a.endReason).toBe('step_limit')
+
+      const continued = reduceSessions(ended, send('a', 'Continue where you left off.'))
+
+      expect(continued.byId.a.endReason).toBeNull()
+      expect(continued.byId.a.busy).toBe(true)
+    })
+
+    it('brings back the plan the last turn left unfinished', () => {
+      const plan: PlanStep[] = [
+        { title: 'Read the files', status: 'completed' },
+        { title: 'Write the report', status: 'in-progress' },
+        { title: 'Check it', status: 'pending' }
+      ]
+
+      const continued = reduceSessions(endedWith(plan), send('a', 'go on'))
+
+      expect(continued.byId.a.plan).toEqual(plan)
+    })
+
+    it('starts with no plan when the last one was finished', () => {
+      const continued = reduceSessions(
+        endedWith([
+          { title: 'Read the files', status: 'completed' },
+          { title: 'Write the report', status: 'completed' }
+        ]),
+        send('a', 'one more thing')
+      )
+
+      expect(continued.byId.a.plan).toBeNull()
+    })
+  })
+})
+
 describe('switching sessions', () => {
   it('creating or opening a session does not stop or reset the others', () => {
     const state = twoRunningSessions()
@@ -397,5 +551,24 @@ describe('saving', () => {
     const state = reduceSessions(twoRunningSessions(), emit('a', { type: 'reasoning_delta', text: 'hm' }))
 
     expect(toStoredSession(state.byId.a).entries.at(-1)).toEqual({ kind: 'reasoning', text: 'hm' })
+  })
+
+  it('counts only the user and assistant messages, not tool results or pinned notes', () => {
+    const state = reduceSessions(
+      twoRunningSessions(),
+      emit('a', {
+        type: 'history_sync',
+        messages: [
+          { role: 'user', content: 'task A' },
+          { role: 'assistant', content: '', tool_calls: [{ id: 'c1' }] },
+          { role: 'tool', content: 'file contents', tool_call_id: 'c1' },
+          { role: 'system', content: renderPlanPin([{ title: 'step', status: 'pending' }]) },
+          { role: 'assistant', content: 'A final' }
+        ]
+      })
+    )
+
+    expect(state.byId.a.history).toHaveLength(5)
+    expect(toStoredSession(state.byId.a).messageCount).toBe(3)
   })
 })

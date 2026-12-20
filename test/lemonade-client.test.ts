@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { LemonadeClient, mergeSystemMessages } from '../src/main/lemonade/client'
+import { RepetitionError, StallError } from '../src/main/lemonade/errors'
 
 describe('mergeSystemMessages()', () => {
   it('folds compaction-pinned system messages into one leading message', () => {
@@ -63,6 +64,12 @@ interface FakeServer {
   chatReply: (body: Record<string, unknown>) => string
   /** When set, /chat/completions streams its first chunk and then never finishes. */
   chatHang: boolean
+  /** When set, the reply is streamed as these content pieces instead of one chunk. */
+  chatPieces?: string[]
+  /** When set, these reasoning pieces are streamed before the content. */
+  chatReasoning?: string[]
+  /** The finish reason of the last chunk (default "stop"). */
+  chatFinish?: string
   /** Called for POST /pull and POST /load so a test can evolve server state. */
   onPost: (path: string, body: Record<string, unknown>) => void | Promise<void>
   close: () => Promise<void>
@@ -137,8 +144,15 @@ async function startFakeServer(): Promise<FakeServer> {
           })}\n\n`
         res.write(chunk({ role: 'assistant' }, null))
         if (fake.chatHang) return
-        res.write(chunk({ content }, null))
-        res.write(chunk({}, 'stop'))
+        for (const piece of fake.chatReasoning ?? []) {
+          res.write(chunk({ reasoning_content: piece }, null))
+        }
+        for (const piece of fake.chatPieces ?? [content]) {
+          // The client may have hung up on a reply it stopped (a loop, a stall).
+          if (res.destroyed) return
+          res.write(chunk({ content: piece }, null))
+        }
+        res.write(chunk({}, fake.chatFinish ?? 'stop'))
         res.end('data: [DONE]\n\n')
         return
       }
@@ -546,5 +560,218 @@ describe('setConnection()', () => {
     expect(request.messages[0].content).toEqual(
       expect.stringContaining("current model can't view images")
     )
+  })
+})
+
+describe('chat() options for one call', () => {
+  const sentBody = (): Record<string, unknown> =>
+    JSON.parse(chatPosts()[chatPosts().length - 1].body) as Record<string, unknown>
+  const ask = (c: LemonadeClient, options?: { maxTokens?: number; enableThinking?: boolean }) =>
+    c.chat([{ role: 'user', content: 'x' }], [], undefined, undefined, options)
+
+  beforeEach(() => {
+    fake.entries['Qwen3-4B'] = { id: 'Qwen3-4B', recipe: 'llamacpp', downloaded: true }
+  })
+
+  it('raises, drops or keeps the reply cap for that call only', async () => {
+    client = new LemonadeClient(fake.url, '', 'Qwen3-4B', undefined, 512, 2048)
+
+    await ask(client)
+    expect(sentBody().max_completion_tokens).toBe(2048)
+    await ask(client, { maxTokens: 6000 })
+    expect(sentBody().max_completion_tokens).toBe(6000)
+    await ask(client, { maxTokens: 0 })
+    expect(sentBody()).not.toHaveProperty('max_completion_tokens')
+    await ask(client)
+    expect(sentBody().max_completion_tokens).toBe(2048)
+    expect(client.replyCap).toBe(2048)
+  })
+
+  it('switches thinking off for one call without changing the setting, and the other way round', async () => {
+    client = new LemonadeClient(fake.url, '', 'Qwen3-4B')
+
+    await ask(client, { enableThinking: false })
+    expect(sentBody().chat_template_kwargs).toEqual({ enable_thinking: false })
+    await ask(client)
+    expect(sentBody()).not.toHaveProperty('chat_template_kwargs')
+
+    client.setEnableThinking(false)
+    await ask(client, { enableThinking: true })
+    expect(sentBody()).not.toHaveProperty('chat_template_kwargs')
+  })
+
+  it('reports why the reply ended, so a reply cut off by the cap can be told from a finished one', async () => {
+    client = new LemonadeClient(fake.url, '', 'Qwen3-4B')
+    fake.chatFinish = 'length'
+    expect((await ask(client)).finish_reason).toBe('length')
+    fake.chatFinish = undefined
+    expect((await ask(client)).finish_reason).toBe('stop')
+  })
+})
+
+describe('chat() watching the reply', () => {
+  beforeEach(() => {
+    fake.entries['Qwen3-4B'] = { id: 'Qwen3-4B', recipe: 'llamacpp', downloaded: true }
+  })
+  const ask = (c: LemonadeClient) => c.chat([{ role: 'user', content: 'x' }], [])
+
+  it('stops a reply that has started repeating itself, and says so', async () => {
+    client = new LemonadeClient(fake.url, '', 'Qwen3-4B')
+    fake.chatPieces = Array.from({ length: 700 }, () => 'The same sentence once more. ')
+
+    const failure = await ask(client).catch((e: unknown) => e)
+
+    expect(failure).toBeInstanceOf(RepetitionError)
+    expect((failure as RepetitionError).source).toBe('content')
+  })
+
+  it('stops thinking that loops, as a different kind of repetition', async () => {
+    client = new LemonadeClient(fake.url, '', 'Qwen3-4B')
+    fake.chatReasoning = Array.from({ length: 700 }, () => 'Wait, let me reconsider that. ')
+
+    const failure = await ask(client).catch((e: unknown) => e)
+
+    expect(failure).toBeInstanceOf(RepetitionError)
+    expect((failure as RepetitionError).source).toBe('reasoning')
+  })
+
+  it('lets a long reply that says something different every line run to the end', async () => {
+    client = new LemonadeClient(fake.url, '', 'Qwen3-4B')
+    fake.chatPieces = Array.from({ length: 900 }, (_, i) => `Item ${i}: ${(i * 7919).toString(36)} is noted here.\n`)
+
+    const choice = await ask(client)
+
+    expect(choice.message.content).toContain('Item 899:')
+  })
+
+  it('gives up on a request that goes silent, with an error that says how long it waited', async () => {
+    client = new LemonadeClient(fake.url, '', 'Qwen3-4B')
+    client.setStallTimeoutSeconds(0.2)
+    fake.chatHang = true
+
+    const failure = await ask(client).catch((e: unknown) => e)
+
+    expect(failure).toBeInstanceOf(StallError)
+    expect((failure as StallError).kind).toBe('idle')
+    expect((failure as Error).message).toMatch(/no output for 0\.2 seconds/)
+    // The server was told to stop generating.
+    expect(client.abortInference()).toBe(0)
+  })
+
+  it('allows a slow first token for the tool definitions too, not just the messages', async () => {
+    client = new LemonadeClient(fake.url, '', 'Qwen3-4B')
+    const delays: number[] = []
+    const realSetTimeout = globalThis.setTimeout
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      if (typeof ms === 'number' && ms >= 100_000) delays.push(ms)
+      return realSetTimeout(fn, ms)
+    }) as typeof setTimeout)
+    const bigTool = {
+      type: 'function' as const,
+      function: { name: 'x', description: 'y'.repeat(200_000), parameters: { type: 'object' as const, properties: {} } }
+    }
+
+    await client.chat([{ role: 'user', content: 'x' }], [])
+    const short = delays.splice(0)
+    await client.chat([{ role: 'user', content: 'x' }], [bigTool])
+    const long = delays.splice(0)
+
+    // The first timer a call arms is its wait for the first token. The default silence
+    // limit (180 s) covers a short prompt; 200 KB of tools makes for a long one.
+    expect([short[0], long[0]]).toEqual([180_000, 900_000])
+  })
+
+  it('waits as long as it takes when the watchdog is off, and for an Omni model, which answers in one piece', async () => {
+    fake.entries[OMNI] = omniEntry(COMPONENTS)
+    fake.chatHang = true
+    const off = new LemonadeClient(fake.url, '', 'Qwen3-4B')
+    off.setStallTimeoutSeconds(0)
+    const omni = new LemonadeClient(fake.url, '', OMNI, 131072)
+    omni.setStallTimeoutSeconds(0.2)
+    const settled: string[] = []
+    const watch = (name: string, p: Promise<unknown>): void => void p.then(() => settled.push(name), () => settled.push(name))
+    watch('off', ask(off))
+    watch('omni', ask(omni))
+
+    await new Promise((resolve) => setTimeout(resolve, 600))
+
+    expect(settled).toEqual([])
+    off.abortInference()
+    omni.abortInference()
+    await vi.waitFor(() => expect(settled).toHaveLength(2))
+  })
+})
+
+describe('the reply reserve', () => {
+  it('never takes more than a quarter of a small window, however large the reply cap', async () => {
+    client = new LemonadeClient(fake.url, '', 'Plain-Model', 8192, 512, 8192)
+
+    const budget = await client.checkBudget([{ role: 'user', content: 'hi' }], [])
+
+    expect(budget.reserve).toBe(2048)
+    expect(budget.budget).toBe(6144)
+    expect((await client.getContextInfo()).reserve).toBe(2048)
+  })
+
+  it('holds back the whole cap in a window that can afford it, and the plain reserve when there is no cap', async () => {
+    const roomy = new LemonadeClient(fake.url, '', 'Plain-Model', 131072, 512, 8192)
+    const uncapped = new LemonadeClient(fake.url, '', 'Plain-Model', 8192, 512, 0)
+
+    expect((await roomy.checkBudget([], [])).reserve).toBe(8192)
+    expect((await uncapped.checkBudget([], [])).reserve).toBe(512)
+  })
+})
+
+describe('summarize()', () => {
+  it('shows the summarizer the tool calls and shortened results, and asks for the structured summary', async () => {
+    fake.entries['Qwen3-4B'] = { id: 'Qwen3-4B', recipe: 'llamacpp', downloaded: true }
+    client = new LemonadeClient(fake.url, '', 'Qwen3-4B', 32768, 512, 8192)
+    fake.chatReply = () => 'Goal: read the file.'
+
+    const summary = await client.summarize(
+      [
+        { role: 'user', content: 'read notes.md' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'srv__read', arguments: '{"path":"notes.md"}' } }] },
+        { role: 'tool', tool_call_id: 'c1', content: `content ${'x'.repeat(10_000)}` }
+      ],
+      'Earlier: the user opened the project.'
+    )
+
+    expect(summary).toBe('Goal: read the file.')
+    const body = JSON.parse(chatPosts().at(-1)!.body) as {
+      messages: { role: string; content: string }[]
+      max_completion_tokens: number
+      chat_template_kwargs: unknown
+    }
+    expect(body.messages[0].content).toMatch(/Rules and constraints/)
+    expect(body.messages[0].content).toMatch(/Problems already tried/)
+    expect(body.messages[1].content).toContain('Earlier: the user opened the project.')
+    expect(body.messages[1].content).toContain('ASSISTANT CALLED srv__read({"path":"notes.md"})')
+    expect(body.messages[1].content).toContain('TOOL RESULT (srv__read): content')
+    expect(body.messages[1].content.length).toBeLessThan(3_000)
+    expect(body.max_completion_tokens).toBe(1500)
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false })
+  })
+})
+
+describe('contextBreakdown()', () => {
+  it("counts the app's own prompt when the conversation only holds a summary", async () => {
+    client = new LemonadeClient(fake.url, '', 'Plain-Model', 8192)
+    const summary = 'Summary of the conversation so far:\nthe user wants X'
+    const base = 'You are Lemonade Stand, a local AI agent with tools.'
+
+    const withoutBase = await client.contextBreakdown(
+      [{ role: 'system', content: summary }, { role: 'user', content: 'hi' }],
+      [],
+      base
+    )
+    const withBase = await client.contextBreakdown(
+      [{ role: 'system', content: base }, { role: 'system', content: summary }, { role: 'user', content: 'hi' }],
+      [],
+      base
+    )
+
+    expect(withoutBase.categories.systemInstructions).toBe(Math.ceil((summary + base).length / 4))
+    expect(withBase.categories.systemInstructions).toBe(Math.ceil((base + summary).length / 4))
   })
 })

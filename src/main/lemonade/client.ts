@@ -22,6 +22,46 @@ import {
   type ModelsEntry
 } from './models'
 import { InferenceTracker } from './inference'
+import { isBasePromptMessage } from '../agent/prompt'
+import { RepetitionError, StallError } from './errors'
+import { RepetitionWatch } from './repetition'
+import { renderTranscript } from './transcript'
+
+/** Options for one chat completion that override the client's settings for that
+ * call only. The agent uses them to raise the reply cap after a truncated reply
+ * or to switch thinking off for a retry, without touching the shared settings
+ * (several conversations can be running at once). */
+export interface ChatOptions {
+  /** Reply cap in tokens for this call. 0 means no cap. */
+  maxTokens?: number
+  enableThinking?: boolean
+}
+
+// What a summary must contain. Kept short: the summary replaces older messages in a
+// window that is already tight.
+const SUMMARY_SYSTEM_PROMPT =
+  'You compress an agent conversation so it can continue inside a limited context window. ' +
+  'Write a structured summary with exactly these sections, each a short list, and write ' +
+  '"(none)" for an empty one:\n' +
+  'Goal: what the user wants, in one or two sentences.\n' +
+  'Rules and constraints: the user\'s instructions, formats and fallback rules that still apply ' +
+  '(copy short ones word for word).\n' +
+  'Done: what is finished, with exact file names, paths, IDs, counts and results.\n' +
+  'In progress: what was being done right now and its exact state.\n' +
+  'Next steps: what to do next, in order.\n' +
+  'Facts and identifiers: exact paths, URLs, IDs, names, numbers and values needed again.\n' +
+  'Problems already tried: approaches that failed and why, so they are not repeated.\n' +
+  'Keep every identifier exactly as written. No preamble, no title, no commentary. Stay under ' +
+  '600 words.'
+
+// A request that produces nothing for this long is treated as stuck. The wait for
+// the first token grows with the prompt, since reading a long prompt on weak
+// hardware takes minutes.
+const DEFAULT_STALL_SECONDS = 180
+const FIRST_TOKEN_BASE_SECONDS = 120
+const FIRST_TOKEN_MAX_SECONDS = 900
+// Share of the context window kept free for the reply, at most.
+const MAX_RESERVE_SHARE = 0.25
 // Fallback context window used only when no override is configured and the
 // server can't be reached to report the loaded model's runtime context.
 const DEFAULT_CONTEXT_SIZE = 4096
@@ -191,6 +231,8 @@ export class LemonadeClient {
   // Controllers of the chat streams currently in flight, so a force stop can
   // drop their sockets even when the turn that started them has been orphaned.
   private readonly liveStreams = new Set<AbortController>()
+  // Seconds without any output before a chat request is abandoned (0 = never).
+  private stallSeconds = DEFAULT_STALL_SECONDS
 
   constructor(
     baseURL: string,
@@ -239,6 +281,15 @@ export class LemonadeClient {
     this.maxCompletionTokens = Number.isFinite(tokens) && tokens > 0 ? Math.floor(tokens) : 0
   }
 
+  /** Seconds a request may stay silent before it is abandoned; 0 turns it off. */
+  get stallTimeoutSeconds(): number {
+    return this.stallSeconds
+  }
+
+  setStallTimeoutSeconds(seconds: number): void {
+    this.stallSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : 0
+  }
+
   /** Tokens to hold back for the reply when budgeting the prompt. When a reply
    * cap is set we must reserve at least that many, so the preflight leaves room
    * for the full capped reply instead of letting it overflow the window. */
@@ -246,6 +297,13 @@ export class LemonadeClient {
     return this.maxCompletionTokens > 0
       ? Math.max(this.completionReserve, this.maxCompletionTokens)
       : this.completionReserve
+  }
+
+  /** The reserve for a window of `contextSize` tokens: a large reply cap must not
+   * starve a small context of room for the prompt. */
+  private reserveFor(contextSize: number): number {
+    if (!Number.isFinite(contextSize) || contextSize <= 0) return this.effectiveReserve
+    return Math.min(this.effectiveReserve, Math.floor(contextSize * MAX_RESERVE_SHARE))
   }
 
   /** The id of the model currently configured as the agent's chat model. */
@@ -874,7 +932,7 @@ export class LemonadeClient {
       model: this.model,
       contextSize: size,
       maxContextWindow: this.cachedMaxContext,
-      reserve: this.effectiveReserve,
+      reserve: this.reserveFor(size),
       maxCompletionTokens: this.maxCompletionTokens,
       source
     }
@@ -975,7 +1033,7 @@ export class LemonadeClient {
         model: this.model,
         contextSize: this.cachedServerContext,
         maxContextWindow: this.cachedMaxContext,
-        reserve: this.effectiveReserve,
+        reserve: this.reserveFor(this.cachedServerContext),
         maxCompletionTokens: this.maxCompletionTokens,
         source: 'server'
       }
@@ -1011,13 +1069,14 @@ export class LemonadeClient {
   ): Promise<ContextBudget> {
     const { size, source } = await this.resolveContextSize()
     const estimatedTokens = this.estimateTokens(messages, tools)
-    const budget = Math.max(0, size - this.effectiveReserve)
+    const reserve = this.reserveFor(size)
+    const budget = Math.max(0, size - reserve)
     const overflow = estimatedTokens > budget
     const warn = !overflow && estimatedTokens > budget * 0.85
     return {
       estimatedTokens,
       contextSize: size,
-      reserve: this.effectiveReserve,
+      reserve,
       budget,
       overflow,
       warn,
@@ -1042,13 +1101,15 @@ export class LemonadeClient {
     const contentOf = (m: ChatCompletionMessageParam): string =>
       typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')
 
-    // The loop injects the system prompt only when none is present already.
-    const hasSystem = messages.some((m) => m.role === 'system')
+    // The loop puts the app's own prompt first each turn. A conversation held by the
+    // renderer does not carry it (only a summary or a plan pin may be there), so
+    // count the prompt unless a copy is already among the messages.
+    const hasBase = messages.some((m) => isBasePromptMessage(m, systemPrompt))
     const systemText =
       messages
         .filter((m) => m.role === 'system')
         .map(contentOf)
-        .join('') + (hasSystem ? '' : systemPrompt)
+        .join('') + (hasBase || !systemPrompt ? '' : systemPrompt)
 
     const messagesText = messages
       .filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -1068,9 +1129,10 @@ export class LemonadeClient {
     // Total is estimated the same way the budget check does, so the indicator
     // agrees with the warn/overflow logic. `other` captures JSON structural
     // overhead (roles, ids, keys) not attributed to a content bucket above.
-    const effective = hasSystem
-      ? messages
-      : [{ role: 'system', content: systemPrompt } as ChatCompletionMessageParam, ...messages]
+    const effective =
+      hasBase || !systemPrompt
+        ? messages
+        : [{ role: 'system', content: systemPrompt } as ChatCompletionMessageParam, ...messages]
     const usedTokens = this.estimateTokens(effective, tools)
     const categorized = systemInstructions + toolDefinitions + messagesTokens + toolResults
     const other = Math.max(0, usedTokens - categorized)
@@ -1078,7 +1140,7 @@ export class LemonadeClient {
     return {
       model: this.model,
       contextSize: size,
-      reserve: this.effectiveReserve,
+      reserve: this.reserveFor(size),
       usedTokens,
       categories: {
         systemInstructions,
@@ -1187,14 +1249,21 @@ export class LemonadeClient {
    * fan keeps spinning). Streaming makes the backend write a chunk per token,
    * so the dropped connection is detected on the next token and generation
    * stops promptly when the user hits stop.
+   *
+   * `options` override the reply cap and the thinking switch for this call only.
+   * A reply that starts repeating itself, or a request that goes silent for too
+   * long, is aborted and reported as a `RepetitionError` or a `StallError`.
    */
   async chat(
     messages: ChatCompletionMessageParam[],
     tools: ChatCompletionTool[],
     signal?: AbortSignal,
-    onReasoning?: (delta: string) => void
+    onReasoning?: (delta: string) => void,
+    options: ChatOptions = {}
   ): Promise<OpenAI.Chat.Completions.ChatCompletion.Choice> {
     await this.assertChatModelReady()
+    const replyCap = options.maxTokens ?? this.maxCompletionTokens
+    const thinking = options.enableThinking ?? this.enableThinking
     // Text-only models reject inline images with a 500 that aborts the turn. If
     // any message carries an image and the loaded model can't see images, strip
     // the image parts and leave a note so the request stays valid and the model
@@ -1214,12 +1283,12 @@ export class LemonadeClient {
         // Cap the reply so a ruminating reasoning model can't generate until it
         // exhausts the context window ("overthinks it and takes forever"). 0
         // leaves it uncapped (server default).
-        max_completion_tokens: this.maxCompletionTokens > 0 ? this.maxCompletionTokens : undefined,
+        max_completion_tokens: replyCap > 0 ? replyCap : undefined,
         // llama.cpp-backed models (e.g. Qwen3) skip their thinking phase when the
         // chat template is told so. Sent only when off, so the model's own
         // default stays untouched when on. Omni collections are run by the
         // server's own loop, so they're left alone.
-        ...(!this.enableThinking && !this.collectionKinds.get(this.model)
+        ...(!thinking && !this.collectionKinds.get(this.model)
           ? { chat_template_kwargs: { enable_thinking: false } }
           : {})
       },
@@ -1232,6 +1301,38 @@ export class LemonadeClient {
       !this.collectionKinds.get(this.model),
       JSON.stringify(outgoing)
     )
+    // Stop a request that loops or goes silent. Both abort the stream, which makes
+    // the server stop generating, and are reported as their own errors below. An
+    // Omni collection answers in one piece after the server's own loop, so silence
+    // is normal for it and it is not watched.
+    const watched = !this.collectionKinds.get(this.model)
+    const contentWatch = new RepetitionWatch()
+    const reasoningWatch = new RepetitionWatch()
+    let interruption = null as Error | null
+    const interrupt = (err: Error): void => {
+      if (interruption) return
+      interruption = err
+      stream.controller.abort()
+    }
+    // Reading the prompt comes before the first token, and the tool definitions are
+    // often the largest part of it.
+    const promptChars = JSON.stringify(outgoing).length + (tools.length > 0 ? JSON.stringify(tools).length : 0)
+    const firstTokenSeconds = Math.min(
+      FIRST_TOKEN_MAX_SECONDS,
+      FIRST_TOKEN_BASE_SECONDS + Math.floor(promptChars / 4 / 50)
+    )
+    let started = false
+    let stallTimer: ReturnType<typeof setTimeout> | undefined
+    const armStallTimer = (): void => {
+      if (!watched || this.stallSeconds <= 0) return
+      clearTimeout(stallTimer)
+      const seconds = started ? this.stallSeconds : Math.max(firstTokenSeconds, this.stallSeconds)
+      stallTimer = setTimeout(
+        () => interrupt(new StallError(started ? 'idle' : 'first-token', seconds)),
+        seconds * 1000
+      )
+    }
+    armStallTimer()
     // Accumulate the model's chain-of-thought ourselves. Reasoning models served
     // by llama.cpp / OGA (e.g. Qwen3) stream their thinking in a non-standard
     // `reasoning_content` (or `reasoning`) delta field. The OpenAI SDK's stream
@@ -1242,21 +1343,29 @@ export class LemonadeClient {
     // the final message below, where the agent loop's splitReasoning() reads it.
     let reasoning = ''
     stream.on('chunk', (chunk) => {
+      started = true
+      armStallTimer()
       const delta = chunk.choices[0]?.delta as
         | { content?: unknown; reasoning_content?: unknown; reasoning?: unknown }
         | undefined
-      if (typeof delta?.content === 'string') tracked.text(delta.content)
+      if (typeof delta?.content === 'string') {
+        tracked.text(delta.content)
+        if (watched && contentWatch.feed(delta.content)) interrupt(new RepetitionError('content'))
+      }
       for (const call of chunk.choices[0]?.delta?.tool_calls ?? []) {
         tracked.text(`${call.function?.name ?? ''}${call.function?.arguments ?? ''}`)
       }
-      if (typeof delta?.reasoning_content === 'string') {
-        reasoning += delta.reasoning_content
-        tracked.text(delta.reasoning_content)
-        onReasoning?.(delta.reasoning_content)
-      } else if (typeof delta?.reasoning === 'string') {
-        reasoning += delta.reasoning
-        tracked.text(delta.reasoning)
-        onReasoning?.(delta.reasoning)
+      const thought =
+        typeof delta?.reasoning_content === 'string'
+          ? delta.reasoning_content
+          : typeof delta?.reasoning === 'string'
+            ? delta.reasoning
+            : null
+      if (thought !== null) {
+        reasoning += thought
+        tracked.text(thought)
+        onReasoning?.(thought)
+        if (watched && reasoningWatch.feed(thought)) interrupt(new RepetitionError('reasoning'))
       }
     })
     // If the caller aborts, tear the stream (and its socket) down immediately so
@@ -1287,6 +1396,9 @@ export class LemonadeClient {
       }
       return choice
     } catch (err) {
+      // The abort we raised ourselves surfaces as a generic "request was aborted";
+      // report the real reason instead, unless the caller's own abort came first.
+      if (interruption && !signal?.aborted) throw interruption
       const overflow = parseContextOverflow(err instanceof Error ? err.message : String(err))
       if (overflow) {
         // Believe the server's real window so later budget checks compact in time.
@@ -1295,6 +1407,7 @@ export class LemonadeClient {
       }
       throw err
     } finally {
+      clearTimeout(stallTimer)
       tracked.end(completed)
       signal?.removeEventListener('abort', onAbort)
       this.liveStreams.delete(stream.controller)
@@ -1340,40 +1453,33 @@ export class LemonadeClient {
   }
 
   /**
-   * Compress a slice of conversation into a dense prose summary the agent can
+   * Compress a slice of conversation into a structured summary the agent can
    * carry forward in place of the raw messages. Runs a plain (tool-free) chat
    * completion so it can't trigger side effects. `priorSummary` folds an earlier
-   * compaction back in so summaries don't accumulate as the chat grows.
+   * compaction back in so summaries don't accumulate as the chat grows. The
+   * transcript it reads names every tool call and shortens every result, and is
+   * cut to fit the window, so summarizing a huge conversation cannot itself
+   * overflow.
    */
   async summarize(
     messages: ChatCompletionMessageParam[],
     priorSummary?: string,
     signal?: AbortSignal
   ): Promise<string> {
-    const transcript = messages
-      .map((m) => {
-        const content =
-          typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')
-        return `${m.role.toUpperCase()}: ${content}`
-      })
-      .join('\n')
+    const { size } = await this.resolveContextSize()
+    const transcript = renderTranscript(messages, { maxChars: Math.floor(size * 4 * 0.6) })
     const body =
       (priorSummary ? `Summary of the conversation so far:\n${priorSummary}\n\n` : '') +
       `Newer messages to fold in:\n${transcript}`
     const choice = await this.chat(
       [
-        {
-          role: 'system',
-          content:
-            'You compress conversations so they can continue within a limited context ' +
-            'window. Produce a concise summary that preserves facts, decisions, task ' +
-            'state, file names, identifiers, and any open questions or next steps. Write a ' +
-            'few short paragraphs. Do not add commentary, preamble, or a title.'
-        },
+        { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
         { role: 'user', content: body }
       ],
       [],
-      signal
+      signal,
+      undefined,
+      { maxTokens: 1_500, enableThinking: false }
     )
     return choice.message.content?.trim() ?? ''
   }

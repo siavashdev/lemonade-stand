@@ -27,6 +27,7 @@ import type {
   TranscriptEntry
 } from '@shared/types'
 import { DAY_NAMES, describeTrigger as describeTriggerLabel } from '@shared/schedule'
+import { CONTINUABLE_REASONS, CONTINUE_MESSAGE } from '@shared/end-reasons'
 import {
   buildRecipeAppendix,
   estimateRecipeTokens,
@@ -1409,8 +1410,23 @@ export function App(): JSX.Element {
     })
   }
 
+  // After a turn ended early (step limit, repeated calls, ...) one click carries on.
+  // Offered only while the composer is empty, so it never competes with a message
+  // the user is writing.
+  const canContinue =
+    !busy &&
+    active.endReason !== null &&
+    CONTINUABLE_REASONS.includes(active.endReason) &&
+    input.trim() === '' &&
+    attachments.length === 0
+
   async function send(): Promise<void> {
-    const text = input.trim()
+    await sendText(input.trim())
+  }
+
+  // Sends `text` (the trimmed input, or a canned message) together with the
+  // composer's attachments and attached recipes.
+  async function sendText(text: string): Promise<void> {
     const atts = attachments
     const attached = recipes.filter((r) => r.enabled && attachedRecipeIds.includes(r.id))
     if ((!text && atts.length === 0) || busy) return
@@ -1441,8 +1457,8 @@ export function App(): JSX.Element {
       attachments: atts.length > 0 ? atts : undefined,
       recipes: attached.length > 0 ? attached.map((r) => r.name) : undefined
     }
-    // Starts the turn: adds the message, locks the session and clears its composer
-    // and previous plan so the sticky bar reflects only this turn.
+    // Starts the turn: adds the message, locks the session and clears its composer.
+    // The sticky plan bar starts empty unless the last turn left its plan unfinished.
     dispatch({ type: 'turn_started', sessionId: id, message: userMsg, entry: userEntry })
     // A brand-new session is saved now rather than when its first turn settles, so
     // it is already in History (and can be switched back to) while it runs.
@@ -1761,7 +1777,11 @@ export function App(): JSX.Element {
         {stepLimit && (
           <div className="approval">
             <div className="approval-head">
-              The agent has run {stepLimit.steps} steps without finishing. Keep going?
+              {`The agent has run ${stepLimit.steps} steps without finishing${
+                plan && plan.length > 0
+                  ? ` (${plan.filter((s) => s.status === 'completed').length} of ${plan.length} plan steps done)`
+                  : ''
+              }. Keep going?`}
             </div>
             <div className="approval-actions">
               <button className="ok" onClick={() => decideContinue(true)}>
@@ -1790,6 +1810,22 @@ export function App(): JSX.Element {
           expanded={planExpanded}
           onToggle={() => setPlanExpanded((v) => !v)}
         />
+      )}
+
+      {canContinue && (
+        <div className="continue-row">
+          <button
+            className="continue-chip"
+            onClick={() => {
+              void sendText(CONTINUE_MESSAGE)
+              // The chip goes away with the send; keep the keyboard in the composer.
+              inputRef.current?.focus()
+            }}
+            title="Ask the agent to carry on from where it stopped"
+          >
+            Continue
+          </button>
+        </div>
       )}
 
       <div

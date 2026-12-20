@@ -1,0 +1,54 @@
+import type { DoneReason } from './types'
+
+/** The reason, as a phrase that fits "the previous turn ended early (...)". */
+export const REASON_TEXT: Record<DoneReason, string> = {
+  final: 'finished',
+  aborted: 'the user stopped it',
+  error: 'an error occurred',
+  step_limit: 'the step limit was reached',
+  failure_streak: 'tool calls kept failing',
+  repeat_guard: 'a tool call kept repeating',
+  repetition: 'the reply kept repeating itself',
+  length: 'the reply hit the output limit',
+  overflow: "the request did not fit the model's context window",
+  empty_reply: 'the model kept returning empty replies'
+}
+
+/** Early ends after which the composer offers a one-click "Continue". A Stop or an
+ * error is the user's or the server's doing and is handled elsewhere. */
+export const CONTINUABLE_REASONS: readonly DoneReason[] = [
+  'step_limit',
+  'failure_streak',
+  'repeat_guard',
+  'repetition',
+  'length',
+  'empty_reply'
+]
+
+/** The message the Continue button sends. */
+export const CONTINUE_MESSAGE = 'Continue where you left off.'
+
+/** One sentence for the transcript when a turn ends early, or null when the end
+ * needs no notice (a normal finish, a Stop, or an error that is already shown). */
+export function endNotice(reason: DoneReason | undefined, stepLimit?: number): string | null {
+  switch (reason) {
+    case 'step_limit':
+      return stepLimit
+        ? `Stopped at the step limit (${stepLimit} steps). Send "Continue" to keep going.`
+        : 'Stopped at the step limit. Send "Continue" to keep going.'
+    case 'failure_streak':
+      return 'Stopped because tool calls kept failing. Check the last tool results, then continue or change the approach.'
+    case 'repeat_guard':
+      return 'Stopped because the agent kept repeating the same tool call. Send a new message to continue.'
+    case 'repetition':
+      return 'Stopped because the model kept repeating itself. Try again, or turn thinking off.'
+    case 'length':
+      return 'The reply was cut off at the output limit. Raise the reply limit or ask for a shorter answer.'
+    case 'overflow':
+      return "Stopped because the request did not fit the model's context window."
+    case 'empty_reply':
+      return 'Stopped because the model kept returning empty replies.'
+    default:
+      return null
+  }
+}

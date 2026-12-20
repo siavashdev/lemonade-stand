@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import {
   defaultOptions,
   loadCatalog,
+  loadConfig,
   optionsForServer,
   readServers,
   serverFromCatalog,
@@ -13,6 +14,7 @@ import {
   withServerOptions,
   withServerPath
 } from '../src/main/config'
+import { DEFAULT_SYSTEM_PROMPT } from '../src/main/agent/prompt'
 import type { CatalogEntry, McpServerConfig } from '@shared/types'
 
 // The repo root — config files (catalog.json / servers.json) live under it.
@@ -292,5 +294,86 @@ describe('pathForServer / withServerPath round-trip', () => {
     expect(withServerPath(sqlite, saved, '/tmp/new.db')).toMatchObject({
       args: ['mcp-server-sqlite', '--db-path', '/tmp/new.db']
     })
+  })
+})
+
+describe('loadConfig() agent reliability settings', () => {
+  const KEYS = [
+    'LEMONADE_MAX_COMPLETION_TOKENS',
+    'AGENT_COMPACT_THRESHOLD',
+    'AGENT_STALL_TIMEOUT_SECONDS',
+    'AGENT_TOOL_TIMEOUT_SECONDS',
+    'AGENT_TOOL_RESULT_MAX_CHARS',
+    'AGENT_SYSTEM_PROMPT'
+  ]
+
+  // Loads the config of an empty project folder with exactly these variables set.
+  function load(env: Record<string, string> = {}, settings?: object): ReturnType<typeof loadConfig> {
+    const dir = mkdtempSync(join(tmpdir(), 'config-'))
+    mkdirSync(join(dir, 'config'))
+    writeFileSync(join(dir, 'config', 'servers.json'), JSON.stringify({ servers: [] }))
+    if (settings) writeFileSync(join(dir, 'config', 'settings.json'), JSON.stringify(settings))
+    const before = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]))
+    for (const k of KEYS) delete process.env[k]
+    Object.assign(process.env, env)
+    try {
+      return loadConfig(dir)
+    } finally {
+      for (const k of KEYS) {
+        if (before[k] === undefined) delete process.env[k]
+        else process.env[k] = before[k]
+      }
+    }
+  }
+
+  it('starts with a reply cap that fits a large tool call, and compacts earlier than before', () => {
+    const config = load()
+
+    expect(config.maxCompletionTokens).toBe(8192)
+    expect(config.compactThreshold).toBe(0.85)
+    expect(config.stallTimeoutSeconds).toBe(180)
+    expect(config.toolTimeoutSeconds).toBe(120)
+    expect(config.toolResultMaxChars).toBeUndefined()
+    expect(config.systemPrompt).toBe(DEFAULT_SYSTEM_PROMPT)
+  })
+
+  it('lets the user\'s saved cap win over the default, and the environment set every limit', () => {
+    expect(load({}, { maxCompletionTokens: 2048 }).maxCompletionTokens).toBe(2048)
+
+    const config = load({
+      AGENT_COMPACT_THRESHOLD: '0.7',
+      AGENT_STALL_TIMEOUT_SECONDS: '0',
+      AGENT_TOOL_TIMEOUT_SECONDS: '300',
+      AGENT_TOOL_RESULT_MAX_CHARS: '0',
+      AGENT_SYSTEM_PROMPT: 'My own prompt.'
+    })
+    expect(config.compactThreshold).toBe(0.7)
+    expect(config.stallTimeoutSeconds).toBe(0)
+    expect(config.toolTimeoutSeconds).toBe(300)
+    expect(config.toolResultMaxChars).toBe(0)
+    expect(config.systemPrompt).toBe('My own prompt.')
+  })
+
+  it('falls back to the defaults for a value that makes no sense', () => {
+    const config = load({
+      AGENT_STALL_TIMEOUT_SECONDS: '-5',
+      AGENT_TOOL_TIMEOUT_SECONDS: 'soon',
+      AGENT_TOOL_RESULT_MAX_CHARS: 'lots'
+    })
+    expect(config.stallTimeoutSeconds).toBe(180)
+    expect(config.toolTimeoutSeconds).toBe(120)
+    // Not 0, which would switch the cap off.
+    expect(config.toolResultMaxChars).toBeUndefined()
+  })
+
+  it('does not read a blank line as 0, which would switch a safeguard off', () => {
+    const config = load({
+      AGENT_STALL_TIMEOUT_SECONDS: '',
+      AGENT_TOOL_TIMEOUT_SECONDS: '   ',
+      AGENT_TOOL_RESULT_MAX_CHARS: ''
+    })
+    expect(config.stallTimeoutSeconds).toBe(180)
+    expect(config.toolTimeoutSeconds).toBe(120)
+    expect(config.toolResultMaxChars).toBeUndefined()
   })
 })
