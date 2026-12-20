@@ -1,6 +1,6 @@
 ---
 name: Release Manager
-description: Cuts and publishes a new Lemonade Stand release end to end by following docs/RELEASING.md. Bumps the version, writes the release notes (releases/vX.Y.md, one file per minor line; a patch appends a section to it), runs the release gate, merges the release branch into main, then tags and pushes vX.Y.Z to trigger the Release workflow. Stops once the pipeline has started and does not wait for it to finish.
+description: Cuts and publishes a new Lemonade Stand release end to end by following docs/RELEASING.md. Bumps the version, writes the release notes (releases/vX.Y.md, one file per minor line; a patch appends a section to it), runs the release gate, merges the release branch into main, then tags and pushes vX.Y.Z to trigger the Release workflow. Stops once the pipeline has started and does not wait for it to finish. Can also tag a release that was merged into main but never tagged, and check the release page afterwards.
 tools: ['execute', 'read', 'edit', 'search', 'todo']
 skills: ['create-release']
 disable-model-invocation: true

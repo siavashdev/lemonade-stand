@@ -23,13 +23,15 @@ function setup(chat: ReturnType<typeof vi.fn>) {
   // maxSteps 5, no system prompt, auto-compaction off so only the retry compacts.
   const agent = new Agent(lemonade as never, mcp as never, 5, '', 0)
   const events: AgentEvent[] = []
+  // A reply long enough that folding the older part is worth a summary.
+  const long = (text: string): string => `${text} ${'x'.repeat(1_200)}`
   const history: ChatMessage[] = [
     { role: 'user', content: 'one' },
-    { role: 'assistant', content: 'a' },
+    { role: 'assistant', content: long('a') },
     { role: 'user', content: 'two' },
-    { role: 'assistant', content: 'b' },
+    { role: 'assistant', content: long('b') },
     { role: 'user', content: 'three' },
-    { role: 'assistant', content: 'c' },
+    { role: 'assistant', content: long('c') },
     { role: 'user', content: 'four' }
   ]
   const run = (): Promise<void> =>

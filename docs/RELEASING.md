@@ -149,6 +149,12 @@ release is created, fix the issue, then retag.
 > The release's git tag and URL stay `vX.Y.0`. Only its title changes. The
 > README "Latest Release" badge reads the version from `package.json` on `main`,
 > so it shows the newest patch as soon as the release branch is merged.
+> That also means the badge can run ahead of the releases page: if the version
+> is merged but the tag was never pushed, no pipeline runs and the page keeps
+> the old title and downloads. Push the missing tag on `main`'s tip
+> (`git tag vX.Y.Z origin/main && git push origin vX.Y.Z`) after checking that
+> `package.json` there says `X.Y.Z`. The Release Manager agent checks for this
+> on every run.
 
 ### README download links
 

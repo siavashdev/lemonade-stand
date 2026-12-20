@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -24,13 +24,34 @@ export function buildDevDesktopEntry(opts: { execPath: string; appPath: string; 
   ].join('\n')
 }
 
+// GNOME Shell caches an icon by path and only re-reads it when the .desktop file
+// changes, so an edited resources/icon.png would keep showing the old image. The
+// entry therefore points at a copy named after the icon's mtime: editing the icon
+// changes the entry too. Returns the copy's path, or the original if copying fails.
+export function versionedDevIcon(iconPath: string, dataHome: string): string {
+  try {
+    const dir = join(dataHome, DEV_DESKTOP_ID)
+    const name = `icon-${Math.round(statSync(iconPath).mtimeMs)}.png`
+    mkdirSync(dir, { recursive: true })
+    const copy = join(dir, name)
+    if (!existsSync(copy)) copyFileSync(iconPath, copy)
+    for (const old of readdirSync(dir)) {
+      if (old !== name && /^icon-\d+\.png$/.test(old)) unlinkSync(join(dir, old))
+    }
+    return copy
+  } catch {
+    return iconPath
+  }
+}
+
 // Best-effort: a failure only leaves the generic icon in place.
 export function registerDevDesktopEntry(opts: { execPath: string; appPath: string; iconPath: string }): void {
   try {
     if (!existsSync(opts.iconPath)) return
-    const dir = join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'applications')
+    const dataHome = process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share')
+    const dir = join(dataHome, 'applications')
     const file = join(dir, `${DEV_DESKTOP_ID}.desktop`)
-    const content = buildDevDesktopEntry(opts)
+    const content = buildDevDesktopEntry({ ...opts, iconPath: versionedDevIcon(opts.iconPath, dataHome) })
     if (existsSync(file) && readFileSync(file, 'utf8') === content) return
     mkdirSync(dir, { recursive: true })
     writeFileSync(file, content)

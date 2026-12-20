@@ -1,5 +1,5 @@
 {
   "contextSize": 8192,
   "maxSteps": 20,
-  "maxCompletionTokens": 2048
+  "maxCompletionTokens": 8192
 }

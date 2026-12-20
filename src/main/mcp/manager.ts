@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
@@ -10,6 +11,14 @@ import type { ChatCompletionTool } from 'openai/resources/chat/completions'
 import type { AgentTool, McpServerConfig } from '@shared/types'
 
 const SEP = '__'
+
+// Longest one tool call may take, unless the config says otherwise. The MCP SDK's
+// own default (60 s) is too short for a slow page, and it cannot be turned off.
+export const DEFAULT_TOOL_TIMEOUT_MS = 120_000
+
+// The longest delay a timer accepts (anything larger fires at once). It stands in for
+// "no timeout", which the SDK has no way to switch off.
+const NO_TOOL_TIMEOUT_MS = 2_147_483_647
 
 // A transient HTTP MCP connection can fail right at app startup for reasons that
 // clear themselves a moment later: in a packaged build the network stack may not
@@ -338,23 +347,72 @@ export class McpManager {
     return this.openaiTools
   }
 
+  /** Whether a connected server provides the tool with this qualified name. */
+  hasTool(qualifiedName: string): boolean {
+    return this.connected.some((c) => c.toolNames.has(qualifiedName))
+  }
+
+  /** The JSON Schema of a tool's arguments, or undefined for an unknown tool. */
+  getToolSchema(qualifiedName: string): unknown {
+    for (const tool of this.openaiTools) {
+      if (tool.type === 'function' && tool.function.name === qualifiedName) {
+        return tool.function.parameters
+      }
+    }
+    return undefined
+  }
+
   /** Connection outcome for one server, for the Pantry UI. */
   getRuntime(id: string): { connected: boolean; toolCount: number; error?: string } | undefined {
     return this.runtime.get(id)
   }
+
+  /** How long one tool call may take before it is given up on. 0 waits as long as
+   * the server does. A call that exceeds it fails with a message that says the
+   * outcome is unknown. */
+  toolTimeoutMs = DEFAULT_TOOL_TIMEOUT_MS
 
   /**
    * Execute a qualified tool call. Returns a text rendering of the tool's
    * content blocks (for feeding back to the model as a tool message) plus any
    * image blocks the tool produced, so the caller can surface them to the user
    * (e.g. on the Napkin panel) instead of discarding the bytes.
+   *
+   * `options.signal` cancels the call (the user pressed Stop) and
+   * `options.timeoutMs` overrides `toolTimeoutMs` for this call.
    */
-  async callTool(qualifiedName: string, args: Record<string, unknown>): Promise<McpToolResult> {
+  async callTool(
+    qualifiedName: string,
+    args: Record<string, unknown>,
+    options: { signal?: AbortSignal; timeoutMs?: number } = {}
+  ): Promise<McpToolResult> {
     const owner = this.connected.find((c) => c.toolNames.has(qualifiedName))
     if (!owner) throw new Error(`No connected server owns tool "${qualifiedName}"`)
     const originalName = owner.toolNames.get(qualifiedName)!
 
-    const result = await owner.client.callTool({ name: originalName, arguments: args })
+    const timeout = options.timeoutMs ?? this.toolTimeoutMs
+    const limit = timeout > 0 ? Math.min(timeout, NO_TOOL_TIMEOUT_MS) : NO_TOOL_TIMEOUT_MS
+    let result: Awaited<ReturnType<Client['callTool']>>
+    try {
+      result = await owner.client.callTool({ name: originalName, arguments: args }, undefined, {
+        signal: options.signal,
+        timeout: limit,
+        // A server that reports progress shows it is still working. The SDK only
+        // asks servers for progress when a handler is given.
+        onprogress: () => {},
+        resetTimeoutOnProgress: true
+      })
+    } catch (err) {
+      // A Stop is rejected by the SDK as a timeout; it is not one.
+      if (options.signal?.aborted) throw err
+      if (err instanceof McpError && err.code === ErrorCode.RequestTimeout) {
+        throw new Error(
+          `Timed out after ${Math.round(limit / 1000)} seconds waiting for ${originalName}; ` +
+            'the outcome is unknown, so check the current state before retrying.'
+        )
+      }
+      throw err
+    }
 
     // Flatten MCP content blocks. Text blocks feed the model as usual. Image
     // blocks would blow up the context window if inlined, so they're pulled out

@@ -12,12 +12,6 @@ export const MAX_RECIPE_CHARS = 32_000
 /** Body size (characters) above which the editor warns the recipe is heavy. */
 export const LARGE_RECIPE_CHARS = 8_000
 
-/** Longest description shown to the model in the recipe catalogue. */
-const MAX_CATALOG_DESCRIPTION = 160
-
-/** Most recipes listed in the system prompt catalogue. */
-export const MAX_CATALOG_RECIPES = 30
-
 /** Rough token estimate (~4 characters per token), for the editor's size hint. */
 export function estimateRecipeTokens(text: string): number {
   return Math.ceil(text.length / 4)
@@ -124,34 +118,82 @@ export function serializeRecipeMarkdown(r: Pick<Recipe, 'name' | 'description' |
   return `---\nname: ${quoteYaml(r.name)}\ndescription: ${quoteYaml(r.description)}\n---\n\n${r.body.trim()}\n`
 }
 
-/**
- * The recipe catalogue appended to the system prompt: one line per enabled
- * recipe, plus the instruction to load a matching one via `use_recipe`. Empty
- * when there is nothing to list, so users without recipes pay no prompt tokens.
- */
-export function buildRecipeCatalog(recipes: Pick<Recipe, 'id' | 'description' | 'enabled'>[]): string {
-  const enabled = recipes.filter((r) => r.enabled)
-  if (enabled.length === 0) return ''
-  const shown = enabled.slice(0, MAX_CATALOG_RECIPES)
-  const lines = shown.map((r) => {
-    const d = r.description.replace(/\s+/g, ' ').trim()
-    const short = d.length > MAX_CATALOG_DESCRIPTION ? `${d.slice(0, MAX_CATALOG_DESCRIPTION - 1)}\u2026` : d
-    return `- ${r.id}: ${short}`
-  })
-  if (enabled.length > shown.length) lines.push(`- (${enabled.length - shown.length} more not listed)`)
-  return (
-    'Recipes are saved step-by-step procedures. Before starting a task, check whether one of these ' +
-    'matches it; if so, call the use_recipe tool with its id FIRST and follow the instructions it ' +
-    'returns. Do not call use_recipe if none apply.\nAvailable recipes:\n' +
-    lines.join('\n')
-  )
-}
-
 /** Text appended to a user message (or a scheduled prompt) so the model follows
- * the chosen recipes without having to discover them itself. It goes after the
- * request so the message still starts with what the user typed (titles, previews). */
+ * the recipes the user chose. This is the only way a recipe reaches the model:
+ * it never sees the recipe library unless the prompt names a recipe. It goes
+ * after the request so the message still starts with what the user typed
+ * (titles, previews). */
 export function buildRecipeAppendix(recipes: Pick<Recipe, 'name' | 'body'>[]): string {
   if (recipes.length === 0) return ''
   const blocks = recipes.map((r) => `### Recipe: ${r.name}\n${r.body.trim()}`)
-  return '\n\n---\nFollow these recipe instructions for the request above:\n\n' + blocks.join('\n\n')
+  return RECIPE_APPENDIX_INTRO + blocks.join('\n\n')
+}
+
+const RECIPE_APPENDIX_INTRO = '\n\n---\nFollow these recipe instructions for the request above:\n\n'
+
+/** A recipe block as written by `buildRecipeAppendix`. */
+export interface RecipeBlock {
+  name: string
+  body: string
+}
+
+/** Read `### Recipe: <name>` blocks back out of text built by `buildRecipeAppendix`
+ * (or of the same blocks kept in a pinned system message). */
+export function parseRecipeBlocks(text: string): RecipeBlock[] {
+  const blocks: RecipeBlock[] = []
+  for (const part of text.split(/^### Recipe: /m).slice(1)) {
+    const newline = part.indexOf('\n')
+    const name = (newline < 0 ? part : part.slice(0, newline)).trim()
+    const body = (newline < 0 ? '' : part.slice(newline + 1)).trim()
+    if (name && body) blocks.push({ name, body })
+  }
+  return blocks
+}
+
+/** Split a user message into what the user typed and the recipes attached to it,
+ * the inverse of `buildRecipeAppendix`. Text without an appendix comes back as is. */
+export function parseRecipeAppendix(content: string): { text: string; recipes: RecipeBlock[] } {
+  const at = content.lastIndexOf(RECIPE_APPENDIX_INTRO)
+  if (at < 0) return { text: content, recipes: [] }
+  const recipes = parseRecipeBlocks(content.slice(at + RECIPE_APPENDIX_INTRO.length))
+  return recipes.length === 0
+    ? { text: content, recipes: [] }
+    : { text: content.slice(0, at), recipes }
+}
+
+/** A `/word` the user is typing in the composer, which opens the recipe list. */
+export interface SlashToken {
+  /** Index of the `/` in the text. */
+  start: number
+  /** End of the token (the caret). */
+  end: number
+  /** What was typed after the `/`. */
+  query: string
+}
+
+/** The `/query` token ending at the caret, if the caret sits right after a `/`
+ * that starts the text or follows whitespace and no space has been typed since. */
+export function findSlashToken(text: string, caret: number): SlashToken | null {
+  const before = text.slice(0, caret)
+  const start = before.search(/(?:^|\s)\/[^\s/]*$/)
+  if (start < 0) return null
+  const slash = before[start] === '/' ? start : start + 1
+  return { start: slash, end: caret, query: before.slice(slash + 1) }
+}
+
+/** The enabled recipes whose name or id contains the query (case-insensitive). */
+export function matchRecipes<T extends Pick<Recipe, 'id' | 'name' | 'enabled'>>(
+  recipes: T[],
+  query: string
+): T[] {
+  const q = query.trim().toLowerCase()
+  return recipes.filter(
+    (r) => r.enabled && (!q || r.name.toLowerCase().includes(q) || r.id.toLowerCase().includes(q))
+  )
+}
+
+/** The text with the slash token removed, plus the caret position where it was. */
+export function removeSlashToken(text: string, token: SlashToken): { text: string; caret: number } {
+  const after = text.slice(token.end)
+  return { text: text.slice(0, token.start) + after.replace(/^ /, ''), caret: token.start }
 }

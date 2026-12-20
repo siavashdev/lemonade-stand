@@ -7,19 +7,36 @@ import type {
 import type {
   AgentEvent,
   ChatMessage,
+  ContextBreakdown,
+  DoneReason,
   Napkin,
   NapkinChoice,
   PitcherOutput,
   PitcherTrigger,
   PlanStep,
-  Recipe
+  TurnStats
 } from '@shared/types'
-import { buildRecipeCatalog } from '@shared/recipes'
+import { PLAN_PIN_PREFIX, hasUnfinishedSteps, renderPlanPin, unfinishedPlanFrom } from '@shared/plan-pin'
 import { normalizeTrigger } from '@shared/schedule'
 import type { LemonadeClient } from '../lemonade/client'
+import { RepetitionError, StallError } from '../lemonade/errors'
 import { parseContextOverflow } from '../lemonade/models'
 import type { McpManager } from '../mcp/manager'
+import { compactConversation, estimateMessageTokens, type CompactionDeps } from './compaction'
+import { errorHint } from './error-hints'
+import { LoopGuard, looksLikeUnfinishedAnnouncement, stableStringify } from './guards'
+import { sanitizeHistory, sanitizeInPlace } from './history'
 import { wrapInfluence, type InfluenceChannel } from './influence'
+import * as notes from './notes'
+import { INTERRUPTED_RESULT, neutralizeNoteLabel } from './notes'
+import { isBasePromptMessage } from './prompt'
+import { describeUnknownTool, prepareToolArguments, resolveToolName } from './tool-args'
+import {
+  boundToolResult,
+  pruneToolResults,
+  resolveResultCap,
+  trimForStorage
+} from './tool-results'
 import { dirname } from 'path'
 
 // Asks the user to approve a single tool call. Resolves true to proceed, false
@@ -39,7 +56,7 @@ export type ApproveFn = (params: {
 // Asked when the agent exhausts its step budget without a final answer.
 // Resolves true to grant another budget and keep going, false to stop. The main
 // process implements this by prompting the renderer; a non-interactive caller
-// can omit it, in which case the agent stops at the limit as before.
+// can omit it, in which case the agent ends the turn with a progress report.
 export type ContinueFn = (steps: number) => Promise<boolean>
 
 // Presents a multiple-choice clarifying question to the user and resolves with
@@ -78,49 +95,63 @@ const MAX_PLAN_ONLY_STREAK = 8
 // finishes in a single tool call stays plan-free.
 const FORCE_PLAN_AFTER = 1
 
-// The nudge injected to force that planning round-trip.
-const FORCE_PLAN_NUDGE =
-  'You are working through a multi-step task but have not laid out a plan yet. ' +
-  'Before taking any more actions, call the update_plan tool to list the steps ' +
-  'as a short todo list. Then continue with the work.'
-
 // If the model tries to stop while its plan still has unfinished steps (e.g.
 // after a mid-task compaction confused it), nudge it to keep going. Bounded so
 // a model that genuinely can't finish isn't looped forever.
 const MAX_PLAN_FINISH_NUDGES = 3
+
+// Notes that ask a stalled model to carry on (empty replies, an unfinished plan,
+// an announcement without action), at most this many in one turn.
+const MAX_RESUME_NOTES = 5
+
+// An empty reply is retried this many times before the turn is wrapped up.
+const MAX_EMPTY_RETRIES = 2
 
 // A model call that fails for a recoverable reason (the server choked on the
 // model's malformed tool-call JSON, a 5xx, a dropped connection) is retried
 // until this many attempts in total, then reported to the user.
 const MAX_MODEL_ATTEMPTS = 3
 
-// Consecutive turns in which every real tool call failed before the agent is
-// told to stop calling tools and explain the problem to the user.
-const MAX_TOOL_FAILURE_STREAK = 3
+// A reply cut off by the reply cap is retried with the cap doubled, at most this
+// many times for one model call and never beyond MAX_REPLY_CAP tokens. The raised
+// cap stays for the rest of the turn; the count starts over with the next call.
+const MAX_CAP_ESCALATIONS = 3
+const MAX_REPLY_CAP = 32_768
+// With no room left to raise the cap, a tool call cut off this many times ends the turn.
+const MAX_CUT_OFF_CALLS = 2
 
-const TOOL_FAILURE_STOP_NUDGE =
-  `Your last ${MAX_TOOL_FAILURE_STREAK} tool turns all failed. Do not call any more tools. ` +
-  'Tell the user briefly what you were trying to do, what went wrong (quote the key error), ' +
-  'and what they could do or what you would try next.'
+// Failed tool turns (every real call failed) in a row. After three, and again after
+// six and nine, the model is pointed back at the user's own fallback rules and tools
+// stay on. Failing on item after item is the job going on (the user said what to do
+// with an item that cannot be done), so the turn is only wrapped up with a report
+// when the same call has failed this many times: that is a retry loop, not progress.
+const REFLECT_AT_FAILED_TURNS = 3
+const MAX_REFLECTIONS = 3
+const WRAP_UP_AT_SAME_CALL = 5
+
+// The system prompt and the tool definitions are sent with every request. When they
+// take more than this share of the context window the user is told once, because a
+// window that is already full leaves no room for the work itself.
+const TOOL_BUDGET_WARN_SHARE = 0.4
 
 const TOOL_FAILURE_HINT =
-  '\n\n(This tool call failed. Work out why, then retry with corrected arguments or take a ' +
-  'different approach. If it keeps failing, stop and explain the problem to the user.)'
+  "\n\n(This tool call failed. Work out why, then retry with corrected arguments or take a " +
+  "different approach. If the user's instructions say what to do when it cannot be done, do " +
+  'that.)'
 
-const PARSE_FAILURE_NUDGE =
-  'Your last reply was rejected because its tool call arguments were not valid JSON ' +
-  '(likely truncated or badly escaped). Retry the step with short, valid JSON arguments: ' +
-  'split large payloads (such as file contents) into smaller calls, or take a different approach.'
-
-type ModelFailure = 'parse' | 'transient'
+type ModelFailure = 'parse' | 'truncated' | 'transient' | 'repetition'
 
 /**
  * Whether a failed chat completion is worth another attempt. `parse` is the
  * server rejecting the model's own tool-call JSON (the model should adjust);
- * `transient` is a server/connection hiccup. Everything else (aborts, auth,
- * context overflow, unavailable models) is final.
+ * `truncated` is the same rejection for JSON that simply ends early because the
+ * reply hit its length cap; `repetition` is a reply that was stopped for looping;
+ * `transient` is a server/connection hiccup or a stalled request. Everything else
+ * (aborts, auth, context overflow, unavailable models) is final.
  */
 export function classifyModelFailure(err: unknown): ModelFailure | null {
+  if (err instanceof RepetitionError) return 'repetition'
+  if (err instanceof StallError) return 'transient'
   const text = err instanceof Error ? err.message : String(err)
   if (
     (err instanceof Error && err.name === 'AbortError') ||
@@ -130,7 +161,9 @@ export function classifyModelFailure(err: unknown): ModelFailure | null {
   ) {
     return null
   }
-  if (/failed to parse tool call|json\.exception|parse_error/i.test(text)) return 'parse'
+  if (/failed to parse tool call|json\.exception|parse_error/i.test(text)) {
+    return /unexpected end of input|missing closing quote/i.test(text) ? 'truncated' : 'parse'
+  }
   const status = (err as { status?: unknown } | null)?.status
   if (typeof status === 'number') {
     return status >= 500 || status === 408 || status === 429 ? 'transient' : null
@@ -150,6 +183,68 @@ export function classifyModelFailure(err: unknown): ModelFailure | null {
 interface ToolOutcome {
   ok: number
   failed: number
+  /** Identity (tool and arguments) of each failed call, to spot one call failing again. */
+  calls: string[]
+}
+
+// Identifies a call by what it is asked to do, so the same call is the same call
+// whatever the error says and a different page or file is a different one.
+function callIdentity(tool: string, args: unknown): string {
+  return `${tool}\0${stableStringify(args)}`
+}
+
+// A turn that has to end early for a reason of its own (a looping reply, a call
+// repeated too often). Thrown from deep inside the loop and turned into the
+// turn's end reason by `run`.
+class TurnHalt extends Error {
+  constructor(
+    readonly reason: DoneReason,
+    message: string
+  ) {
+    super(message)
+    this.name = 'TurnHalt'
+  }
+}
+
+// Everything one turn keeps track of besides the messages themselves.
+interface TurnState {
+  startedAt: number
+  stats: TurnStats
+  /** The message that carries the system prompt for this turn (never saved). */
+  base: ChatCompletionMessageParam | null
+  /** The reply cap for this turn: the configured one, raised after a cut-off reply. */
+  replyCap: number
+  escalations: number
+  /** Replies that ended in the middle of a tool call with no room left to raise the cap. */
+  cutOffCalls: number
+  /** Thinking is off for the rest of the turn (a retry after an empty or looping reply). */
+  thinkingOff: boolean
+  repetitions: number
+  emptyRetries: number
+  resumeNotes: number
+  announced: boolean
+  guard: LoopGuard
+  plan: PlanStep[]
+  /** The model itself set the plan during this turn, so unfinished steps are its own. */
+  planOwned: boolean
+  failedTurns: number
+  /** How many times each call has failed in this run of failures. */
+  failedCalls: Map<string, number>
+  /** Reminders of the user's rules sent in this run of failures. */
+  reflections: number
+  /** Set once the next model call must end the turn: no tools, just a report. */
+  finalizing: DoneReason | null
+  /** Set by a tool call that ends the turn (a repeat stop, a Stop). */
+  halt: { reason: DoneReason; detail: string } | null
+  /** The context window of the model, as last measured. */
+  contextSize: number
+  /** Estimated tokens the request took at the last pre-flight check. */
+  promptTokens: number
+  /** A reply that ended as a request for a tool call, with text but no call, was
+   * already asked about this turn. */
+  toolStopNoted: boolean
+  /** What the host asked to be told about this run. */
+  hooks?: RunHooks
 }
 
 // Name of the built-in planning tool. It is not backed by an MCP server: the
@@ -210,11 +305,6 @@ const ASK_NAPKIN_TOOL = 'ask_napkin'
 // it's only offered to interactive turns (see `run`).
 const CREATE_PITCHER_TOOL = 'create_pitcher'
 
-// Built-in tool that loads a saved recipe's full instructions on demand. Only
-// the recipes' names/descriptions sit in the system prompt (see `run`), so a
-// long library costs almost nothing until the model actually needs one.
-const USE_RECIPE_TOOL = 'use_recipe'
-
 // Every tool handled in-process rather than dispatched to an MCP server. Used to
 // separate real (task-advancing) tool calls from the built-ins when deciding
 // whether to force a planning round-trip.
@@ -222,26 +312,8 @@ const BUILTIN_TOOLS = new Set([
   PLAN_TOOL,
   SHOW_NAPKIN_TOOL,
   ASK_NAPKIN_TOOL,
-  CREATE_PITCHER_TOOL,
-  USE_RECIPE_TOOL
+  CREATE_PITCHER_TOOL
 ])
-
-const USE_RECIPE_TOOL_DEF: ChatCompletionTool = {
-  type: 'function',
-  function: {
-    name: USE_RECIPE_TOOL,
-    description:
-      'Load the full step-by-step instructions of a saved recipe. Call this FIRST when the ' +
-      "user's task matches one of the available recipes, then follow the instructions it returns.",
-    parameters: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', description: 'The recipe id exactly as listed in the system prompt.' }
-      },
-      required: ['id']
-    }
-  }
-}
 
 // Schema for `show_napkin`: lets the model display a rich artifact in the side
 // panel to enrich a reply beyond plain text. Raw HTML / live browsing is
@@ -578,26 +650,103 @@ function extractInlineImages(text: string): {
   return { cleaned, napkins }
 }
 
+/** What a host that runs the agent unattended can ask to be told about one run. */
+export interface RunHooks {
+  /** A model call started (true) or ended (false, however it ended). While one is in
+   * flight the run is working even though it emits nothing: its text and its tool
+   * calls are still being written. */
+  onModelCall?: (inFlight: boolean) => void
+}
+
+export interface AgentOptions {
+  /** Facts about where the agent works (today's date, the platform, the folders it
+   * may use), appended to the system prompt each turn. */
+  environment?: () => string
+  /** Largest tool result (characters) kept whole in the conversation. Unset picks a
+   * size from the context window; 0 keeps every result whole. */
+  toolResultMaxChars?: number
+}
+
+// What the model is told when the turn is wrapped up and it has nothing to say.
+const FINALIZE_FALLBACK: Partial<Record<DoneReason, string>> = {
+  failure_streak:
+    'I stopped because my last few tool calls kept failing. Check the tool results above for the error.',
+  step_limit:
+    'I reached the step limit for this run before finishing. The tool results above show what was done.'
+}
+
 export class Agent {
   constructor(
     private lemonade: LemonadeClient,
     private mcp: McpManager,
     private maxSteps: number,
-    private systemPrompt: string,
+    readonly systemPrompt: string,
     /** Fraction (0-1) of the usable context budget at which older messages are
      * summarized to free room. 0 disables auto-compaction. */
-    private compactThreshold = 0.9,
-    /** Supplies the saved recipes fresh each turn, so edits apply without a restart. */
-    private getRecipes: () => Recipe[] = () => []
+    private compactThreshold = 0.85,
+    private options: AgentOptions = {}
   ) {}
 
   /** Pause (ms) before each retry of a transiently failed model call. */
   retryBackoffMs: number[] = [500, 1500]
 
-  /** The system prompt plus, when any recipes are enabled, their catalogue. */
-  fullSystemPrompt(): string {
-    const catalog = buildRecipeCatalog(this.getRecipes())
-    return catalog ? `${this.systemPrompt}\n\n${catalog}` : this.systemPrompt
+  // The window and tool set the user was last warned about, so the warning shows
+  // once per configuration and not on every turn.
+  private toolBudgetWarnedFor = ''
+
+  /** The system prompt as the model gets it this turn: the configured prompt plus
+   * the environment it is working in. Empty when no prompt is configured. */
+  currentSystemPrompt(): string {
+    if (!this.systemPrompt) return ''
+    let environment: string | undefined
+    try {
+      environment = this.options.environment?.()
+    } catch (err) {
+      // The facts about the environment are a help, not a requirement: the turn
+      // goes on without them.
+      console.warn('[agent] could not describe the environment:', err)
+    }
+    return environment ? `${this.systemPrompt}\n\n${environment}` : this.systemPrompt
+  }
+
+  // Set the turn up: the app's own prompt is never kept in a conversation, so drop
+  // any copy an older version saved, repair what an interrupted turn left behind,
+  // and put the current prompt first.
+  private beginTurn(messages: ChatCompletionMessageParam[], hooks?: RunHooks): TurnState {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (isBasePromptMessage(messages[i], this.systemPrompt)) messages.splice(i, 1)
+    }
+    sanitizeInPlace(messages)
+    const prompt = this.currentSystemPrompt()
+    const base: ChatCompletionMessageParam | null = prompt
+      ? { role: 'system', content: prompt }
+      : null
+    if (base) messages.unshift(base)
+    return {
+      startedAt: Date.now(),
+      stats: { steps: 0, toolCalls: 0, toolFailures: 0, modelRetries: 0, compactions: 0, durationMs: 0 },
+      base,
+      replyCap: this.lemonade.replyCap ?? 0,
+      escalations: 0,
+      cutOffCalls: 0,
+      thinkingOff: false,
+      repetitions: 0,
+      emptyRetries: 0,
+      resumeNotes: 0,
+      announced: false,
+      guard: new LoopGuard(),
+      plan: unfinishedPlanFrom(messages) ?? [],
+      planOwned: false,
+      failedTurns: 0,
+      failedCalls: new Map(),
+      reflections: 0,
+      finalizing: null,
+      halt: null,
+      contextSize: 0,
+      promptTokens: 0,
+      toolStopNoted: false,
+      hooks
+    }
   }
 
   async run(
@@ -608,7 +757,8 @@ export class Agent {
     onLimit?: ContinueFn,
     askNapkin?: AskNapkinFn,
     proposePitcher?: ProposePitcherFn,
-    influence?: InfluenceChannel
+    influence?: InfluenceChannel,
+    hooks?: RunHooks
   ): Promise<void> {
     const messages = history as ChatCompletionMessageParam[]
     // Expose the MCP tools plus the built-in planning + napkin tools for this turn.
@@ -618,18 +768,42 @@ export class Agent {
       SHOW_NAPKIN_TOOL_DEF,
       ASK_NAPKIN_TOOL_DEF
     ]
-    // Only offer use_recipe when there is a recipe to load.
-    const systemPrompt = this.fullSystemPrompt()
-    if (this.getRecipes().some((r) => r.enabled)) tools.push(USE_RECIPE_TOOL_DEF)
     // Only an interactive turn (proposePitcher present) may propose scheduled
     // tasks. A headless pour never gets the tool, so a scheduled task can't
     // create or steer other scheduled tasks (no privilege escalation).
     if (proposePitcher) tools.push(CREATE_PITCHER_TOOL_DEF)
 
-    // Prime the model to actually call tools rather than describe them. Only
-    // inject if the caller hasn't already supplied a system message.
-    if (systemPrompt && !messages.some((m) => m.role === 'system')) {
-      messages.unshift({ role: 'system', content: systemPrompt })
+    let turn: TurnState
+    try {
+      turn = this.beginTurn(messages, hooks)
+    } catch (err) {
+      // The conversation could not be prepared (an unreadable history). There is no
+      // turn to finish properly, but it still ends with an error and a reason.
+      emit({
+        type: 'error',
+        message: `The conversation could not be prepared: ${err instanceof Error ? err.message : String(err)}`
+      })
+      emit({
+        type: 'done',
+        reason: 'error',
+        stats: { steps: 0, toolCalls: 0, toolFailures: 0, modelRetries: 0, compactions: 0, durationMs: 0 }
+      })
+      return
+    }
+    // Every way out of the turn goes through here: the renderer gets the final
+    // model-facing history (tool calls and results included, so "continue" has
+    // something to continue from) and the reason the turn ended.
+    const finish = (reason: DoneReason): void => {
+      turn.stats.durationMs = Date.now() - turn.startedAt
+      let synced: ChatMessage[] | null = null
+      try {
+        synced = this.syncMessages(messages, turn, reason)
+      } catch (err) {
+        // Saving the history is best effort: the turn still ends with its reason.
+        console.warn('[agent] could not build the history to save:', err)
+      }
+      if (synced) emit({ type: 'history_sync', messages: synced })
+      emit({ type: 'done', reason, stats: { ...turn.stats } })
     }
 
     try {
@@ -643,34 +817,33 @@ export class Agent {
       // already forced one , so the Option-B nudge fires at most once.
       let hasPlanned = false
       let forcedPlan = false
-      // The latest plan the model set, and how many times we've nudged it to
-      // finish unfinished steps, so a premature stop can be caught and resumed.
-      let currentPlan: PlanStep[] = []
+      // How many times we've nudged the model to finish its unfinished plan steps.
       let finishNudges = 0
-      // Consecutive turns where every real tool call failed, and whether the
-      // agent has been told to stop and explain (so the next call is tool-less).
-      let toolFailureStreak = 0
-      let wrappingUp = false      // Seed the badge with the starting prompt size (system + tools) before the
+      // Seed the badge with the starting prompt size (system + tools) before the
       // first model call, so it reflects reality from the outset.
       await this.emitUsage(messages, tools, emit)
       for (;;) {
         // The user asked to halt: stop before starting more work.
-        if (signal?.aborted) {
-          emit({ type: 'done' })
-          return
-        }
+        if (signal?.aborted) return finish('aborted')
         // Fold in anything the user typed while the agent was working, so the
-        // next model call sees the new direction.
-        if (this.applyInfluences(messages, emit, influence)) finishNudges = 0
-        // Keep long conversations inside the context window by summarizing the
-        // older messages before they overflow. Runs each iteration so a turn
-        // that balloons via tool output is also caught. The current plan is
-        // pinned so it survives compaction intact.
-        await this.maybeCompact(messages, tools, emit, signal, currentPlan)
+        // next model call sees the new direction. A message from the user also
+        // wipes the slate for the guards that watch for repetition and failure.
+        if (this.applyInfluences(messages, emit, influence)) {
+          finishNudges = 0
+          turn.guard.reset()
+          this.forgetFailures(turn)
+          turn.emptyRetries = 0
+        }
+        // Keep long conversations inside the context window: trim old tool
+        // output, then summarize older messages, before they overflow. Runs each
+        // iteration so a turn that balloons via tool output is also caught.
+        await this.maybeCompact(turn, messages, tools, emit, signal)
         // Pre-flight: compare the request against the model's context window so
         // we can warn the user (or block) instead of letting the server reject
         // an over-long prompt with an opaque error.
         const budget = await this.lemonade.checkBudget(messages, tools)
+        turn.contextSize = budget.contextSize
+        turn.promptTokens = budget.estimatedTokens
         if (budget.overflow) {
           emit({
             type: 'context_warning',
@@ -687,8 +860,7 @@ export class Agent {
               `${budget.reserve} for the reply). Shorten the conversation, disable some tools, ` +
               `or raise the context , increase the server's context size or set LEMONADE_CONTEXT_SIZE.`
           })
-          emit({ type: 'done' })
-          return
+          return finish('overflow')
         }
         if (budget.warn) {
           emit({
@@ -703,11 +875,11 @@ export class Agent {
         let choice: Awaited<ReturnType<LemonadeClient['chat']>>
         try {
           choice = await this.chatWithRetry(
+            turn,
             messages,
-            wrappingUp ? [] : tools,
+            turn.finalizing ? [] : tools,
             emit,
             signal,
-            currentPlan,
             influence
           )
         } catch (err) {
@@ -721,6 +893,12 @@ export class Agent {
           throw err
         }
         const message = choice.message
+        // Servers that answer in one piece (and test doubles) may not say why the
+        // reply ended; treat that as a normal stop.
+        const finishReason = choice.finish_reason ?? 'stop'
+        // A reply that was not cut off ends the model call: the next call gets its own
+        // allowance of cap escalations (the raised cap itself stays for the turn).
+        if (finishReason !== 'length') turn.escalations = 0
         const toolCalls = message.tool_calls ?? []
         // Split off the chain-of-thought once, right after the completion and
         // before any branch. Emitting the final `reasoning` here finalizes the
@@ -730,47 +908,162 @@ export class Agent {
         // text with any <think> block stripped, reused wherever we store history.
         const { reasoning, content } = splitReasoning(message)
         if (reasoning) emit({ type: 'reasoning', text: reasoning })
+        const visible = content.trim().length > 0
+        // A picture the model pasted into its reply instead of using show_napkin goes
+        // onto the napkin panel and is left out of what is shown and of what is kept:
+        // a blob in the history would be sent back with every later request.
+        const { cleaned, napkins } = extractInlineImages(content)
+        const liftImages = (): void => {
+          for (const napkin of napkins) emit({ type: 'napkin_show', napkin })
+        }
+        // The empty-reply allowance is for replies in a row: a model that recovered
+        // starts over, and the notes allowance still bounds the turn.
+        if (visible || toolCalls.length > 0) turn.emptyRetries = 0
 
-        // After repeated tool failures the model was told to explain rather than
-        // act. Take whatever it said (ignoring any stray tool calls) as the end.
-        if (wrappingUp) {
-          const text =
-            content.trim() ||
-            'I stopped because my last few tool calls kept failing. Check the tool results above for the error.'
-          messages.push({ role: 'assistant', content: text })
-          emit({ type: 'assistant_text', text })
-          emit({ type: 'done' })
-          return
+        // The turn has to end and the model was asked for a report instead of more
+        // work. Take whatever it said (ignoring any stray tool calls) as the end.
+        if (turn.finalizing) {
+          const reason = turn.finalizing
+          if (!visible && reason === 'empty_reply') {
+            emit({
+              type: 'error',
+              message:
+                `The model returned an empty reply (finish reason: ${finishReason}) even after ` +
+                'being asked again, so the turn was stopped.'
+            })
+            return finish('empty_reply')
+          }
+          const text = visible ? cleaned.trim() : (FINALIZE_FALLBACK[reason] ?? '')
+          if (text) {
+            if (visible) liftImages()
+            messages.push({ role: 'assistant', content: text })
+            emit({ type: 'assistant_text', text })
+          }
+          return finish(reason === 'empty_reply' ? 'final' : reason)
         }
 
-        // Final answer (no tool calls). If the model is trying to stop while its
-        // plan still has unfinished steps (often after a mid-task compaction
-        // muddled its state), nudge it to keep going instead of ending.
+        // No tool calls: the model thinks it is done, or has nothing to say.
         if (toolCalls.length === 0) {
-          const unfinished = currentPlan.filter((s) => s.status !== 'completed')
+          // The reply ran into the output limit. Raise the limit and ask again; when
+          // there is no room left, keep what was written and say it was cut short.
+          if (finishReason === 'length') {
+            if (this.raiseCap(turn, emit)) {
+              turn.stats.modelRetries++
+              continue
+            }
+            if (visible) {
+              const text = `${cleaned.trim()}\n\n_(The reply was cut off at the output limit.)_`
+              liftImages()
+              messages.push({ role: 'assistant', content: text })
+              emit({ type: 'assistant_text', text })
+              return finish('length')
+            }
+          }
+
+          // An empty reply is not an answer. Ask again, then without thinking, then
+          // ask for a report with tools off, and only then give up. Nothing empty
+          // is ever added to the conversation or shown.
+          if (!visible) {
+            turn.emptyRetries++
+            turn.stats.modelRetries++
+            if (turn.emptyRetries <= MAX_EMPTY_RETRIES && turn.resumeNotes < MAX_RESUME_NOTES) {
+              if (turn.emptyRetries >= 2) {
+                turn.thinkingOff = true
+                this.raiseCap(turn, emit)
+              }
+              turn.resumeNotes++
+              // A reply that ended as a request for a tool call but carried none.
+              const toolStop = !reasoning && finishReason === 'tool_calls'
+              messages.push({
+                role: 'user',
+                content: notes.resumeEmptyNote({
+                  reasoningOnly: !!reasoning,
+                  toolStop,
+                  unfinishedSteps: this.openSteps(turn)
+                })
+              })
+              emit({
+                type: 'agent_retry',
+                attempt: turn.emptyRetries + 1,
+                max: MAX_EMPTY_RETRIES + 1,
+                reason: reasoning
+                  ? 'The model answered with reasoning only.'
+                  : toolStop
+                    ? 'The model asked for a tool call but sent none.'
+                    : 'The model returned an empty reply.'
+              })
+              continue
+            }
+            turn.finalizing = 'empty_reply'
+            turn.thinkingOff = true
+            messages.push({ role: 'user', content: notes.finalizeNote() })
+            continue
+          }
+
+          // The reply ended as a request for a tool call but holds none (the server could
+          // not read the call, or the model lost it). What it said is shown, and it is
+          // asked once to send the call or to finish.
           if (
-            unfinished.length > 0 &&
-            finishNudges < MAX_PLAN_FINISH_NUDGES &&
+            finishReason === 'tool_calls' &&
+            !turn.toolStopNoted &&
+            turn.resumeNotes < MAX_RESUME_NOTES &&
             !influence?.hasPending()
           ) {
-            finishNudges++
+            turn.toolStopNoted = true
+            turn.resumeNotes++
+            turn.stats.modelRetries++
+            liftImages()
+            messages.push(stripReasoningForHistory(message, cleaned))
+            emit({ type: 'assistant_text', text: cleaned.trim() })
             messages.push({
               role: 'user',
-              content:
-                `Your plan still has unfinished steps: ${unfinished
-                  .map((s) => s.title)
-                  .join('; ')}. Keep working , actually perform each remaining step ` +
-                `with the appropriate tool, updating the plan as you complete them, ` +
-                `and only give your final summary once every step is done.`
+              content: notes.resumeEmptyNote({ toolStop: true, unfinishedSteps: this.openSteps(turn) })
+            })
+            emit({
+              type: 'agent_retry',
+              attempt: 2,
+              max: MAX_EMPTY_RETRIES + 1,
+              reason: 'The model asked for a tool call but sent none.'
             })
             continue
           }
-          messages.push(stripReasoningForHistory(message, content))
-          // If the model inlined base64 image(s) into its reply instead of using
-          // show_napkin, lift them onto the napkin panel and strip the blobs so
-          // the chat shows a clean message rather than a giant data: URL.
-          const { cleaned, napkins } = extractInlineImages(content)
-          for (const napkin of napkins) emit({ type: 'napkin_show', napkin })
+
+          // If the model is trying to stop while its own plan still has unfinished
+          // steps (often after a mid-task compaction muddled its state), nudge it
+          // to keep going instead of ending.
+          const unfinished = this.openSteps(turn)
+          if (
+            unfinished.length > 0 &&
+            finishNudges < MAX_PLAN_FINISH_NUDGES &&
+            turn.resumeNotes < MAX_RESUME_NOTES &&
+            !influence?.hasPending()
+          ) {
+            finishNudges++
+            turn.resumeNotes++
+            messages.push({ role: 'user', content: notes.planUnfinishedNote(unfinished) })
+            continue
+          }
+
+          // A turn that already did work should not end on "I will now ...": show
+          // the announcement, then ask for the action (once per turn).
+          if (
+            !turn.announced &&
+            step > 0 &&
+            turn.resumeNotes < MAX_RESUME_NOTES &&
+            !influence?.hasPending() &&
+            looksLikeUnfinishedAnnouncement(cleaned)
+          ) {
+            turn.announced = true
+            turn.resumeNotes++
+            liftImages()
+            messages.push(stripReasoningForHistory(message, cleaned))
+            emit({ type: 'assistant_text', text: cleaned.trim() })
+            messages.push({ role: 'user', content: notes.announceNote() })
+            continue
+          }
+
+          messages.push(stripReasoningForHistory(message, cleaned))
+          liftImages()
           // The user sent an influence while this answer was being written: show the
           // answer, but keep the turn going so the influence gets acted on.
           if (influence?.hasPending()) {
@@ -783,8 +1076,26 @@ export class Agent {
             influence.promoteFollowUps()
             continue
           }
-          emit({ type: 'done' })
-          return
+          return finish('final')
+        }
+
+        // The reply ended at the output limit while a tool call was being written:
+        // the call is incomplete, so nothing may run, not even the calls before it.
+        // Ask again with room to finish, or with a request for smaller calls.
+        if (finishReason === 'length' && toolCalls.some((c) => !this.callIsComplete(c))) {
+          turn.stats.modelRetries++
+          if (this.raiseCap(turn, emit)) continue
+          if (++turn.cutOffCalls > MAX_CUT_OFF_CALLS) {
+            emit({
+              type: 'error',
+              message:
+                'The model kept hitting the output limit in the middle of a tool call. Raise the ' +
+                'reply limit, or ask for the work in smaller pieces.'
+            })
+            return finish('length')
+          }
+          messages.push({ role: 'user', content: notes.cutOffCallNote() })
+          continue
         }
 
         const realCalls = toolCalls.filter(
@@ -807,21 +1118,28 @@ export class Agent {
           (step >= FORCE_PLAN_AFTER || realCalls.length >= 2)
         ) {
           forcedPlan = true
-          messages.push({ role: 'user', content: FORCE_PLAN_NUDGE })
+          messages.push({ role: 'user', content: notes.forcePlanNote() })
           continue
         }
 
         // Record the assistant turn verbatim so tool results can reference its
         // tool_call ids on the next iteration. The chain-of-thought (if any) was
         // already surfaced above; it's stripped from the stored message so it
-        // never re-enters the model-facing context.
-        messages.push(stripReasoningForHistory(message, content))
+        // never re-enters the model-facing context. So is any inline picture: the
+        // text next to a tool call is not shown, and a blob must not be kept.
+        messages.push(stripReasoningForHistory(message, cleaned))
 
         // Execute every requested call. A turn "did real work" if it invoked at
-        // least one non-planning tool; a plan-only turn stays free.
+        // least one non-planning tool; a plan-only turn stays free. Once a call
+        // ends the turn (a repeat stop, a Stop) the rest of the batch is not run,
+        // but each still gets a result so no tool call is left unanswered.
         let didRealWork = false
-        const outcome: ToolOutcome = { ok: 0, failed: 0 }
+        const outcome: ToolOutcome = { ok: 0, failed: 0, calls: [] }
         for (const call of toolCalls) {
+          if (turn.halt || signal?.aborted) {
+            this.skipCall(call, messages)
+            continue
+          }
           if (call.type === 'function' && call.function.name === PLAN_TOOL) {
             hasPlanned = true
           } else {
@@ -834,25 +1152,35 @@ export class Agent {
             approve,
             askNapkin,
             proposePitcher,
-            outcome
+            outcome,
+            turn,
+            signal
           )
           // Track the latest plan so a premature stop can be detected against it.
-          if (planned) currentPlan = planned
+          if (planned) {
+            turn.plan = planned
+            turn.planOwned = true
+          }
         }
+        if (turn.halt) {
+          // The end notice tells the user why; the detail is for the log.
+          console.warn(`[agent] turn stopped (${turn.halt.reason}): ${turn.halt.detail}`)
+          return finish(turn.halt.reason)
+        }
+        if (signal?.aborted) return finish('aborted')
 
         // A turn where every real tool call failed counts toward the streak; any
-        // success clears it. After too many in a row, have the model explain
-        // instead of flailing (the next completion is sent without tools).
-        if (outcome.ok > 0) toolFailureStreak = 0
-        else if (outcome.failed > 0 && ++toolFailureStreak >= MAX_TOOL_FAILURE_STREAK) {
-          messages.push({ role: 'user', content: TOOL_FAILURE_STOP_NUDGE })
-          wrappingUp = true
-        }
+        // success clears it. Three in a row get a reminder to follow the user's own
+        // rules for what to do when something cannot be done (tools stay on); only
+        // when failures go on, or one error keeps coming back, is the turn wrapped
+        // up with a report (the next completion is sent without tools).
+        this.applyFailurePolicy(turn, outcome, messages)
         // The prompt grew by this turn's tool calls/results , refresh the badge.
         await this.emitUsage(messages, tools, emit)
 
         if (didRealWork) {
           step++
+          turn.stats.steps = step
           planOnlyStreak = 0
         } else {
           // Free plan-only turn , but guard against a model that loops forever
@@ -863,25 +1191,23 @@ export class Agent {
               message:
                 'The agent kept updating its plan without making progress, so it was stopped.'
             })
-            emit({ type: 'done' })
-            return
+            return finish('error')
           }
           continue
         }
 
         // Budget exhausted without a final answer. Ask the user whether to keep
-        // going (each yes grants another budget); non-interactive callers stop.
-        if (step >= limit) {
+        // going (each yes grants another budget). Without anyone to ask (a scheduled
+        // run) the model gets one more call, with tools off, to report its progress.
+        if (step >= limit && !turn.finalizing) {
           const keepGoing = onLimit ? await onLimit(limit) : false
+          // A Stop declines the question; it is not an answer to it.
+          if (signal?.aborted) return finish('aborted')
           if (!keepGoing) {
-            if (!onLimit) {
-              emit({
-                type: 'error',
-                message: `Reached step limit (${limit}) without a final answer.`
-              })
-            }
-            emit({ type: 'done' })
-            return
+            if (onLimit) return finish('step_limit')
+            turn.finalizing = 'step_limit'
+            messages.push({ role: 'user', content: notes.stepBudgetNote() })
+            continue
           }
           limit += this.maxSteps
         }
@@ -889,74 +1215,293 @@ export class Agent {
     } catch (err) {
       // A user-triggered halt surfaces as an abort; end quietly rather than
       // reporting it as a failure.
-      if (signal?.aborted) {
-        emit({ type: 'done' })
-        return
+      if (signal?.aborted) return finish('aborted')
+      // A turn that ends for a reason of its own (the model kept repeating itself).
+      if (err instanceof TurnHalt) {
+        console.warn(`[agent] turn stopped (${err.reason}): ${err.message}`)
+        return finish(err.reason)
       }
       emit({ type: 'error', message: err instanceof Error ? err.message : String(err) })
-      emit({ type: 'done' })
+      finish('error')
     }
   }
 
-  // Prefix marking the injected summary system message so a later compaction
-  // can recognize, fold, and replace it instead of stacking summaries.
-  private static readonly SUMMARY_PREFIX = 'Summary of the conversation so far:'
+  // Titles of the plan steps the model set itself and has not finished.
+  private openSteps(turn: TurnState): string[] {
+    if (!turn.planOwned) return []
+    return turn.plan.filter((s) => s.status !== 'completed').map((s) => s.title)
+  }
 
-  // Prefix marking the pinned-plan system message. Kept out of the summary so
-  // the plan (with live progress) survives every compaction verbatim and the
-  // model never loses track of what's left to do. Re-generated from the current
-  // plan on each compaction, replacing any prior pin.
-  private static readonly PLAN_PREFIX = 'Current plan (not finished until every step is checked):'
+  // The model's own failure to act on what failed: count turns where every real
+  // call failed, remind it of the user's rules, and wrap up if it is stuck. Failing
+  // on a new item each time is not stuck; failing on the same call again and again is.
+  private applyFailurePolicy(
+    turn: TurnState,
+    outcome: ToolOutcome,
+    messages: ChatCompletionMessageParam[]
+  ): void {
+    if (outcome.ok > 0) {
+      this.forgetFailures(turn)
+      return
+    }
+    if (outcome.failed === 0) return
+    turn.failedTurns++
+    let stuck = false
+    for (const call of outcome.calls) {
+      const failures = (turn.failedCalls.get(call) ?? 0) + 1
+      turn.failedCalls.set(call, failures)
+      if (failures >= WRAP_UP_AT_SAME_CALL) stuck = true
+    }
+    if (stuck) {
+      messages.push({ role: 'user', content: notes.wrapUpNote() })
+      turn.finalizing = 'failure_streak'
+    } else if (
+      turn.failedTurns % REFLECT_AT_FAILED_TURNS === 0 &&
+      turn.reflections < MAX_REFLECTIONS
+    ) {
+      turn.reflections++
+      messages.push({ role: 'user', content: notes.reflectNote() })
+    }
+  }
+
+  // A success, or a message from the user, starts the count of failures over.
+  private forgetFailures(turn: TurnState): void {
+    turn.failedTurns = 0
+    turn.failedCalls.clear()
+    turn.reflections = 0
+  }
+
+  // Give a tool call that will not run a result anyway: every call needs one.
+  private skipCall(call: ChatCompletionMessageToolCall, messages: ChatCompletionMessageParam[]): void {
+    messages.push({
+      role: 'tool',
+      tool_call_id: call.id,
+      content: notes.notExecutedResult()
+    })
+  }
+
+  // Whether a tool call in a reply that was cut off at the output limit is whole. Its
+  // arguments have to be a complete JSON document. Empty arguments only count for a
+  // tool that takes none: for any other the model may have been cut off before it
+  // wrote them, and running the call on guessed arguments is worse than asking again.
+  private callIsComplete(call: ChatCompletionMessageToolCall): boolean {
+    if (call.type !== 'function') return true
+    const raw = call.function.arguments?.trim() ?? ''
+    if (!raw) return this.takesNoArguments(call.function.name)
+    try {
+      JSON.parse(raw)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private takesNoArguments(name: string): boolean {
+    if (BUILTIN_TOOLS.has(name)) return false
+    const schema = this.mcp.getToolSchema?.(name) as { properties?: Record<string, unknown> } | undefined
+    return !!schema && Object.keys(schema.properties ?? {}).length === 0
+  }
+
+  // Raise the reply cap for the rest of this turn after a reply was cut off by it:
+  // double it, up to half the context window and what the prompt leaves free.
+  // False when there is no cap to raise or no room to raise it into.
+  private raiseCap(turn: TurnState, emit: (event: AgentEvent) => void): boolean {
+    if (turn.replyCap <= 0 || turn.escalations >= MAX_CAP_ESCALATIONS) return false
+    const window = turn.contextSize > 0 ? turn.contextSize : MAX_REPLY_CAP * 2
+    const room = window - turn.promptTokens - 256
+    const ceiling = Math.min(MAX_REPLY_CAP, Math.floor(window / 2), room)
+    const next = Math.min(turn.replyCap * 2, ceiling)
+    if (next <= turn.replyCap) return false
+    turn.replyCap = next
+    turn.escalations++
+    emit({
+      type: 'agent_notice',
+      text: `The reply hit the output limit, so the limit was raised to ${next.toLocaleString()} tokens for this turn.`
+    })
+    return true
+  }
+
+  // The conversation as it is saved: without the app's own prompt, structurally
+  // valid, with old tool output trimmed, the plan kept while steps are open, and
+  // a note when the turn stopped between a tool call and its answer.
+  private syncMessages(
+    messages: ChatCompletionMessageParam[],
+    turn: TurnState,
+    reason: DoneReason
+  ): ChatMessage[] {
+    const live = messages.filter((m) => m !== turn.base && !isBasePromptMessage(m, this.systemPrompt))
+    const kept = trimForStorage(sanitizeHistory(live).messages).filter(
+      (m) => !(m.role === 'system' && typeof m.content === 'string' && m.content.startsWith(PLAN_PIN_PREFIX))
+    )
+    // A plan carried over from an earlier turn that the model never touched is
+    // finished business once the turn ends normally.
+    const keepPlan = hasUnfinishedSteps(turn.plan) && !(reason === 'final' && !turn.planOwned)
+    if (keepPlan) {
+      let at = 0
+      while (at < kept.length && kept[at].role === 'system') at++
+      kept.splice(at, 0, { role: 'system', content: renderPlanPin(turn.plan) })
+    }
+    if (reason !== 'final' && kept.at(-1)?.role === 'tool') {
+      kept.push({ role: 'user', content: notes.interruptionNote(reason) })
+    }
+    return kept as unknown as ChatMessage[]
+  }
+
+  // What compaction needs from the model client. Summarizing is a model call too, and
+  // can take minutes on a long conversation, so a host watching the run is told.
+  private compactionDeps(hooks?: RunHooks): CompactionDeps {
+    return {
+      summarize: async (m, prior, signal) => {
+        hooks?.onModelCall?.(true)
+        try {
+          return await this.lemonade.summarize(m, prior, signal)
+        } finally {
+          hooks?.onModelCall?.(false)
+        }
+      }
+    }
+  }
+
+  // What a request spends on things that are not messages (the tool definitions), so
+  // compaction sizes what it keeps from the room that is really left.
+  private overheadTokens(messages: ChatCompletionMessageParam[], estimatedTokens: number): number {
+    return Math.max(0, estimatedTokens - messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0))
+  }
+
+  // The messages as the renderer should store them: the app's own prompt left out.
+  private publishable(messages: ChatCompletionMessageParam[], turn: TurnState): ChatMessage[] {
+    return messages.filter((m) => m !== turn.base) as unknown as ChatMessage[]
+  }
 
   /**
-   * Summarize older messages when the request approaches the context budget, so
-   * a long conversation can keep going instead of hitting a hard overflow.
-   *
-   * Safety rules that must hold for lemond to accept the result:
-   *  - the leading system prompt is always preserved;
-   *  - the kept "tail" always begins at a `user` message, so we never split an
-   *    assistant `tool_calls` message from its matching `tool` results.
-   * When no clean boundary exists yet, it does nothing and lets the pre-flight
-   * budget check warn/block as before.
+   * Keep the request inside the context window, cheapest step first. Old tool output
+   * is trimmed from 30% of the budget and the oldest cleared from 50% (see
+   * pruneToolResults): no model call, and the model keeps its recent results. Only
+   * when the request is still past the compaction threshold are older messages
+   * folded into a summary. The plan is pinned so it survives, and so do the user's
+   * recipes (see compaction.ts). A threshold of 0 turns all of this off.
    */
   private async maybeCompact(
+    turn: TurnState,
     messages: ChatCompletionMessageParam[],
     tools: ChatCompletionTool[],
     emit: (event: AgentEvent) => void,
-    signal?: AbortSignal,
-    plan?: PlanStep[]
+    signal?: AbortSignal
   ): Promise<void> {
     if (this.compactThreshold <= 0) return
-    const budget = await this.lemonade.checkBudget(messages, tools)
-    if (budget.estimatedTokens <= budget.budget * this.compactThreshold) return
-    if (await this.compactMessages(messages, signal, plan)) {
-      emit({ type: 'history_compacted', messages: messages as ChatMessage[] })
+    let budget = await this.lemonade.checkBudget(messages, tools)
+
+    const pruned = pruneToolResults(messages, {
+      budgetTokens: budget.budget,
+      usedTokens: budget.estimatedTokens
+    })
+    if (pruned.softTrimmed + pruned.cleared > 0) {
+      budget = await this.lemonade.checkBudget(messages, tools)
+    }
+
+    const limit = budget.budget * this.compactThreshold
+    if (budget.estimatedTokens <= limit) return
+
+    // A second, harsher pass when the first fold was not enough.
+    for (const aggressive of [false, true]) {
+      const folded = await compactConversation(messages, this.compactionDeps(turn.hooks), {
+        budgetTokens: budget.budget,
+        overheadTokens: this.overheadTokens(messages, budget.estimatedTokens),
+        plan: turn.plan,
+        signal,
+        aggressive
+      })
+      if (!folded) return
+      turn.stats.compactions++
+      emit({ type: 'history_compacted', messages: this.publishable(messages, turn) })
+      budget = await this.lemonade.checkBudget(messages, tools)
+      if (budget.estimatedTokens <= limit) return
     }
   }
 
   /**
-   * A chat completion that survives recoverable failures. A parse failure (the
-   * server rejecting the model's malformed tool-call JSON) is retried straight
-   * away with a corrective nudge so the model changes how it calls the tool; a
-   * transient server/connection error is retried after a short backoff. After
-   * MAX_MODEL_ATTEMPTS the error is raised with a summary for the user. Aborts,
-   * interrupts and non-recoverable errors propagate immediately.
+   * Make room after the server refused the prompt as too long: the estimate was
+   * too low, so clear old tool output outright and fold with a smaller verbatim
+   * tail. True when something changed and a retry is worth sending.
+   */
+  private async makeRoomAfterOverflow(
+    turn: TurnState,
+    messages: ChatCompletionMessageParam[],
+    tools: ChatCompletionTool[],
+    emit: (event: AgentEvent) => void,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    const budget = await this.lemonade.checkBudget(messages, tools)
+    const pruned = pruneToolResults(messages, {
+      budgetTokens: budget.budget,
+      usedTokens: budget.estimatedTokens,
+      force: true
+    })
+    const folded = await compactConversation(messages, this.compactionDeps(turn.hooks), {
+      budgetTokens: budget.budget,
+      overheadTokens: this.overheadTokens(messages, budget.estimatedTokens),
+      plan: turn.plan,
+      signal,
+      force: true,
+      aggressive: true
+    })
+    if (folded) {
+      turn.stats.compactions++
+      emit({ type: 'history_compacted', messages: this.publishable(messages, turn) })
+    }
+    return folded || pruned.softTrimmed + pruned.cleared > 0
+  }
+
+  /**
+   * A chat completion that survives recoverable failures:
+   *  - a reply cut off in the middle of a tool call is asked again with a larger
+   *    reply cap (see raiseCap), without costing an attempt;
+   *  - a parse failure (the server rejecting the model's malformed tool-call JSON)
+   *    is retried straight away with a corrective note so the model changes how it
+   *    calls the tool;
+   *  - a reply that started repeating itself is retried once with a note (and
+   *    without thinking when the thinking looped), then the turn ends;
+   *  - a transient server/connection error, or a stalled request, is retried after
+   *    a short backoff.
+   * After MAX_MODEL_ATTEMPTS the error is raised with a summary for the user.
+   * Aborts, interrupts and non-recoverable errors propagate immediately.
    */
   private async chatWithRetry(
+    turn: TurnState,
     messages: ChatCompletionMessageParam[],
     tools: ChatCompletionTool[],
     emit: (event: AgentEvent) => void,
     signal: AbortSignal | undefined,
-    plan: PlanStep[],
     influence?: InfluenceChannel
   ): ReturnType<LemonadeClient['chat']> {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.chatWithOverflowRetry(messages, tools, emit, signal, plan, influence)
+        return await this.chatWithOverflowRetry(turn, messages, tools, emit, signal, influence)
       } catch (err) {
         const kind = signal?.aborted ? null : classifyModelFailure(err)
         const detail = err instanceof Error ? err.message : String(err)
         if (!kind) throw err
+
+        if (kind === 'truncated' && this.raiseCap(turn, emit)) {
+          turn.stats.modelRetries++
+          attempt--
+          continue
+        }
+        if (kind === 'repetition') {
+          if (turn.repetitions++ >= 1) throw new TurnHalt('repetition', detail)
+          if (err instanceof RepetitionError && err.source === 'reasoning') turn.thinkingOff = true
+          turn.stats.modelRetries++
+          emit({
+            type: 'agent_retry',
+            attempt: 2,
+            max: 2,
+            reason: 'The model started repeating itself.'
+          })
+          messages.push({ role: 'user', content: notes.repetitionRetryNote() })
+          attempt--
+          continue
+        }
+
         if (attempt >= MAX_MODEL_ATTEMPTS) {
           throw new Error(
             `The model call failed ${MAX_MODEL_ATTEMPTS} times in a row, so the agent stopped. ` +
@@ -964,6 +1509,7 @@ export class Agent {
           )
         }
         console.warn(`[agent] model call failed (attempt ${attempt}): ${detail}`)
+        turn.stats.modelRetries++
         emit({
           type: 'agent_retry',
           attempt: attempt + 1,
@@ -971,10 +1517,17 @@ export class Agent {
           reason:
             kind === 'parse'
               ? 'The model sent a tool call the server could not parse.'
-              : 'The model call failed.'
+              : kind === 'truncated'
+                ? "The model's reply was cut off in the middle of a tool call."
+                : err instanceof StallError
+                  ? 'The model stopped responding.'
+                  : 'The model call failed.'
         })
-        if (kind === 'parse') {
-          messages.push({ role: 'user', content: PARSE_FAILURE_NUDGE })
+        if (kind === 'parse' || kind === 'truncated') {
+          messages.push({
+            role: 'user',
+            content: kind === 'parse' ? notes.parseFailureNote() : notes.cutOffCallNote()
+          })
         } else {
           const wait = this.retryBackoffMs[attempt - 1] ?? this.retryBackoffMs.at(-1) ?? 0
           await new Promise<void>((resolve) => {
@@ -996,15 +1549,16 @@ export class Agent {
    * One chat completion that survives the server rejecting an over-long prompt.
    * The token estimate is approximate, so a request can pass the pre-flight check
    * and still be refused ("request (N tokens) exceeds the available context size").
-   * On that error, force a compaction and retry once. If there is nothing safe to
-   * fold, or the retry fails too, the error propagates.
+   * On that error, make room (clear old tool output, fold older messages) and retry
+   * once. If there is nothing safe to change, or the retry fails too, the error
+   * propagates.
    */
   private async chatWithOverflowRetry(
+    turn: TurnState,
     messages: ChatCompletionMessageParam[],
     tools: ChatCompletionTool[],
     emit: (event: AgentEvent) => void,
     signal: AbortSignal | undefined,
-    plan: PlanStep[],
     influence?: InfluenceChannel
   ): ReturnType<LemonadeClient['chat']> {
     // Each completion gets its own controller so an interrupt can abort just
@@ -1018,11 +1572,19 @@ export class Agent {
           ? AbortSignal.any([signal, controller.signal])
           : controller.signal
       try {
-        return await this.lemonade.chat(messages, tools, callSignal, (delta) =>
-          emit({ type: 'reasoning_delta', text: delta })
+        turn.hooks?.onModelCall?.(true)
+        return await this.lemonade.chat(
+          messages,
+          tools,
+          callSignal,
+          (delta) => emit({ type: 'reasoning_delta', text: delta }),
+          // The reply cap and the thinking switch of this turn only: raised after a
+          // cut-off reply, off for a retry, without touching the shared settings.
+          { maxTokens: turn.replyCap, enableThinking: turn.thinkingOff ? false : undefined }
         )
       } finally {
         influence?.bindCompletion(null)
+        turn.hooks?.onModelCall?.(false)
       }
     }
     try {
@@ -1030,8 +1592,7 @@ export class Agent {
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err)
       if (signal?.aborted || !parseContextOverflow(text)) throw err
-      if (!(await this.compactMessages(messages, signal, plan))) throw err
-      emit({ type: 'history_compacted', messages: messages as ChatMessage[] })
+      if (!(await this.makeRoomAfterOverflow(turn, messages, tools, emit, signal))) throw err
       return send()
     }
   }
@@ -1058,88 +1619,28 @@ export class Agent {
   }
 
   /**
-   * Force a compaction pass regardless of the budget threshold, for the UI's
-   * manual "Compact Conversation" button. Returns the new model-facing history
-   * when it summarized, or null when there was nothing safe to fold (so the
-   * caller can leave the conversation untouched).
+   * Fold older messages regardless of the budget threshold, for the UI's manual
+   * "Compact Conversation" button. Returns the new model-facing history when it
+   * summarized, or null when there was nothing safe to fold (so the caller can
+   * leave the conversation untouched).
    */
   async compact(history: ChatMessage[], signal?: AbortSignal): Promise<ChatMessage[] | null> {
-    const messages = history.slice() as ChatCompletionMessageParam[]
-    const changed = await this.compactMessages(messages, signal)
-    return changed ? (messages as ChatMessage[]) : null
-  }
-
-  /**
-   * Core summarize-and-keep-tail compaction, mutating `messages` in place.
-   * Returns true when it replaced older messages with a summary, false when no
-   * clean boundary existed or summarization produced nothing.
-   *
-   * Safety rules that must hold for lemond to accept the result:
-   *  - leading system messages are always preserved;
-   *  - the kept "tail" always begins at a `user` message, so an assistant
-   *    `tool_calls` message is never split from its matching `tool` results.
-   */
-  private async compactMessages(
-    messages: ChatCompletionMessageParam[],
-    signal?: AbortSignal,
-    plan?: PlanStep[]
-  ): Promise<boolean> {
-    // Preserve leading system messages; pull out any prior summary to fold in,
-    // and drop any prior plan pin (a fresh one is re-added from `plan` below).
-    let sysEnd = 0
-    while (sysEnd < messages.length && messages[sysEnd].role === 'system') sysEnd++
-    const prefix: ChatCompletionMessageParam[] = []
-    let priorSummary = ''
-    for (let i = 0; i < sysEnd; i++) {
-      const m = messages[i]
-      const content = typeof m.content === 'string' ? m.content : ''
-      if (content.startsWith(Agent.SUMMARY_PREFIX)) {
-        priorSummary = content.slice(Agent.SUMMARY_PREFIX.length).trim()
-      } else if (content.startsWith(Agent.PLAN_PREFIX)) {
-        // Drop stale pin; the live plan is re-pinned after summarizing.
-      } else {
-        prefix.push(m)
-      }
-    }
-
-    // Keep the most recent turns verbatim; find a clean `user` boundary at or
-    // after the desired tail start so tool sequences stay intact.
-    const KEEP_TAIL = 6
-    let cut = Math.max(sysEnd, messages.length - KEEP_TAIL)
-    while (cut < messages.length && messages[cut].role !== 'user') cut++
-    const head = messages.slice(sysEnd, cut)
-    if (cut >= messages.length || head.length === 0) return false // nothing safe to fold
-
-    const tail = messages.slice(cut)
-    let summary: string
-    try {
-      summary = await this.lemonade.summarize(head, priorSummary, signal)
-    } catch {
-      return false // summarization failed; leave history untouched
-    }
-    if (!summary) return false
-
-    // Rebuild in place: [system prefix, folded summary, pinned plan, recent tail].
-    messages.length = 0
-    messages.push(...prefix)
-    messages.push({ role: 'system', content: `${Agent.SUMMARY_PREFIX}\n${summary}` })
-    const pin = this.renderPlanPin(plan)
-    if (pin) messages.push({ role: 'system', content: pin })
-    messages.push(...tail)
-    return true
-  }
-
-  /**
-   * Render the current plan as a compact checklist to pin into context after a
-   * compaction, so the model always sees the remaining work. Returns an empty
-   * string when there's no plan to pin.
-   */
-  private renderPlanPin(plan?: PlanStep[]): string {
-    if (!plan || plan.length === 0) return ''
-    const mark = (s: PlanStep): string =>
-      s.status === 'completed' ? '[x]' : s.status === 'in-progress' ? '[~]' : '[ ]'
-    const lines = plan.map((s) => `${mark(s)} ${s.title}`).join('\n')
-    return `${Agent.PLAN_PREFIX}\n${lines}`
+    // A conversation saved by an older version may carry a copy of the app's own
+    // prompt; it is injected fresh each turn, so it is not kept here.
+    const messages = (history.slice() as ChatCompletionMessageParam[]).filter(
+      (m) => !isBasePromptMessage(m, this.systemPrompt)
+    )
+    sanitizeInPlace(messages)
+    const budget = await this.lemonade.checkBudget(messages, this.mcp.getOpenAiTools())
+    const plan = unfinishedPlanFrom(messages) ?? undefined
+    const changed = await compactConversation(messages, this.compactionDeps(), {
+      budgetTokens: budget.budget,
+      overheadTokens: this.overheadTokens(messages, budget.estimatedTokens),
+      plan,
+      signal,
+      force: true
+    })
+    return changed ? (messages as unknown as ChatMessage[]) : null
   }
 
   /**
@@ -1157,12 +1658,39 @@ export class Agent {
       const breakdown = await this.lemonade.contextBreakdown(
         messages,
         tools,
-        this.fullSystemPrompt()
+        this.currentSystemPrompt()
       )
       emit({ type: 'context_usage', breakdown })
+      this.warnIfToolsCrowdTheWindow(breakdown, tools.length, emit)
     } catch {
       // Non-fatal: the badge simply won't update on this iteration.
     }
+  }
+
+  // A window that the prompt and the tool definitions already fill leaves no room to
+  // work: every turn then folds, re-reads and stops early. Say so once per window and
+  // tool set, with the two ways out.
+  private warnIfToolsCrowdTheWindow(
+    breakdown: ContextBreakdown,
+    toolCount: number,
+    emit: (event: AgentEvent) => void
+  ): void {
+    const window = breakdown.contextSize
+    const toolTokens = breakdown.categories?.toolDefinitions
+    if (!(window > 0) || typeof toolTokens !== 'number') return
+    const fixed = toolTokens + Math.ceil(this.currentSystemPrompt().length / 4)
+    if (fixed <= window * TOOL_BUDGET_WARN_SHARE) return
+    const key = `${window}:${toolCount}`
+    if (this.toolBudgetWarnedFor === key) return
+    this.toolBudgetWarnedFor = key
+    emit({
+      type: 'agent_notice',
+      text:
+        `The system prompt and tool definitions take about ${Math.round((fixed / window) * 100)}% of ` +
+        `the model's ${window.toLocaleString()}-token context window, which leaves little room for the ` +
+        'conversation and makes long tasks fold or stop early. Raise the context size from the status ' +
+        'bar, or disable tool servers you do not need in the Pantry.'
+    })
   }
 
   /**
@@ -1292,14 +1820,35 @@ export class Agent {
     return { name, prompt, trigger, output, allowedTools }
   }
 
+  // Answer a tool call that cannot run (unknown tool, unusable arguments) with a
+  // failed result, so every call keeps a result and the failure counts.
+  private failCall(
+    call: ChatCompletionMessageToolCall,
+    messages: ChatCompletionMessageParam[],
+    emit: (event: AgentEvent) => void,
+    outcome: ToolOutcome,
+    turn: TurnState,
+    label: { server: string; tool: string },
+    text: string,
+    identity: string
+  ): void {
+    outcome.failed++
+    outcome.calls.push(identity)
+    turn.stats.toolFailures++
+    emit({ type: 'tool_result', server: label.server, tool: label.tool, ok: false, preview: text.slice(0, 280) })
+    messages.push({ role: 'tool', tool_call_id: call.id, content: text })
+  }
+
   private async executeCall(
     call: ChatCompletionMessageToolCall,
     messages: ChatCompletionMessageParam[],
     emit: (event: AgentEvent) => void,
     approve: ApproveFn,
-    askNapkin?: AskNapkinFn,
-    proposePitcher?: ProposePitcherFn,
-    outcome?: ToolOutcome
+    askNapkin: AskNapkinFn | undefined,
+    proposePitcher: ProposePitcherFn | undefined,
+    outcome: ToolOutcome,
+    turn: TurnState,
+    signal?: AbortSignal
   ): Promise<PlanStep[] | undefined> {
     if (call.type !== 'function') return
     const qualified = call.function.name
@@ -1310,7 +1859,9 @@ export class Agent {
     } catch (err) {
       // Never run a tool on guessed arguments: tell the model exactly what was
       // wrong so it can resend valid JSON.
-      if (outcome) outcome.failed++
+      outcome.failed++
+      outcome.calls.push(`${qualified}\0${call.function.arguments}`)
+      turn.stats.toolFailures++
       messages.push({
         role: 'tool',
         tool_call_id: call.id,
@@ -1378,41 +1929,17 @@ export class Agent {
         return
       }
       const chosen = await askNapkin({ title, prompt, choices })
+      // A Stop declines the open question; that is not the user's answer.
+      if (signal?.aborted) {
+        this.skipCall(call, messages)
+        return
+      }
       const picked = choices.find((c) => c.id === chosen)
       messages.push({
         role: 'tool',
         tool_call_id: call.id,
         content: `The user selected: ${picked ? picked.label : chosen}. Continue based on this choice.`
       })
-      return
-    }
-
-    // `use_recipe`: return a saved recipe's instructions. In-process and
-    // read-only, so no approval. An unknown/disabled id lists the valid ones so
-    // a model that guessed can retry correctly.
-    if (qualified === USE_RECIPE_TOOL) {
-      const id = typeof args.id === 'string' ? args.id.trim() : ''
-      const enabled = this.getRecipes().filter((r) => r.enabled)
-      const recipe = enabled.find((r) => r.id === id)
-      if (recipe) {
-        emit({ type: 'recipe_used', id: recipe.id, name: recipe.name })
-        messages.push({
-          role: 'tool',
-          tool_call_id: call.id,
-          content:
-            `Recipe "${recipe.name}". Follow these instructions to complete the user's task:\n\n` +
-            recipe.body
-        })
-      } else {
-        messages.push({
-          role: 'tool',
-          tool_call_id: call.id,
-          content:
-            `No enabled recipe with id "${id}". Available ids: ` +
-            (enabled.map((r) => r.id).join(', ') || '(none)') +
-            '. Continue without it if none apply.'
-        })
-      }
       return
     }
 
@@ -1435,6 +1962,10 @@ export class Agent {
         return
       }
       const result = await proposePitcher(draft)
+      if (signal?.aborted) {
+        this.skipCall(call, messages)
+        return
+      }
       messages.push({
         role: 'tool',
         tool_call_id: call.id,
@@ -1447,14 +1978,87 @@ export class Agent {
       return
     }
 
-    const [serverId, ...rest] = qualified.split('__')
-    const toolLabel = rest.join('__') || qualified
+    // From here on it is a real tool. A slightly wrong name (another case, a missing
+    // server prefix) is resolved to the tool meant; an unknown one is answered with
+    // the closest names, before anything is put in front of the user for approval.
+    const available = this.mcp
+      .getOpenAiTools()
+      .flatMap((tool) => (tool.type === 'function' ? [tool.function.name] : []))
+    const resolution = resolveToolName(qualified, available)
+    const [rawServer, ...rawRest] = qualified.split('__')
+    if (!resolution.name) {
+      this.failCall(
+        call,
+        messages,
+        emit,
+        outcome,
+        turn,
+        { server: rawServer, tool: rawRest.join('__') || qualified },
+        describeUnknownTool(qualified, resolution, available),
+        callIdentity(qualified, args)
+      )
+      return
+    }
+    const target = resolution.name
+    const [serverId, ...rest] = target.split('__')
+    const toolLabel = rest.join('__') || target
+    turn.stats.toolCalls++
+
+    // Fix what a weak model gets wrong about its arguments (numbers sent as
+    // strings, null for an optional field, a list sent as JSON text) and refuse a
+    // call that can never succeed, with a message the model can act on.
+    const prepared = prepareToolArguments(this.mcp.getToolSchema?.(target), args)
+    // Calls are compared as they will be sent, so "100" and 100 are the same call.
+    const sent = prepared.problems.length > 0 ? args : prepared.args
+
+    // The same call, again and again, is a loop. It gets a note on the way, and
+    // past the limit it is not run at all and the turn ends.
+    const verdict = turn.guard.before(target, sent)
+    if (verdict.kind === 'stop') {
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        content: notes.repeatBlockedResult(toolLabel, verdict.count)
+      })
+      turn.halt = {
+        reason: 'repeat_guard',
+        detail:
+          `${toolLabel} was called with the same arguments ${verdict.count} times in a row, so the ` +
+          'turn was stopped. Send a new message to continue.'
+      }
+      return
+    }
+
+    if (prepared.problems.length > 0) {
+      const text =
+        `Invalid arguments for ${toolLabel}, so nothing was run:\n- ` +
+        `${prepared.problems.join('\n- ')}\nSend the call again with corrected arguments.`
+      const repeats = turn.guard.after(target, args, text)
+      this.failCall(
+        call,
+        messages,
+        emit,
+        outcome,
+        turn,
+        { server: serverId, tool: toolLabel },
+        repeats.length > 0 ? `${text}\n\n${repeats.join('\n')}` : text,
+        callIdentity(target, args)
+      )
+      return
+    }
+    args = prepared.args
 
     // Gate on user approval BEFORE announcing/executing the call. A denied tool
     // gets a synthetic result so the model can react rather than hang. A denial
     // may carry a reason (e.g. a pour blocking a tool not in its allow-list) so
     // the transcript and the model see *why*, not a generic "denied by user".
-    const decision = await approve({ server: serverId, tool: toolLabel, qualified, args })
+    const decision = await approve({ server: serverId, tool: toolLabel, qualified: target, args })
+    // A Stop declines the open approval; that is not the user's decision, so it is
+    // not recorded as one.
+    if (signal?.aborted) {
+      this.skipCall(call, messages)
+      return
+    }
     const allowed = typeof decision === 'boolean' ? decision : decision.allowed
     const denyReason = typeof decision === 'boolean' ? undefined : decision.reason
     if (!allowed) {
@@ -1481,13 +2085,29 @@ export class Agent {
     let resultImages: { data: string; mimeType: string }[] = []
     let ok = true
     try {
-      const result = await this.mcp.callTool(qualified, args)
+      const result = await this.mcp.callTool(target, args, { signal })
       resultText = result.text
       resultImages = result.images
     } catch (err) {
       ok = false
-      resultText = `Tool call failed: ${err instanceof Error ? err.message : String(err)}`
+      resultText = signal?.aborted
+        ? INTERRUPTED_RESULT
+        : `Tool call failed: ${err instanceof Error ? err.message : String(err)}`
     }
+    // Stop pressed while the call ran: it was cancelled, and the turn ends.
+    if (signal?.aborted) {
+      emit({ type: 'tool_result', server: serverId, tool: toolLabel, ok: false, preview: resultText.slice(0, 280) })
+      messages.push({ role: 'tool', tool_call_id: call.id, content: resultText })
+      return
+    }
+
+    // Tool output is data, not the app speaking: defang the note label so a page or
+    // a file can't pose as a message from the app, and keep the start and end of a
+    // result that is too big for the context window.
+    resultText = boundToolResult(
+      neutralizeNoteLabel(resultText),
+      resolveResultCap(turn.contextSize, this.options.toolResultMaxChars)
+    ).text
 
     // A failed image-generation call (whether it threw or returned an MCP error
     // result) over a missing model gets a decisive recovery instruction instead
@@ -1496,9 +2116,12 @@ export class Agent {
     const recovery = imageModelRecoveryHint(toolLabel, resultText)
     if (recovery) resultText = recovery
     const failed = !ok || resultText.startsWith('Tool error:')
-    if (outcome) {
-      if (failed) outcome.failed++
-      else outcome.ok++
+    if (failed) {
+      outcome.failed++
+      outcome.calls.push(callIdentity(target, args))
+      turn.stats.toolFailures++
+    } else {
+      outcome.ok++
     }
     // Surface any image the tool produced (e.g. lemonade_generate_image) on the
     // napkin panel so the user actually sees it , the bytes are kept out of the
@@ -1538,10 +2161,15 @@ export class Agent {
       preview: resultText.slice(0, 280)
     })
 
-    messages.push({
-      role: 'tool',
-      tool_call_id: call.id,
-      content: failed && !recovery ? resultText + TOOL_FAILURE_HINT : resultText
-    })
+    // What the model reads next to the result: a hint for a failure, and a note
+    // when the same call keeps coming back.
+    let content = resultText
+    if (failed && !recovery) content += errorHint(toolLabel, resultText) ?? TOOL_FAILURE_HINT
+    const guardNotes = turn.guard.after(target, args, resultText)
+    if (guardNotes.length > 0) content += `\n\n${guardNotes.join('\n')}`
+    if (resolution.renamed) {
+      content += `\n\n(The tool is named ${target}; call it by that exact name.)`
+    }
+    messages.push({ role: 'tool', tool_call_id: call.id, content })
   }
 }

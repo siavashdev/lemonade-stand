@@ -12,6 +12,7 @@ import type {
   AgentEvent,
   ChatMessage,
   ContextBreakdown,
+  DoneReason,
   InfluenceMode,
   MessageAttachment,
   Napkin,
@@ -21,6 +22,8 @@ import type {
   StoredSession,
   TranscriptEntry
 } from '@shared/types'
+import { endNotice } from '@shared/end-reasons'
+import { unfinishedPlanFrom } from '@shared/plan-pin'
 
 /** A tool call awaiting the user's approval decision. */
 export interface PendingApproval {
@@ -61,6 +64,9 @@ export interface SessionRuntime {
   busy: boolean
   /** Messages the running turn has produced so far; added to `history` when it ends. */
   collected: ChatMessage[]
+  /** Why the last turn ended, or null while one is running (or before the first).
+   * Not saved: a conversation reopened from disk offers no one-click Continue. */
+  endReason: DoneReason | null
   plan: PlanStep[] | null
   napkin: Napkin | null
   napkinChoice: { id: string; title: string; prompt: string; choices: NapkinChoice[] } | null
@@ -93,6 +99,7 @@ export function createRuntime(id: string, createdAt: number = Date.now()): Sessi
     history: [],
     busy: false,
     collected: [],
+    endReason: null,
     plan: null,
     napkin: null,
     napkinChoice: null,
@@ -156,6 +163,12 @@ function firstUserText(history: ChatMessage[]): string {
     .join(' ')
 }
 
+/** The size hint shown in History: the user's and the assistant's messages. The
+ * history also holds tool results and pinned system notes that nobody wrote or read. */
+function countMessages(history: ChatMessage[]): number {
+  return history.filter((m) => m.role === 'user' || m.role === 'assistant').length
+}
+
 /** The saved form of a session. */
 export function toStoredSession(s: SessionRuntime, model?: string): StoredSession {
   return {
@@ -163,7 +176,7 @@ export function toStoredSession(s: SessionRuntime, model?: string): StoredSessio
     title: s.title || (firstUserText(s.history) || 'New conversation').trim().slice(0, 60),
     createdAt: s.createdAt,
     updatedAt: Date.now(),
-    messageCount: s.history.length,
+    messageCount: countMessages(s.history),
     model,
     history: s.history,
     entries: settleReasoning(s.entries)
@@ -225,6 +238,8 @@ function endTurn(s: SessionRuntime, onScreen: boolean, keepReplies: boolean): Se
 function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): SessionRuntime {
   switch (event.type) {
     case 'assistant_text':
+      // An empty reply is never an answer: nothing is shown or kept for it.
+      if (!event.text.trim()) return s
       return {
         ...addEntry(s, { kind: 'assistant', text: event.text }),
         collected: [...s.collected, { role: 'assistant', content: event.text }]
@@ -260,13 +275,6 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
         label: `${event.server} ← ${event.tool}`,
         detail: event.preview,
         ok: event.ok
-      })
-    case 'recipe_used':
-      return addEntry(s, {
-        kind: 'tool',
-        label: `recipe → ${event.name}`,
-        detail: 'Loaded recipe instructions',
-        ok: true
       })
     case 'plan_updated':
       // Drives the sticky plan bar above the composer; it updates in place as the
@@ -317,6 +325,10 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
         history: event.messages,
         collected: []
       }
+    case 'history_sync':
+      // The turn's complete model-facing history, tool calls and results included.
+      // It already holds everything collected so far, so none of it is added again.
+      return { ...s, history: event.messages, collected: [] }
     case 'influence_applied': {
       // The agent picked up a message sent mid-turn: move it from the queue into
       // the transcript at the point it actually took effect.
@@ -336,10 +348,18 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
         kind: 'warning',
         text: `${event.reason} Trying again (${event.attempt}/${event.max}).`
       })
+    case 'agent_notice':
+      return addEntry(s, { kind: 'warning', text: event.text })
     case 'error':
       return addEntry(s, { kind: 'error', text: event.message })
-    case 'done':
-      return endTurn(s, onScreen, true)
+    case 'done': {
+      // An early end is explained at the very end of the turn's transcript, unless
+      // the turn's last line is already an error that says why.
+      const explained = s.entries.at(-1)?.kind === 'error'
+      const notice = explained ? null : endNotice(event.reason)
+      const noted = notice ? addEntry(s, { kind: 'warning', text: notice }) : s
+      return { ...endTurn(noted, onScreen, true), endReason: event.reason ?? null }
+    }
     case 'audio':
       // Spoken replies are played by the UI, for the session on screen only.
       return s
@@ -403,8 +423,11 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
         entries: [...s.entries, action.entry],
         busy: true,
         collected: [],
-        // Clear the previous turn's plan so the sticky bar reflects only this turn.
-        plan: null,
+        // The sticky bar reflects this turn's plan. It only starts out filled when
+        // the previous turn ended with its plan unfinished (pinned in the history),
+        // so a continued turn picks up where that one left off.
+        plan: unfinishedPlanFrom(s.history),
+        endReason: null,
         unseen: false,
         draft: { input: '', attachments: [], recipeIds: [] }
       })

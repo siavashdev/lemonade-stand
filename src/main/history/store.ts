@@ -23,14 +23,22 @@ function sessionPath(cwd: string, id: string): string {
   return join(historyDir(cwd), `${sanitizeId(id)}.json`)
 }
 
-/** Metadata-only view of a stored session, for the sidebar list. */
+/** User and assistant messages only: a history also holds tool results and pinned
+ * system notes. Kept in step with the count the renderer saves. */
+function countMessages(history: unknown): number {
+  if (!Array.isArray(history)) return 0
+  return history.filter((m) => m?.role === 'user' || m?.role === 'assistant').length
+}
+
+/** Metadata-only view of a stored session, for the sidebar list. Older files keep
+ * the count they were saved with; only a missing one is worked out from the history. */
 function toSummary(s: StoredSession): SessionSummary {
   return {
     id: s.id,
     title: s.title,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
-    messageCount: s.messageCount
+    messageCount: Number.isFinite(s.messageCount) ? s.messageCount : countMessages(s.history)
   }
 }
 
@@ -72,7 +80,7 @@ export function writeSession(cwd: string, session: StoredSession): SessionSummar
     ...session,
     createdAt: session.createdAt || now,
     updatedAt: now,
-    messageCount: session.history.length
+    messageCount: countMessages(session.history)
   }
   writeFileSync(
     sessionPath(cwd, session.id),

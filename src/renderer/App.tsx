@@ -27,12 +27,16 @@ import type {
   TranscriptEntry
 } from '@shared/types'
 import { DAY_NAMES, describeTrigger as describeTriggerLabel } from '@shared/schedule'
+import { CONTINUABLE_REASONS, CONTINUE_MESSAGE } from '@shared/end-reasons'
 import {
   buildRecipeAppendix,
   estimateRecipeTokens,
+  findSlashToken,
   LARGE_RECIPE_CHARS,
+  matchRecipes,
   MAX_RECIPE_CHARS,
-  parseRecipeMarkdown
+  parseRecipeMarkdown,
+  removeSlashToken
 } from '@shared/recipes'
 import {
   ArchiveBoxIcon,
@@ -47,6 +51,7 @@ import {
   ExclamationTriangleIcon,
   LightBulbIcon,
   MicrophoneIcon,
+  MoonIcon,
   PitcherIcon,
   ServerIcon,
   ShieldCheckIcon,
@@ -54,6 +59,7 @@ import {
   SpeakerXMarkIcon,
   StopIcon,
   StopSpeakingIcon,
+  SunIcon,
   TrashIcon
 } from './icons'
 import { LogViewer } from './LogViewer'
@@ -502,6 +508,10 @@ export function App(): JSX.Element {
   // the composer's picker so the user can attach one to the next message.
   const [recipes, setRecipes] = useState<Recipe[]>([])
   const [showRecipePicker, setShowRecipePicker] = useState(false)
+  // Typing "/" in the composer opens the same recipe list as the book button.
+  const [caret, setCaret] = useState(0)
+  const [slashIndex, setSlashIndex] = useState(0)
+  const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null)
   // Holding the influence lemon opens a small menu with the "after done" option.
   const [showQueueMenu, setShowQueueMenu] = useState(false)
   const queueMenuRef = useRef<HTMLSpanElement>(null)
@@ -1376,8 +1386,49 @@ export function App(): JSX.Element {
     if (!accepted) dispatch({ type: 'influence_restored', sessionId: id, ids: [item.id] })
   }
 
+  // The "/query" being typed, when it matches at least one enabled recipe. Not
+  // offered while the agent is busy, since typing then steers it instead.
+  const slashToken = busy ? null : findSlashToken(input, caret)
+  const slashMatches =
+    slashToken && slashToken.start !== slashDismissedAt ? matchRecipes(recipes, slashToken.query) : []
+  const slashOpen = slashToken !== null && slashMatches.length > 0
+  const slashActive = Math.min(slashIndex, Math.max(slashMatches.length - 1, 0))
+
+  function trackCaret(el: HTMLTextAreaElement): void {
+    setCaret(el.selectionStart)
+    setSlashIndex(0)
+  }
+
+  // Same effect as ticking the recipe in the book-button list, minus the "/query".
+  function pickSlashRecipe(recipe: Recipe): void {
+    if (!slashToken) return
+    const next = removeSlashToken(input, slashToken)
+    setAttachedRecipeIds((ids) => (ids.includes(recipe.id) ? ids : [...ids, recipe.id]))
+    setInput(next.text)
+    setCaret(next.caret)
+    requestAnimationFrame(() => {
+      inputRef.current?.focus()
+      inputRef.current?.setSelectionRange(next.caret, next.caret)
+    })
+  }
+
+  // After a turn ended early (step limit, repeated calls, ...) one click carries on.
+  // Offered only while the composer is empty, so it never competes with a message
+  // the user is writing.
+  const canContinue =
+    !busy &&
+    active.endReason !== null &&
+    CONTINUABLE_REASONS.includes(active.endReason) &&
+    input.trim() === '' &&
+    attachments.length === 0
+
   async function send(): Promise<void> {
-    const text = input.trim()
+    await sendText(input.trim())
+  }
+
+  // Sends `text` (the trimmed input, or a canned message) together with the
+  // composer's attachments and attached recipes.
+  async function sendText(text: string): Promise<void> {
     const atts = attachments
     const attached = recipes.filter((r) => r.enabled && attachedRecipeIds.includes(r.id))
     if ((!text && atts.length === 0) || busy) return
@@ -1408,8 +1459,8 @@ export function App(): JSX.Element {
       attachments: atts.length > 0 ? atts : undefined,
       recipes: attached.length > 0 ? attached.map((r) => r.name) : undefined
     }
-    // Starts the turn: adds the message, locks the session and clears its composer
-    // and previous plan so the sticky bar reflects only this turn.
+    // Starts the turn: adds the message, locks the session and clears its composer.
+    // The sticky plan bar starts empty unless the last turn left its plan unfinished.
     dispatch({ type: 'turn_started', sessionId: id, message: userMsg, entry: userEntry })
     // A brand-new session is saved now rather than when its first turn settles, so
     // it is already in History (and can be switched back to) while it runs.
@@ -1461,8 +1512,8 @@ export function App(): JSX.Element {
             role="img"
             aria-label="Lemonade Stand logo"
           >
-            <rect x="4" y="4" width="56" height="56" rx="14" fill="#f5c542" />
-            <path d="M4 18 H60 V24 H4 Z" fill="#e05a5a" />
+            <rect className="logo-base" x="4" y="4" width="56" height="56" rx="14" />
+            <path d="M4 18 H60 V24 H4 Z" fill="#5aa14e" />
             <path
               d="M12 18 V24 M24 18 V24 M36 18 V24 M48 18 V24"
               stroke="#ffffff"
@@ -1514,7 +1565,7 @@ export function App(): JSX.Element {
                   role="menuitemradio"
                   aria-checked={theme === 'light'}
                 >
-                  ☀️ Light
+                  <SunIcon /> Light
                 </button>
                 <button
                   className={`brand-menu-item ${theme === 'dark' ? 'active' : ''}`}
@@ -1525,7 +1576,7 @@ export function App(): JSX.Element {
                   role="menuitemradio"
                   aria-checked={theme === 'dark'}
                 >
-                  🌙 Dark
+                  <MoonIcon /> Dark
                 </button>
                 <div className="brand-menu-divider" />
                 <button
@@ -1728,7 +1779,11 @@ export function App(): JSX.Element {
         {stepLimit && (
           <div className="approval">
             <div className="approval-head">
-              The agent has run {stepLimit.steps} steps without finishing. Keep going?
+              {`The agent has run ${stepLimit.steps} steps without finishing${
+                plan && plan.length > 0
+                  ? ` (${plan.filter((s) => s.status === 'completed').length} of ${plan.length} plan steps done)`
+                  : ''
+              }. Keep going?`}
             </div>
             <div className="approval-actions">
               <button className="ok" onClick={() => decideContinue(true)}>
@@ -1757,6 +1812,22 @@ export function App(): JSX.Element {
           expanded={planExpanded}
           onToggle={() => setPlanExpanded((v) => !v)}
         />
+      )}
+
+      {canContinue && (
+        <div className="continue-row">
+          <button
+            className="continue-chip"
+            onClick={() => {
+              void sendText(CONTINUE_MESSAGE)
+              // The chip goes away with the send; keep the keyboard in the composer.
+              inputRef.current?.focus()
+            }}
+            title="Ask the agent to carry on from where it stopped"
+          >
+            Continue
+          </button>
+        </div>
       )}
 
       <div
@@ -1845,6 +1916,29 @@ export function App(): JSX.Element {
               ))}
           </div>
         )}
+        {slashOpen && (
+          <div className="recipe-picker" role="listbox" aria-label="Recipes">
+            {slashMatches.map((r, i) => (
+              <button
+                key={r.id}
+                type="button"
+                role="option"
+                aria-selected={i === slashActive}
+                className={`recipe-slash-item${i === slashActive ? ' active' : ''}`}
+                title={r.description}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  pickSlashRecipe(r)
+                }}
+                onMouseEnter={() => setSlashIndex(i)}
+              >
+                <BookOpenIcon />
+                <span className="pitcher-tool-name">{r.name}</span>
+                {r.description && <span className="recipe-slash-desc">{r.description}</span>}
+              </button>
+            ))}
+          </div>
+        )}
         {showRecipePicker && (
           <div className="recipe-picker" role="listbox" aria-label="Attach recipes">
             {recipes.filter((r) => r.enabled).length === 0 ? (
@@ -1896,7 +1990,13 @@ export function App(): JSX.Element {
                   ? 'Influence the agent… Enter after this step · Ctrl+Enter interrupts now · Alt+Enter when it is done'
                   : 'What do you need help with?'
           }
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            setInput(e.target.value)
+            trackCaret(e.target)
+          }}
+          onSelect={(e) => {
+            if (e.currentTarget.selectionStart !== caret) trackCaret(e.currentTarget)
+          }}
           onPaste={(e) => {
             const files = Array.from(e.clipboardData?.items ?? [])
               .filter((it) => it.kind === 'file')
@@ -1908,6 +2008,24 @@ export function App(): JSX.Element {
             }
           }}
           onKeyDown={(e) => {
+            if (slashOpen) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                const n = slashMatches.length
+                setSlashIndex((slashActive + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
+                return
+              }
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault()
+                pickSlashRecipe(slashMatches[slashActive])
+                return
+              }
+              if (e.key === 'Escape' && slashToken) {
+                e.preventDefault()
+                setSlashDismissedAt(slashToken.start)
+                return
+              }
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               if (busy) {
@@ -3230,7 +3348,7 @@ function RecipeEditor({
         <span>
           Description{' '}
           <em className="pitcher-hint">
-            (the agent reads only this to decide when to use the recipe, so say when it applies)
+            (shown in the recipe picker, so say what it does and when it applies)
           </em>
         </span>
         <input

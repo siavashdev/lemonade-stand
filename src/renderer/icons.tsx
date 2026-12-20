@@ -137,6 +137,24 @@ export function LightBulbIcon(props: IconProps): JSX.Element {
   )
 }
 
+// sun , light theme
+export function SunIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M12 3v2.25m6.364.386-1.591 1.591M21 12h-2.25m-.386 6.364-1.591-1.591M12 21v-2.25m-6.364-.386 1.591-1.591M3 12h2.25m.386-6.364 1.591 1.591M12 8.25a3.75 3.75 0 1 0 0 7.5 3.75 3.75 0 0 0 0-7.5Z" />
+    </Icon>
+  )
+}
+
+// moon , dark theme
+export function MoonIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M21.752 15.002A9.718 9.718 0 0 1 18 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 0 0 3 12c0 5.385 4.365 9.75 9.75 9.75a9.753 9.753 0 0 0 9.002-6.748Z" />
+    </Icon>
+  )
+}
+
 // arrow-down-tray , download a model to the server
 export function ArrowDownTrayIcon(props: IconProps): JSX.Element {
   return (
