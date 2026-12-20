@@ -261,13 +261,6 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
         detail: event.preview,
         ok: event.ok
       })
-    case 'recipe_used':
-      return addEntry(s, {
-        kind: 'tool',
-        label: `recipe → ${event.name}`,
-        detail: 'Loaded recipe instructions',
-        ok: true
-      })
     case 'plan_updated':
       // Drives the sticky plan bar above the composer; it updates in place as the
       // model works through the steps.

@@ -47,7 +47,6 @@ const everyEvent: AgentEvent[] = [
   { type: 'reasoning', text: 'hmm, done' },
   { type: 'tool_call', server: 's', tool: 't', args: { x: 1 } },
   { type: 'tool_result', server: 's', tool: 't', ok: true, preview: 'ok' },
-  { type: 'recipe_used', id: 'r', name: 'Recipe' },
   { type: 'plan_updated', steps: [{ title: 'step', status: 'pending' }] },
   { type: 'napkin_show', napkin: { title: 'n', kind: 'markdown', content: '# hi' } },
   { type: 'napkin_choice_request', id: 'nc', title: 't', prompt: 'p', choices: [{ id: '1', label: 'one' }] },

@@ -313,15 +313,14 @@ Open **Recipes** in the top bar to manage them:
 - **Export** (download icon) saves a recipe as a `SKILL.md`-style file, **⏸/⏵**
   turns it off or on without deleting it, and the trash icon deletes it.
 
-How the agent uses them:
+How the agent uses them. A recipe is **never used unless you name it**; the agent
+does not see your recipe library and won't pick one on its own:
 
-- **On its own.** The agent sees only each enabled recipe's name and
-  **description**, a line each, so write the description to say *when* it applies.
-  When your request matches, it loads the full recipe and follows it (you'll see a
-  `recipe → name` line in the chat). The full text only costs context when used.
-- **When you choose.** Click the book button next to the message box to attach
-  recipes to your next message. Their instructions are sent with it, which also
-  works with small models that don't pick recipes up by themselves.
+- **When you choose.** Click the book button next to the message box and tick
+  the recipes for your next message, or type **/** in the message box to open the
+  same list, keep typing to filter it, then press **Enter** (or click) to attach
+  one. Both do the same thing: the recipe's instructions are sent with that
+  message and stay in that conversation.
 - **In scheduled tasks.** A Pitcher can include recipes, and each run follows them.
 
 Tips: keep recipes short and specific (the editor shows an approximate token

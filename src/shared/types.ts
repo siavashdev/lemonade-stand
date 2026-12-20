@@ -367,12 +367,11 @@ export interface Recipe {
   /** Stable kebab-case id, also the folder name. */
   id: string
   name: string
-  /** One-line summary of what it does and when to use it. This is all the model
-   * sees until it decides to load the recipe, so it should say when it applies. */
+  /** One-line summary of what it does and when to use it, shown in the picker. */
   description: string
   /** The markdown instructions. */
   body: string
-  /** Disabled recipes are kept but hidden from the model. */
+  /** Disabled recipes are kept but can't be attached to a message or Pitcher. */
   enabled: boolean
 }
 
@@ -474,8 +473,6 @@ export type AgentEvent =
   | { type: 'reasoning'; text: string }
   | { type: 'tool_call'; server: string; tool: string; args: unknown }
   | { type: 'tool_result'; server: string; tool: string; ok: boolean; preview: string }
-  // The model loaded a recipe via the built-in `use_recipe` tool.
-  | { type: 'recipe_used'; id: string; name: string }
   // The model created or revised its working plan via the built-in `update_plan`
   // tool. `steps` is the full, current checklist the renderer should display.
   | { type: 'plan_updated'; steps: PlanStep[] }

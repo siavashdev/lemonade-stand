@@ -13,13 +13,15 @@ import {
 } from '../src/main/recipes/store'
 import {
   buildRecipeAppendix,
-  buildRecipeCatalog,
+  findSlashToken,
+  matchRecipes,
+  removeSlashToken,
   parseRecipeMarkdown,
   serializeRecipeMarkdown,
   slugifyRecipeName,
   uniqueRecipeId
 } from '../src/shared/recipes'
-import type { AgentEvent, ChatMessage, Recipe } from '../src/shared/types'
+import type { ChatMessage, Recipe } from '../src/shared/types'
 
 describe('parseRecipeMarkdown / serializeRecipeMarkdown', () => {
   it('reads name and description from frontmatter', () => {
@@ -72,33 +74,7 @@ describe('recipe ids', () => {
   })
 })
 
-describe('buildRecipeCatalog / buildRecipeAppendix', () => {
-  const r = (id: string, enabled = true, description = `desc ${id}`): Recipe => ({
-    id,
-    name: id,
-    description,
-    body: 'b',
-    enabled
-  })
-
-  it('is empty when no recipe is enabled, so it costs no prompt tokens', () => {
-    expect(buildRecipeCatalog([])).toBe('')
-    expect(buildRecipeCatalog([r('a', false)])).toBe('')
-  })
-
-  it('lists only enabled recipes and truncates long descriptions', () => {
-    const catalog = buildRecipeCatalog([r('a'), r('b', false), r('c', true, 'x'.repeat(500))])
-    expect(catalog).toContain('- a: desc a')
-    expect(catalog).not.toContain('- b:')
-    expect(catalog).toMatch(/- c: x{100,}…/)
-    expect(catalog).toContain('use_recipe')
-  })
-
-  it('notes how many recipes were left out past the cap', () => {
-    const many = Array.from({ length: 35 }, (_, i) => r(`r${i}`))
-    expect(buildRecipeCatalog(many)).toContain('(5 more not listed)')
-  })
-
+describe('buildRecipeAppendix', () => {
   it('appends full bodies after the request', () => {
     const out = buildRecipeAppendix([{ name: 'One', body: ' steps ' }])
     expect(out.startsWith('\n\n---')).toBe(true)
@@ -174,16 +150,46 @@ describe('recipe store', () => {
   })
 })
 
-describe('Agent recipes', () => {
-  const recipe = (id: string, enabled = true): Recipe => ({
+describe('slash recipe picker helpers', () => {
+  const r = (id: string, enabled = true): Recipe => ({
     id,
     name: `Name ${id}`,
-    description: `Use for ${id}`,
-    body: `Steps for ${id}`,
+    description: '',
+    body: 'b',
     enabled
   })
 
-  function setup(recipes: Recipe[], chat: ReturnType<typeof vi.fn>) {
+  it('finds a /query at the start of the text or after whitespace, ending at the caret', () => {
+    expect(findSlashToken('/', 1)).toEqual({ start: 0, end: 1, query: '' })
+    expect(findSlashToken('fix this /tri', 13)).toEqual({ start: 9, end: 13, query: 'tri' })
+    expect(findSlashToken('a\n/x', 4)).toEqual({ start: 2, end: 4, query: 'x' })
+  })
+
+  it('ignores slashes that are not a recipe trigger', () => {
+    expect(findSlashToken('and/or', 6)).toBeNull()
+    expect(findSlashToken('see /home/user', 14)).toBeNull()
+    expect(findSlashToken('/tri age', 8)).toBeNull()
+    expect(findSlashToken('/tri', 0)).toBeNull()
+  })
+
+  it('matches only enabled recipes by name or id', () => {
+    const list = [r('triage'), r('deploy'), r('tri-off', false)]
+    expect(matchRecipes(list, '').map((x) => x.id)).toEqual(['triage', 'deploy'])
+    expect(matchRecipes(list, 'TRI').map((x) => x.id)).toEqual(['triage'])
+    expect(matchRecipes(list, 'zzz')).toEqual([])
+  })
+
+  it('removes the token and one following space', () => {
+    const text = 'fix /tri this'
+    const token = findSlashToken(text.slice(0, 8), 8)!
+    expect(removeSlashToken(text, token)).toEqual({ text: 'fix this', caret: 4 })
+    expect(removeSlashToken('/x', { start: 0, end: 2, query: 'x' })).toEqual({ text: '', caret: 0 })
+  })
+})
+
+describe('Agent and recipes', () => {
+  it('never exposes the recipe library: no use_recipe tool and an unchanged system prompt', async () => {
+    const chat = vi.fn().mockResolvedValue({ message: { role: 'assistant', content: 'ok' } })
     const lemonade = {
       chat,
       checkBudget: vi.fn(async () => ({
@@ -198,77 +204,13 @@ describe('Agent recipes', () => {
       contextBreakdown: vi.fn(async () => ({}))
     }
     const mcp = { getOpenAiTools: () => [], callTool: vi.fn() }
-    const agent = new Agent(lemonade as never, mcp as never, 5, 'BASE', 0, () => recipes)
-    const events: AgentEvent[] = []
+    const agent = new Agent(lemonade as never, mcp as never, 5, 'BASE', 0)
     const history: ChatMessage[] = [{ role: 'user', content: 'go' }]
-    const run = (): Promise<void> => agent.run(history, (e) => events.push(e), async () => true)
-    return { lemonade, mcp, events, history, run }
-  }
 
-  const toolNames = (chat: ReturnType<typeof vi.fn>): string[] =>
-    (chat.mock.calls[0][1] as { function: { name: string } }[]).map((t) => t.function.name)
-
-  it('adds no catalogue or tool when there are no enabled recipes', async () => {
-    const chat = vi.fn().mockResolvedValue({ message: { role: 'assistant', content: 'ok' } })
-    const { history, run } = setup([recipe('a', false)], chat)
-
-    await run()
+    await agent.run(history, () => {}, async () => true)
 
     expect(history[0]).toEqual({ role: 'system', content: 'BASE' })
-    expect(toolNames(chat)).not.toContain('use_recipe')
-  })
-
-  it('lists enabled recipes in the system prompt and offers use_recipe', async () => {
-    const chat = vi.fn().mockResolvedValue({ message: { role: 'assistant', content: 'ok' } })
-    const { history, run } = setup([recipe('a'), recipe('b', false)], chat)
-
-    await run()
-
-    const system = history[0].content as string
-    expect(system.startsWith('BASE')).toBe(true)
-    expect(system).toContain('- a: Use for a')
-    expect(system).not.toContain('- b:')
-    expect(toolNames(chat)).toContain('use_recipe')
-  })
-
-  it('returns the recipe body when the model calls use_recipe', async () => {
-    const call = {
-      id: 'c1',
-      type: 'function',
-      function: { name: 'use_recipe', arguments: JSON.stringify({ id: 'a' }) }
-    }
-    const chat = vi
-      .fn()
-      .mockResolvedValueOnce({ message: { role: 'assistant', content: null, tool_calls: [call] } })
-      .mockResolvedValueOnce({ message: { role: 'assistant', content: 'done' } })
-    const { events, history, mcp, run } = setup([recipe('a')], chat)
-
-    await run()
-
-    expect(events).toContainEqual({ type: 'recipe_used', id: 'a', name: 'Name a' })
-    const toolMsg = history.find((m) => m.role === 'tool')
-    expect(toolMsg?.content).toContain('Steps for a')
-    expect(mcp.callTool).not.toHaveBeenCalled()
-    expect(events).toContainEqual({ type: 'assistant_text', text: 'done' })
-  })
-
-  it('tells the model the valid ids when it asks for an unknown or disabled recipe', async () => {
-    const call = {
-      id: 'c1',
-      type: 'function',
-      function: { name: 'use_recipe', arguments: JSON.stringify({ id: 'b' }) }
-    }
-    const chat = vi
-      .fn()
-      .mockResolvedValueOnce({ message: { role: 'assistant', content: null, tool_calls: [call] } })
-      .mockResolvedValueOnce({ message: { role: 'assistant', content: 'done' } })
-    const { events, history, run } = setup([recipe('a'), recipe('b', false)], chat)
-
-    await run()
-
-    expect(events.some((e) => e.type === 'recipe_used')).toBe(false)
-    const toolMsg = history.find((m) => m.role === 'tool')
-    expect(toolMsg?.content).toContain('No enabled recipe with id "b"')
-    expect(toolMsg?.content).toContain('Available ids: a')
+    const names = (chat.mock.calls[0][1] as { function: { name: string } }[]).map((t) => t.function.name)
+    expect(names).not.toContain('use_recipe')
   })
 })

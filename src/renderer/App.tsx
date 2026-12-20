@@ -30,9 +30,12 @@ import { DAY_NAMES, describeTrigger as describeTriggerLabel } from '@shared/sche
 import {
   buildRecipeAppendix,
   estimateRecipeTokens,
+  findSlashToken,
   LARGE_RECIPE_CHARS,
+  matchRecipes,
   MAX_RECIPE_CHARS,
-  parseRecipeMarkdown
+  parseRecipeMarkdown,
+  removeSlashToken
 } from '@shared/recipes'
 import {
   ArchiveBoxIcon,
@@ -502,6 +505,10 @@ export function App(): JSX.Element {
   // the composer's picker so the user can attach one to the next message.
   const [recipes, setRecipes] = useState<Recipe[]>([])
   const [showRecipePicker, setShowRecipePicker] = useState(false)
+  // Typing "/" in the composer opens the same recipe list as the book button.
+  const [caret, setCaret] = useState(0)
+  const [slashIndex, setSlashIndex] = useState(0)
+  const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null)
   // Holding the influence lemon opens a small menu with the "after done" option.
   const [showQueueMenu, setShowQueueMenu] = useState(false)
   const queueMenuRef = useRef<HTMLSpanElement>(null)
@@ -1376,6 +1383,32 @@ export function App(): JSX.Element {
     if (!accepted) dispatch({ type: 'influence_restored', sessionId: id, ids: [item.id] })
   }
 
+  // The "/query" being typed, when it matches at least one enabled recipe. Not
+  // offered while the agent is busy, since typing then steers it instead.
+  const slashToken = busy ? null : findSlashToken(input, caret)
+  const slashMatches =
+    slashToken && slashToken.start !== slashDismissedAt ? matchRecipes(recipes, slashToken.query) : []
+  const slashOpen = slashToken !== null && slashMatches.length > 0
+  const slashActive = Math.min(slashIndex, Math.max(slashMatches.length - 1, 0))
+
+  function trackCaret(el: HTMLTextAreaElement): void {
+    setCaret(el.selectionStart)
+    setSlashIndex(0)
+  }
+
+  // Same effect as ticking the recipe in the book-button list, minus the "/query".
+  function pickSlashRecipe(recipe: Recipe): void {
+    if (!slashToken) return
+    const next = removeSlashToken(input, slashToken)
+    setAttachedRecipeIds((ids) => (ids.includes(recipe.id) ? ids : [...ids, recipe.id]))
+    setInput(next.text)
+    setCaret(next.caret)
+    requestAnimationFrame(() => {
+      inputRef.current?.focus()
+      inputRef.current?.setSelectionRange(next.caret, next.caret)
+    })
+  }
+
   async function send(): Promise<void> {
     const text = input.trim()
     const atts = attachments
@@ -1845,6 +1878,29 @@ export function App(): JSX.Element {
               ))}
           </div>
         )}
+        {slashOpen && (
+          <div className="recipe-picker" role="listbox" aria-label="Recipes">
+            {slashMatches.map((r, i) => (
+              <button
+                key={r.id}
+                type="button"
+                role="option"
+                aria-selected={i === slashActive}
+                className={`recipe-slash-item${i === slashActive ? ' active' : ''}`}
+                title={r.description}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  pickSlashRecipe(r)
+                }}
+                onMouseEnter={() => setSlashIndex(i)}
+              >
+                <BookOpenIcon />
+                <span className="pitcher-tool-name">{r.name}</span>
+                {r.description && <span className="recipe-slash-desc">{r.description}</span>}
+              </button>
+            ))}
+          </div>
+        )}
         {showRecipePicker && (
           <div className="recipe-picker" role="listbox" aria-label="Attach recipes">
             {recipes.filter((r) => r.enabled).length === 0 ? (
@@ -1896,7 +1952,13 @@ export function App(): JSX.Element {
                   ? 'Influence the agent… Enter after this step · Ctrl+Enter interrupts now · Alt+Enter when it is done'
                   : 'What do you need help with?'
           }
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            setInput(e.target.value)
+            trackCaret(e.target)
+          }}
+          onSelect={(e) => {
+            if (e.currentTarget.selectionStart !== caret) trackCaret(e.currentTarget)
+          }}
           onPaste={(e) => {
             const files = Array.from(e.clipboardData?.items ?? [])
               .filter((it) => it.kind === 'file')
@@ -1908,6 +1970,24 @@ export function App(): JSX.Element {
             }
           }}
           onKeyDown={(e) => {
+            if (slashOpen) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                const n = slashMatches.length
+                setSlashIndex((slashActive + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
+                return
+              }
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault()
+                pickSlashRecipe(slashMatches[slashActive])
+                return
+              }
+              if (e.key === 'Escape' && slashToken) {
+                e.preventDefault()
+                setSlashDismissedAt(slashToken.start)
+                return
+              }
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               if (busy) {
@@ -3230,7 +3310,7 @@ function RecipeEditor({
         <span>
           Description{' '}
           <em className="pitcher-hint">
-            (the agent reads only this to decide when to use the recipe, so say when it applies)
+            (shown in the recipe picker, so say what it does and when it applies)
           </em>
         </span>
         <input

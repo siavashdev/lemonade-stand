@@ -169,8 +169,7 @@ const agent = new Agent(
   mcp,
   config.maxSteps,
   config.systemPrompt,
-  config.compactThreshold,
-  () => listRecipes(appPath)
+  config.compactThreshold
 )
 
 // --- Session state -----------------------------------------------------------
@@ -943,7 +942,7 @@ ipcMain.handle('agent:context-breakdown', (_event, messages: ChatMessage[]) =>
   lemonade.contextBreakdown(
     messages as never,
     mcp.getOpenAiTools(),
-    agent.fullSystemPrompt()
+    agent.systemPrompt
   )
 )
 
@@ -1114,8 +1113,6 @@ function describeEvent(e: AgentEvent): string {
       return `tool_call ${e.server}__${e.tool} args=${JSON.stringify(e.args).slice(0, 200)}`
     case 'tool_result':
       return `tool_result ${e.server}__${e.tool} ok=${e.ok} preview=${e.preview.slice(0, 120)}`
-    case 'recipe_used':
-      return `recipe_used id=${e.id}`
     case 'plan_updated':
       return `plan_updated steps=${e.steps.length} [${e.steps
         .map((s) => `${s.status[0]}:${s.title}`)
@@ -1445,8 +1442,6 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
       entries.push({ kind: 'tool', label: `${e.server} → ${e.tool}`, detail: JSON.stringify(e.args) })
     } else if (e.type === 'tool_result') {
       entries.push({ kind: 'tool', label: `${e.server} ← ${e.tool}`, detail: e.preview, ok: e.ok })
-    } else if (e.type === 'recipe_used') {
-      entries.push({ kind: 'tool', label: `recipe → ${e.name}`, detail: 'Loaded recipe instructions', ok: true })
     } else if (e.type === 'error') {
       emittedError = e.message
       entries.push({ kind: 'error', text: e.message })

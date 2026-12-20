@@ -52,10 +52,9 @@ opened.
 
 # Recipes
 
-Recipes (SKILL.md-style skills) are saved procedures the agent loads on demand.
-They are deliberately *progressive*: local models have small context windows, so
-only each recipe's one-line description is put in the system prompt and the full
-body is loaded when needed.
+Recipes (SKILL.md-style skills) are saved procedures the agent follows **only when
+the prompt names them**. The model is never told the library exists (no catalogue in
+the system prompt, no `use_recipe` tool), so recipes cost nothing until chosen.
 
 - **Storage.** [`src/main/recipes/store.ts`](../src/main/recipes/store.ts) keeps one
   folder per recipe, `recipes/<id>/SKILL.md`, in the writable config dir (dev:
@@ -67,19 +66,15 @@ body is loaded when needed.
 - **Parsing.** [`src/shared/recipes.ts`](../src/shared/recipes.ts) holds the pure
   helpers shared with the renderer: `parseRecipeMarkdown` (tolerates a missing
   header by deriving the name from the first heading and the description from the
-  first paragraph), `serializeRecipeMarkdown`, `buildRecipeCatalog` and
-  `buildRecipeAppendix`.
-- **Agent loop.** `Agent` takes a `getRecipes()` provider, read fresh each turn so
-  edits apply without a restart. `fullSystemPrompt()` appends the catalogue (empty
-  when nothing is enabled, so users without recipes pay nothing) and `run()` adds
-  the built-in `use_recipe` tool only when a recipe is enabled. `use_recipe` is
-  in-process and needs no approval; it returns the body (or the list of valid ids
-  for an unknown or disabled one) and emits `recipe_used` for the transcript. It is
-  in `BUILTIN_TOOLS`, so it doesn't count as real work for the forced-planning logic.
-- **Manual attach and Pitchers.** The renderer appends the chosen recipes' bodies to
-  the user message (`buildRecipeAppendix`), so the instruction persists in that
-  conversation's history. `pourPitcher` does the same for a Pitcher's `recipes`
-  ids, because a headless run shouldn't depend on the model choosing to load one.
+  first paragraph), `serializeRecipeMarkdown` and `buildRecipeAppendix`.
+- **Agent loop.** `Agent` knows nothing about recipes: its system prompt is the
+  configured one and it has no recipe tool. A recipe reaches the model only as
+  text appended to the user message (`buildRecipeAppendix`).
+- **Choosing recipes.** The composer's book button and typing `/` both open the
+  recipe picker and toggle `draft.recipeIds` (`/` filters by name and, on pick,
+  removes the typed `/query`). The renderer appends the chosen bodies to the user
+  message, so the instruction persists in that conversation's history.
+  `pourPitcher` does the same for a Pitcher's `recipes` ids.
 - **IPC.** `recipe:list|save|delete|set-enabled|import|export` in
   [`src/main/index.ts`](../src/main/index.ts), exposed through the preload bridge.
   Imports are capped at 256 KB per file and never overwrite an existing recipe.

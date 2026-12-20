@@ -1,6 +1,6 @@
 ---
 name: create-release
-description: Cut and publish a Lemonade Stand release by following docs/RELEASING.md - bump the version in package.json, write the release notes (releases/vX.Y.md, one file per minor line; patches add a section to it), run the release gate (check-release, typecheck, audit, tests), merge the release/X.Y branch into main through a PR, then tag vX.Y.Z and push the tag to trigger the Release workflow. Also covers patch/hotfix releases and resuming an interrupted release. Use when asked to create, cut, ship, publish, tag or trigger a release or hotfix, bump the version, or prepare release notes. It does not watch the pipeline.
+description: Cut and publish a Lemonade Stand release by following docs/RELEASING.md - bump the version in package.json, write the release notes (releases/vX.Y.md, one file per minor line; patches add a section to it), run the release gate (check-release, typecheck, audit, tests), merge the release/X.Y branch into main through a PR, then tag vX.Y.Z and push the tag to trigger the Release workflow. Also covers patch/hotfix releases, resuming an interrupted release, tagging a release that was merged into main but never tagged (the badge shows the new version but the releases page does not), and checking that the release page got the new title and installers. Use when asked to create, cut, ship, publish, tag or trigger a release or hotfix, bump the version, prepare release notes, or fix a release page that is behind. It does not watch the pipeline.
 ---
 
 # Create a Lemonade Stand release
@@ -49,6 +49,8 @@ $remoteTags = git ls-remote --tags --refs --sort=-v:refname origin 'refs/tags/v*
 "released tags        : " + (($remoteTags | Select-Object -First 3) -join ', ')
 "local-only tags      : " + ((git tag --list 'v*' | Where-Object { $_ -notin $remoteTags }) -join ', ')
 "notes file <notes> exists : " + (Test-Path ("releases/v" + ($v -replace '\.\d+$','') + ".md"))
+$mainV = (git show origin/main:package.json | ConvertFrom-Json).version
+"origin/main version  : $mainV, tagged: " + ("v$mainV" -in $remoteTags)
 gh auth status
 ```
 
@@ -58,6 +60,7 @@ gh auth status
 | --- | --- |
 | `gh auth status` fails | Stop. Ask the user to run `gh auth login` (needs `repo` and `workflow` scopes). |
 | `fetch` rejects a tag ("would clobber existing tag") | Local and remote tags differ. Stop and ask; never `--force`. |
+| `origin/main` version is **not tagged** | A release was merged into `main` but never tagged, so no pipeline ran: the README badge (which reads `main`) shows the new version while the releases page and its downloads are still on the old one. Tell the user, and unless they asked for something else, do the "Merged but never tagged" row of [references/resume-and-troubleshooting.md](references/resume-and-troubleshooting.md) before starting any new release. |
 | Uncommitted changes | Note them for Step 6. |
 
 ## Step 1 - Decide the version
@@ -222,6 +225,17 @@ This only confirms the trigger. Never wait for the run itself.
 
 `--branch` filters server-side (a tag-triggered run's branch is the tag), so older runs are found too. The parentheses matter: Windows PowerShell 5.1 does not unroll a JSON array, so without them the pipeline silently matches nothing. A push-triggered run is normally visible within seconds: check now, then at most twice more, `Start-Sleep -Seconds 15` apart. Any run for the tag (queued, in progress or done) means it started; report its URL.
 
+### Verify the release page (only when asked, when resuming a tag whose run has finished, or after a "Merged but never tagged" fix)
+
+Never wait for a running pipeline; run this only once the run is `completed`.
+
+```powershell
+(gh run list --workflow release.yml --branch vX.Y.Z --limit 1 --json status,conclusion,url | ConvertFrom-Json) | ForEach-Object { "$($_.status) $($_.conclusion) $($_.url)" }
+gh release view vX.Y.0 --json name,assets --jq '.name, (.assets[].name)'
+```
+
+Expected: the release title is `vX.Y.Z`, and the assets include the stable names (`Lemonade-Stand-Windows-x64.exe`, `Lemonade-Stand-macOS-arm64.dmg`, `Lemonade-Stand-Linux-x64.AppImage`) plus installers whose filenames contain `X.Y.Z`. If the title or the `X.Y.Z` installers are missing, the run did not finish successfully or a platform build failed: read the run (`gh run view <id>`), then see the troubleshooting table. A missing release page for a patch means the `vX.Y.0` release was never created; do not create it by hand.
+
 Only if there is still none, use the documented manual fallback, once:
 
 1. List recent manual runs: `(gh run list --workflow release.yml --event workflow_dispatch --limit 3 --json databaseId,status,createdAt,url | ConvertFrom-Json)`. If one was created in the last hour it may already cover this tag (its input isn't shown): report it and ask instead of dispatching again.
@@ -229,4 +243,4 @@ Only if there is still none, use the documented manual fallback, once:
 
 ## Step 11 - Report
 
-Short and factual: version and tag, PR link and merge commit, validation results, the run URL, and the release page (`<repo URL from git remote get-url origin, without .git>/releases/tag/vX.Y.0`, which appears when the workflow finishes; a patch updates the existing `vX.Y.0` page, renames its title to `vX.Y.Z` and adds the new installers beside the old ones, while the git tag and URL stay `vX.Y.0`). Mention that `gate` and `audit` must pass before any installer is built, and give the next-sprint commands from RELEASING.md (`git checkout -b release/<next>`, `git push --set-upstream origin release/<next>`).
+Short and factual: version and tag, PR link and merge commit, validation results, the run URL, and the release page (`<repo URL from git remote get-url origin, without .git>/releases/tag/vX.Y.0`, which appears when the workflow finishes; a patch updates the existing `vX.Y.0` page, renames its title to `vX.Y.Z` and adds the new installers beside the old ones, while the git tag and URL stay `vX.Y.0`). Remind the user that the README badge reads `main`, so it shows the new version as soon as the PR merges, before the pipeline has published the release. Mention that `gate` and `audit` must pass before any installer is built, and give the next-sprint commands from RELEASING.md (`git checkout -b release/<next>`, `git push --set-upstream origin release/<next>`).

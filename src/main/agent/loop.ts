@@ -11,10 +11,8 @@ import type {
   NapkinChoice,
   PitcherOutput,
   PitcherTrigger,
-  PlanStep,
-  Recipe
+  PlanStep
 } from '@shared/types'
-import { buildRecipeCatalog } from '@shared/recipes'
 import { normalizeTrigger } from '@shared/schedule'
 import type { LemonadeClient } from '../lemonade/client'
 import { parseContextOverflow } from '../lemonade/models'
@@ -210,11 +208,6 @@ const ASK_NAPKIN_TOOL = 'ask_napkin'
 // it's only offered to interactive turns (see `run`).
 const CREATE_PITCHER_TOOL = 'create_pitcher'
 
-// Built-in tool that loads a saved recipe's full instructions on demand. Only
-// the recipes' names/descriptions sit in the system prompt (see `run`), so a
-// long library costs almost nothing until the model actually needs one.
-const USE_RECIPE_TOOL = 'use_recipe'
-
 // Every tool handled in-process rather than dispatched to an MCP server. Used to
 // separate real (task-advancing) tool calls from the built-ins when deciding
 // whether to force a planning round-trip.
@@ -222,26 +215,8 @@ const BUILTIN_TOOLS = new Set([
   PLAN_TOOL,
   SHOW_NAPKIN_TOOL,
   ASK_NAPKIN_TOOL,
-  CREATE_PITCHER_TOOL,
-  USE_RECIPE_TOOL
+  CREATE_PITCHER_TOOL
 ])
-
-const USE_RECIPE_TOOL_DEF: ChatCompletionTool = {
-  type: 'function',
-  function: {
-    name: USE_RECIPE_TOOL,
-    description:
-      'Load the full step-by-step instructions of a saved recipe. Call this FIRST when the ' +
-      "user's task matches one of the available recipes, then follow the instructions it returns.",
-    parameters: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', description: 'The recipe id exactly as listed in the system prompt.' }
-      },
-      required: ['id']
-    }
-  }
-}
 
 // Schema for `show_napkin`: lets the model display a rich artifact in the side
 // panel to enrich a reply beyond plain text. Raw HTML / live browsing is
@@ -583,22 +558,14 @@ export class Agent {
     private lemonade: LemonadeClient,
     private mcp: McpManager,
     private maxSteps: number,
-    private systemPrompt: string,
+    readonly systemPrompt: string,
     /** Fraction (0-1) of the usable context budget at which older messages are
      * summarized to free room. 0 disables auto-compaction. */
-    private compactThreshold = 0.9,
-    /** Supplies the saved recipes fresh each turn, so edits apply without a restart. */
-    private getRecipes: () => Recipe[] = () => []
+    private compactThreshold = 0.9
   ) {}
 
   /** Pause (ms) before each retry of a transiently failed model call. */
   retryBackoffMs: number[] = [500, 1500]
-
-  /** The system prompt plus, when any recipes are enabled, their catalogue. */
-  fullSystemPrompt(): string {
-    const catalog = buildRecipeCatalog(this.getRecipes())
-    return catalog ? `${this.systemPrompt}\n\n${catalog}` : this.systemPrompt
-  }
 
   async run(
     history: ChatMessage[],
@@ -618,9 +585,7 @@ export class Agent {
       SHOW_NAPKIN_TOOL_DEF,
       ASK_NAPKIN_TOOL_DEF
     ]
-    // Only offer use_recipe when there is a recipe to load.
-    const systemPrompt = this.fullSystemPrompt()
-    if (this.getRecipes().some((r) => r.enabled)) tools.push(USE_RECIPE_TOOL_DEF)
+    const systemPrompt = this.systemPrompt
     // Only an interactive turn (proposePitcher present) may propose scheduled
     // tasks. A headless pour never gets the tool, so a scheduled task can't
     // create or steer other scheduled tasks (no privilege escalation).
@@ -1157,7 +1122,7 @@ export class Agent {
       const breakdown = await this.lemonade.contextBreakdown(
         messages,
         tools,
-        this.fullSystemPrompt()
+        this.systemPrompt
       )
       emit({ type: 'context_usage', breakdown })
     } catch {
@@ -1384,35 +1349,6 @@ export class Agent {
         tool_call_id: call.id,
         content: `The user selected: ${picked ? picked.label : chosen}. Continue based on this choice.`
       })
-      return
-    }
-
-    // `use_recipe`: return a saved recipe's instructions. In-process and
-    // read-only, so no approval. An unknown/disabled id lists the valid ones so
-    // a model that guessed can retry correctly.
-    if (qualified === USE_RECIPE_TOOL) {
-      const id = typeof args.id === 'string' ? args.id.trim() : ''
-      const enabled = this.getRecipes().filter((r) => r.enabled)
-      const recipe = enabled.find((r) => r.id === id)
-      if (recipe) {
-        emit({ type: 'recipe_used', id: recipe.id, name: recipe.name })
-        messages.push({
-          role: 'tool',
-          tool_call_id: call.id,
-          content:
-            `Recipe "${recipe.name}". Follow these instructions to complete the user's task:\n\n` +
-            recipe.body
-        })
-      } else {
-        messages.push({
-          role: 'tool',
-          tool_call_id: call.id,
-          content:
-            `No enabled recipe with id "${id}". Available ids: ` +
-            (enabled.map((r) => r.id).join(', ') || '(none)') +
-            '. Continue without it if none apply.'
-        })
-      }
       return
     }
 

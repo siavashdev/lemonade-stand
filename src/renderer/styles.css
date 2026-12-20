@@ -3607,6 +3607,47 @@ button.server-status:hover {
   background: var(--bg);
 }
 
+.recipe-picker-item {
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.recipe-picker-item:hover {
+  background: var(--accent-soft);
+}
+
+/* Rounded box that fills with the accent and shows a crisp check when ticked. */
+.recipe-picker-item input[type='checkbox'] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--muted);
+  border-radius: 5px;
+  background: transparent center / 12px 12px no-repeat;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.recipe-picker-item input[type='checkbox']:hover {
+  border-color: var(--accent);
+}
+
+.recipe-picker-item input[type='checkbox']:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.4l2.3 2.3 4.7-5' fill='none' stroke='%231a1400' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.recipe-picker-item input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--accent-glow);
+  outline-offset: 2px;
+}
+
 .recipe-link {
   background: none;
   border: none;
@@ -3620,6 +3661,41 @@ button.server-status:hover {
 .recipe-chip .attachment-icon {
   display: inline-flex;
   align-items: center;
+}
+
+.composer button.recipe-slash-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer button.recipe-slash-item.active {
+  background: var(--accent-soft);
+}
+
+.recipe-slash-item svg {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+
+.recipe-slash-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
 }
 
 .composer button.recipe-btn.active {
