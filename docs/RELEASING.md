@@ -20,17 +20,26 @@ in [`src/renderer/App.tsx`](../src/renderer/App.tsx).
 
 ## The release gate
 
-A tag can only become a release if a matching notes file exists. The gate
-([`scripts/check-release.mjs`](../scripts/check-release.mjs)) enforces three
-things:
+Release notes live in **one file per `MAJOR.MINOR` line**: `releases/vX.Y.md`. A
+patch release (`X.Y.Z`, `Z > 0`) has no file of its own: its notes are a
+`## vX.Y.Z` section added at the bottom of that line's file, and its installers
+are attached to the line's existing GitHub Release. The gate
+([`scripts/check-release.mjs`](../scripts/check-release.mjs)) enforces:
 
 1. `package.json` `version` is a valid semantic version.
-2. `releases/vX.Y.Z.md` exists and is non-empty.
-3. If a tag is supplied, it equals `vX.Y.Z`, so the tag, the package version and
-   the notes file can never drift apart.
+2. If a tag is supplied, it equals `vX.Y.Z`, so the tag and the package version
+   can never drift apart.
+3. **Minor/major releases (`Z = 0`):** `releases/vX.Y.md` exists and is non-empty.
+4. **Patch releases (`Z > 0`):** nothing else. The `package.json` check is the
+   gate. (It prints a warning if `releases/vX.Y.md` has no `## vX.Y.Z` section.)
+   In CI the gate also requires the `vX.Y.0` GitHub Release to exist, since the
+   patch is attached to it.
 
 The gate runs both locally (`npm run check-release`) and as the first CI job, so
-a release is impossible without its notes file.
+a minor release is impossible without its notes file.
+
+Tags made before this layout have one notes file per version
+(`releases/vX.Y.Z.md`); the gate still accepts those so an old tag can be re-run.
 
 ## Starting work on a new sprint
 Create a new release branch if not exists
@@ -65,17 +74,23 @@ Other examples:
 
 ### 2. Write the release notes
 
-Copy the template and fill it in. The filename **must** be `v<version>.md`:
+**Minor/major release (`X.Y.0`):** copy the template. The filename **must** be
+`v<major>.<minor>.md`:
 
 ```powershell
-Copy-Item releases/TEMPLATE.md releases/v0.2.0.md
-# edit releases/v0.2.0.md, this text becomes the GitHub Release body
+Copy-Item releases/TEMPLATE.md releases/v0.2.md
+# edit releases/v0.2.md, this text becomes the GitHub Release body
 ```
+
+**Patch release (`X.Y.Z`):** don't create a file. Append a `## vX.Y.Z` section
+(see the end of `releases/TEMPLATE.md`) at the bottom of `releases/vX.Y.md`.
+Patch notes stay in that file, so the release page for the line always shows
+every patch.
 
 ### 3. Validate locally (the gate)
 
 ```powershell
-npm run check-release      # confirms notes exist and version is valid
+npm run check-release      # version valid; minor releases also need their notes file
 npm run typecheck
 npm run audit              # fails on any high/critical dependency vulnerability
 ```
@@ -90,7 +105,7 @@ npm run package:win        # or package:mac / package:linux
 ### 4. Commit, tag, and push
 
 ```powershell
-git add releases/v0.2.0.md
+git add package.json package-lock.json releases/v0.2.md
 git commit -m "add: Release v0.2.0"
 git push 
 ```
@@ -111,13 +126,18 @@ If you needed to update a tag, you have to delete it first with git tag -d <tag_
 
 Pushing the `v*` tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml):
 
-1. **gate**: runs `check-release.mjs "<tag>"` and a type-check.
+1. **gate**: runs `check-release.mjs "<tag>"` and a type-check. For a patch it
+   also confirms the `vX.Y.0` GitHub Release exists.
 2. **audit**: scans npm dependencies with `npm audit` and fails on any
    high/critical advisory.
 3. **build**: packages installers on Windows, macOS, and Linux in parallel, then
    copies each installer to a stable, architecture-specific download filename.
-4. **release**: creates the GitHub Release named after the tag, using
-   `releases/<tag>.md` as the body, and attaches every installer.
+4. **release**: for `X.Y.0`, creates the GitHub Release; for a patch, updates the
+   line's existing `vX.Y.0` release. Either way the body is `releases/vX.Y.md`,
+   the title is the tag being built (so it reads `v0.14.1` after that patch),
+   and every installer is attached. Same-named files (the stable download
+   names) are replaced, so the README links serve the newest patch. The release
+   page keeps the installers of earlier patches next to them.
 
 Both **gate** and **audit** must pass before any build runs. If either fails
 (missing notes, tag mismatch, or a vulnerable dependency), no build runs and no
@@ -125,6 +145,10 @@ release is created, fix the issue, then retag.
 
 > A vulnerability found here means a dependency needs updating. Run
 > `npm audit fix` (or bump the offending package), commit, and retag.
+
+> The release's git tag and URL stay `vX.Y.0`. Only its title changes. The
+> README "Latest Release" badge reads the version from `package.json` on `main`,
+> so it shows the newest patch as soon as the release branch is merged.
 
 ### README download links
 
@@ -160,16 +184,24 @@ Shields.io obtains the download total from GitHub's per-asset `download_count`
 values; this is not a unique-user count, and includes blockmaps and both
 versioned and stable installer assets.
 
-## Hotfix
-If fixes can be done on on new release then continue usual flow, if not 
-and a patch/hotfix is needed for previous release:
+## Patch releases and hotfixes
+
+A patch (`X.Y.Z`, `Z > 0`) is cut like any release (bump `package.json`, add a
+`## vX.Y.Z` section to `releases/vX.Y.md`, run the gate, PR into `main`, tag
+the merge commit), with two differences: it needs no new notes file, and the
+pipeline attaches its installers to the existing `vX.Y.0` release.
+
+If the fix can go out with the next release, continue the usual flow. If
+`release/X.Y` already holds unreleased work and a patch is needed for the
+previous release, use a hotfix branch:
 
 ```powershell
 git checkout release/0.2
 git checkout -b hotfix/0.2.1 v0.2.0     # <-- off the TAG, not main
 ```
 
-PR into release/0.2
+The hotfix branch carries the version bump and the `## v0.2.1` section in
+`releases/v0.2.md`. PR into release/0.2
 ```powershell
 git checkout release/0.2
 git tag v0.2.1
@@ -182,7 +214,7 @@ Finally cherry pick hotfix commits to main
 
 The steps above are also packaged for GitHub Copilot, so a release can be cut with one request:
 
-- **Agent** [`Release Manager`](../.github/agents/release-manager.agent.md): select it in the agent picker and ask, for example, `Release 0.13.0`, `Release the current branch`, or `Prepare release 0.13.0 but don't push`. It bumps the version, writes `releases/v0.13.0.md`, runs the gate, merges the release branch into `main`, then tags and pushes `v0.13.0` to start the pipeline. It asks for one go-ahead before pushing, and it stops once the pipeline has started instead of waiting for it.
+- **Agent** [`Release Manager`](../.github/agents/release-manager.agent.md): select it in the agent picker and ask, for example, `Release 0.13.0`, `Release the current branch`, or `Prepare release 0.13.0 but don't push`. It bumps the version, writes `releases/v0.13.md` (for a patch such as `0.13.1`, it appends a `## v0.13.1` section to that file instead), runs the gate, merges the release branch into `main`, then tags and pushes `v0.13.0` to start the pipeline. It asks for one go-ahead before pushing, and it stops once the pipeline has started instead of waiting for it.
 - **Skill** [`create-release`](../.github/skills/create-release/SKILL.md): the same procedure as a checklist any Copilot agent can follow. Use `/create-release` in chat, or just ask for a release.
 
 The skill is derived from this guide. If you change the release process here, update the skill to match.

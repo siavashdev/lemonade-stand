@@ -1,18 +1,26 @@
 # Release pipeline.
 #
-# Triggered when a semantic-version tag (e.g. v0.0.1) is pushed. The flow is:
+# Triggered when a semantic-version tag (e.g. v0.14.1) is pushed. Release notes
+# live in one file per MAJOR.MINOR line (releases/vX.Y.md); there is one GitHub
+# Release per line, created for vX.Y.0. The flow is:
 #
-#   gate    → validates the release notes file exists and the tag matches
-#             package.json (scripts/check-release.mjs), plus a type-check.
+#   gate    → scripts/check-release.mjs: the tag must match package.json, and a
+#             minor/major release (X.Y.0) needs releases/vX.Y.md. A patch release
+#             (X.Y.Z, Z > 0) needs nothing more, but the vX.Y.0 GitHub Release
+#             must already exist because the patch is attached to it. Also runs a
+#             type-check.
 #   audit   → scans npm dependencies for known vulnerabilities and blocks the
 #             release on any high/critical advisory (npm audit).
 #   build   → builds and packages installers on Windows, macOS and Linux.
-#   release → creates the GitHub Release using releases/<tag>.md as the body
-#             and attaches every installer artifact.
+#   release → creates (X.Y.0) or updates (patch) the line's GitHub Release: the
+#             body is releases/vX.Y.md, the title is the tag being built, and
+#             every installer is attached. Stable-name installers are replaced,
+#             so the README download links follow the newest patch.
 #
 # Both `gate` and `audit` are hard prerequisites for `build`, so no installer is
-# ever produced for a tag that lacks its releases/v<version>.md notes file or
-# that ships a known-vulnerable dependency.
+# ever produced for a tag that lacks its notes or ships a known-vulnerable
+# dependency. Tags from before this layout (one notes file per version) still
+# work: the gate reports them as `legacy`.
 
 name: Release
 
@@ -40,6 +48,10 @@ jobs:
   gate:
     name: Release gate
     runs-on: ubuntu-latest
+    outputs:
+      kind: ${{ steps.gate.outputs.kind }}
+      notes: ${{ steps.gate.outputs.notes }}
+      release_tag: ${{ steps.gate.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,7 +61,17 @@ jobs:
           node-version: 22
           cache: npm
       - name: Enforce release notes + version/tag match
+        id: gate
         run: node scripts/check-release.mjs "${{ env.RELEASE_TAG }}"
+      - name: Patch release needs the line's GitHub Release to attach to
+        if: ${{ steps.gate.outputs.kind == 'patch' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${{ steps.gate.outputs.release_tag }}" --repo "${{ github.repository }}" >/dev/null || {
+            echo "::error::No GitHub Release for ${{ steps.gate.outputs.release_tag }}. Release the X.Y.0 line first; a patch attaches to it."
+            exit 1
+          }
       - name: Install dependencies
         run: npm ci
       - name: Type-check
@@ -150,11 +172,14 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Create Release
+      - name: Create or update Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
+          # A patch (X.Y.Z) goes to the line's existing X.Y.0 release: its body is
+          # refreshed from releases/vX.Y.md, its title follows the newest patch
+          # and the new installers are attached (same-name files are replaced).
+          tag_name: ${{ needs.gate.outputs.release_tag }}
           name: ${{ env.RELEASE_TAG }}
-          body_path: releases/${{ env.RELEASE_TAG }}.md
+          body_path: ${{ needs.gate.outputs.notes }}
           files: artifacts/**/*
           fail_on_unmatched_files: true

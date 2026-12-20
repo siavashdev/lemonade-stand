@@ -1,6 +1,6 @@
 ---
 name: create-release
-description: Cut and publish a Lemonade Stand release by following docs/RELEASING.md - bump the version in package.json, write releases/vX.Y.Z.md, run the release gate (check-release, typecheck, audit, tests), merge the release/X.Y branch into main through a PR, then tag vX.Y.Z and push the tag to trigger the Release workflow. Also covers hotfix/patch releases and resuming an interrupted release. Use when asked to create, cut, ship, publish, tag or trigger a release or hotfix, bump the version, or prepare release notes. It does not watch the pipeline.
+description: Cut and publish a Lemonade Stand release by following docs/RELEASING.md - bump the version in package.json, write the release notes (releases/vX.Y.md, one file per minor line; patches add a section to it), run the release gate (check-release, typecheck, audit, tests), merge the release/X.Y branch into main through a PR, then tag vX.Y.Z and push the tag to trigger the Release workflow. Also covers patch/hotfix releases and resuming an interrupted release. Use when asked to create, cut, ship, publish, tag or trigger a release or hotfix, bump the version, or prepare release notes. It does not watch the pipeline.
 ---
 
 # Create a Lemonade Stand release
@@ -13,15 +13,15 @@ Does in one pass what [docs/RELEASING.md](../../../docs/RELEASING.md) describes.
 
 **When something is off** (a tag or PR already exists, a check fails, a push is rejected, an earlier attempt was interrupted), read [references/resume-and-troubleshooting.md](references/resume-and-troubleshooting.md) (`.github/skills/create-release/references/resume-and-troubleshooting.md`) before acting.
 
-Placeholders: `X.Y.Z` = target version, `vPREV` = latest released tag, `<branch>` = `release/X.Y`, `<validated-sha>` = the commit you validated and pushed (`git rev-parse HEAD` after Step 7). Commands are PowerShell (7 or Windows PowerShell 5.1); `git`, `npm` and `gh` behave the same in any shell. PowerShell keeps going after a failed `git`/`npm`/`gh` command, so check each exit code and never put a write (`git push`, `git tag`, `gh pr merge`) in the same block as a check that could fail, unless the block guards itself with `throw`. Blocks marked *one call* carry variables; otherwise variables don't survive between shell calls, so substitute printed values (`<pr-url>`, `<merge-sha>`) into later blocks.
+Placeholders: `X.Y.Z` = target version, `vPREV` = latest released tag, `<branch>` = `release/X.Y`, `<notes>` = `releases/vX.Y.md` (the notes file of the line, for minor and patch releases alike), `<validated-sha>` = the commit you validated and pushed (`git rev-parse HEAD` after Step 7). Commands are PowerShell (7 or Windows PowerShell 5.1); `git`, `npm` and `gh` behave the same in any shell. PowerShell keeps going after a failed `git`/`npm`/`gh` command, so check each exit code and never put a write (`git push`, `git tag`, `gh pr merge`) in the same block as a check that could fail, unless the block guards itself with `throw`. Blocks marked *one call* carry variables; otherwise variables don't survive between shell calls, so substitute printed values (`<pr-url>`, `<merge-sha>`) into later blocks.
 
 ## Why the rules exist
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`. Its `gate` job (`scripts/check-release.mjs <tag>` + typecheck) and `audit` job (`npm audit --audit-level=high`) must pass before `build` (Windows, macOS, Linux) and `release` (GitHub Release whose body is `releases/<tag>.md`) run. A failure after tagging means deleting and re-pushing the tag, so reproduce `gate` and `audit` locally first (Step 5).
+Pushing a `v*` tag runs `.github/workflows/release.yml`. Its `gate` job (`scripts/check-release.mjs <tag>` + typecheck) and `audit` job (`npm audit --audit-level=high`) must pass before `build` (Windows, macOS, Linux) and `release` run. Notes are one file per minor line, `releases/vX.Y.md`. `X.Y.0` creates the line's GitHub Release (body = that file). A patch `X.Y.Z` adds no file: its notes are a `## vX.Y.Z` section in the same file, the gate only checks `package.json` against the tag (and that the `vX.Y.0` release exists), and `release` attaches the installers to the existing `vX.Y.0` release, refreshing its body and renaming its title to the new tag. A failure after tagging means deleting and re-pushing the tag, so reproduce `gate` and `audit` locally first (Step 5).
 
 ## Invariants
 
-- `package.json` `version` = `X.Y.Z`, tag = `vX.Y.Z`, notes = `releases/vX.Y.Z.md` (non-empty). The gate fails if they drift.
+- `package.json` `version` = `X.Y.Z` and tag = `vX.Y.Z`. For `X.Y.0`, notes = `releases/vX.Y.md` (non-empty). For a patch, notes = a `## vX.Y.Z` section appended to the bottom of `releases/vX.Y.md`; never create a file per patch. The gate fails if the version and tag drift.
 - The tag points at a commit that already contains the bump and the notes: the release PR's merge commit (Step 9). Never tag an unmerged or unpushed commit.
 - Lightweight tag (like every existing tag), pushed on its own and never in the same `git push` as a branch (release.yml warns that a combined push may not trigger the workflow).
 - PRs are merged with a merge commit. Release branches are never deleted (hotfixes branch from them).
@@ -36,7 +36,7 @@ Never do these unless the user explicitly asks: force-push; delete, move or recr
 The user may give `X.Y.Z`, a bump keyword (`patch`, `minor`, `major`), neither, and/or `prepare-only` (do Steps 0-7, push nothing, report).
 
 - If the user wants only one part (for example "write the release notes" or "bump the version"), do just that step and stop.
-- A patch of an already-released line (`Z > 0`) is a hotfix: follow [references/hotfix.md](references/hotfix.md) (`.github/skills/create-release/references/hotfix.md`) instead of this procedure.
+- A patch (`Z > 0`) of the **current** line is cut with this procedure, on `release/X.Y`. Use [references/hotfix.md](references/hotfix.md) (`.github/skills/create-release/references/hotfix.md`) instead only when a newer release branch already exists on `origin`, so `main` is ahead of the line being patched.
 
 ## Step 0 - Preflight (read-only)
 
@@ -48,7 +48,7 @@ $v = node -p "require('./package.json').version"
 $remoteTags = git ls-remote --tags --refs --sort=-v:refname origin 'refs/tags/v*' | ForEach-Object { $_ -replace '^.*refs/tags/', '' }
 "released tags        : " + (($remoteTags | Select-Object -First 3) -join ', ')
 "local-only tags      : " + ((git tag --list 'v*' | Where-Object { $_ -notin $remoteTags }) -join ', ')
-"notes for $v exist   : " + (Test-Path "releases/v$v.md")
+"notes file <notes> exists : " + (Test-Path ("releases/v" + ($v -replace '\.\d+$','') + ".md"))
 gh auth status
 ```
 
@@ -73,7 +73,7 @@ gh auth status
 Then check the target in this order, and stop and ask if a check fails:
 
 1. Plain `MAJOR.MINOR.PATCH` only. Reject pre-release suffixes (the pipeline would publish them as a normal release) and build metadata (`npm version` strips it, so the tag would no longer match).
-2. `Z > 0` is a hotfix: switch to [references/hotfix.md](references/hotfix.md) now; its own checks apply.
+2. `Z > 0` is a patch. Confirm the line's first release exists (`git ls-remote --tags --refs origin refs/tags/vX.Y.0` prints a line, and `gh release view vX.Y.0` succeeds): the pipeline attaches the patch to it. If a newer `release/*` branch exists on `origin` than `release/X.Y`, switch to [references/hotfix.md](references/hotfix.md) now; its own checks apply. Otherwise continue here.
 3. Tag `vX.Y.Z` is already on `origin` (already tagged), or exists only locally (leftover from an interrupted run): follow the resume reference. Never re-tag.
 4. Greater than `vPREV`, and `MAJOR.MINOR` matches `release/MAJOR.MINOR`.
 
@@ -103,28 +103,31 @@ node -p "[require('./package-lock.json').version, require('./package-lock.json')
 
 `--allow-same-version` makes the bump idempotent: when `package.json` already says `X.Y.Z` it just repairs the lockfile's version fields (a hand-edited bump leaves them stale). Always pass `--no-git-tag-version`: the tag is created later, on the merge commit. Check `git diff package.json package-lock.json`: only version lines (plus intended dependency changes) should differ.
 
-## Step 4 - Write the release notes (`releases/vX.Y.Z.md`)
+## Step 4 - Write the release notes (`releases/vX.Y.md`)
 
-The file becomes the GitHub Release body verbatim, so write for users of the app.
+The notes file is the GitHub Release body verbatim, so write for users of the app. There is **one file per minor line** (`<notes>` = `releases/vX.Y.md`); never create a file for a patch.
 
-- Exists and is complete (non-empty, no template placeholders): **keep it**. It is the user's text; only fix a wrong title or date.
-- Exists but is empty or still has placeholders: edit it in place. Never overwrite a draft.
-- Missing: `Copy-Item releases/TEMPLATE.md releases/vX.Y.Z.md`, then fill it in with the file-edit tool (UTF-8, LF; never `>` redirection).
-- Layout: `# vX.Y.Z`, `_Release date: YYYY-MM-DD_` (today), a one or two sentence summary, then `## Added`, `## Changed`, `## Fixed`, `## Known issues` (and `## Security` when fixing advisories). Delete sections with nothing to say (v0.10.1 has only "Fix").
+- **`X.Y.0`:** the file is the whole release.
+  - Exists and is complete (non-empty, no template placeholders): **keep it**. It is the user's text; only fix a wrong title or date.
+  - Exists but is empty or still has placeholders: edit it in place. Never overwrite a draft.
+  - Missing: `Copy-Item releases/TEMPLATE.md releases/vX.Y.md`, then fill it in with the file-edit tool (UTF-8, LF; never `>` redirection).
+  - Layout: `# vX.Y`, `_Release date: YYYY-MM-DD_` (today), a one or two sentence summary, then `## Added`, `## Changed`, `## Fixed`, `## Known issues` (and `## Security` when fixing advisories). Delete sections with nothing to say.
+- **`X.Y.Z` (`Z > 0`):** `<notes>` already exists. **Append** a `## vX.Y.Z` section at the bottom (oldest patch first, newest last), keeping everything above it untouched. The section has `_Release date: YYYY-MM-DD_`, a one-line summary, and `### Added` / `### Changed` / `### Fixed` / `### Security` as needed (one heading level down, because it sits inside the line's file). If the section already exists and is complete, keep it. Gather facts from `vPREV..HEAD`, where `vPREV` is the previous patch tag.
 - One bullet per user-visible change: a **bold name**, then what it does and why it matters; sub-bullets for detail. Link issues or PRs (`[#28](https://github.com/siavashdev/lemonade-stand/issues/28)`) when commits reference them.
 - Gather facts with `git log --oneline --no-merges vPREV..HEAD`, `git diff --stat vPREV..HEAD`, and `git diff --stat` for uncommitted work. Read the key diffs and the docs the sprint touched.
 - Classify by what changed, not by commit prefix: `add:` is used for nearly everything here, even "add: new release". Skip tests, CI, refactors and the release commit itself. Merge dependency bumps into a single bullet.
-- Never invent changes or "Known issues", and never leave template text. If the evidence is thin, say less.
-- Style references: [releases/v0.12.0.md](../../../releases/v0.12.0.md) (full release) and [releases/v0.10.1.md](../../../releases/v0.10.1.md) (hotfix).
+- Never invent changes or "Known issues", and never leave template text (including the HTML comment block at the end of `TEMPLATE.md`). If the evidence is thin, say less.
+- Style references: [releases/v0.12.md](../../../releases/v0.12.md) (full release) and [releases/v0.14.md](../../../releases/v0.14.md) (a line with a `## v0.14.1` patch section at the bottom).
 
 ## Step 5 - Validate (the pipeline's gate and audit, plus what PR CI runs)
 
 ```powershell
-node scripts/check-release.mjs vX.Y.Z   # exactly what the pipeline gate runs
+node scripts/check-release.mjs vX.Y.Z   # exactly what the pipeline gate runs (a minor release also needs <notes>; a patch only needs the version to match)
 npm run typecheck                       # the gate runs this too
 npm run audit                           # the pipeline's audit job; fails on high/critical
 npm test                                # what PR CI runs
-Select-String -Path releases/vX.Y.Z.md -Pattern '\{VERSION\}|\{YYYY-MM-DD\}|New features\.|Behaviour changes\.|Bug fixes\.|Anything users should be aware of\.'   # must print nothing
+Select-String -Path releases/vX.Y.md -Pattern '\{VERSION\}|\{MAJOR\}|\{YYYY-MM-DD\}|New features\.|Behaviour changes\.|Bug fixes\.|Anything users should be aware of\.|<!--'   # must print nothing
+Select-String -Path releases/vX.Y.md -SimpleMatch '## vX.Y.Z'   # patch only: must print the section you added
 ```
 
 All five take seconds. They read the working tree, so run them after Step 2's sync, on exactly the files that will ship.
@@ -153,8 +156,8 @@ Skip the question only when the user's request explicitly pre-approves the relea
 2. Release files (a no-op if they are already committed; never create an empty commit):
 
 ```powershell
-git add -- package.json package-lock.json releases/vX.Y.Z.md
-git diff --cached --quiet -- package.json package-lock.json releases/vX.Y.Z.md; if ($LASTEXITCODE -ne 0) { git commit -m "add: Release vX.Y.Z" -- package.json package-lock.json releases/vX.Y.Z.md } else { "release files already committed; nothing to commit" }
+git add -- package.json package-lock.json releases/vX.Y.md
+git diff --cached --quiet -- package.json package-lock.json releases/vX.Y.md; if ($LASTEXITCODE -ne 0) { git commit -m "add: Release vX.Y.Z" -- package.json package-lock.json releases/vX.Y.md } else { "release files already committed; nothing to commit" }
 ```
 
 3. `git status --short` must show nothing that was meant to ship. Note `git rev-parse HEAD`: that is `<validated-sha>`.
@@ -168,7 +171,7 @@ Run as *one call*; it stops itself on failure. Note the printed PR URL for Step 
 ```powershell
 git push -u origin <branch>; if ($LASTEXITCODE -ne 0) { throw 'push failed' }
 $pr = (gh pr list --head <branch> --base main --state open --json url | ConvertFrom-Json) | Select-Object -First 1 -ExpandProperty url
-if (-not $pr) { $pr = gh pr create --base main --head <branch> --title "Release vX.Y.Z" --body-file releases/vX.Y.Z.md | Select-Object -Last 1 }
+if (-not $pr) { $pr = gh pr create --base main --head <branch> --title "Release vX.Y.Z" --body-file releases/vX.Y.md | Select-Object -Last 1 }   # patch: use --body "Patch release vX.Y.Z (notes: releases/vX.Y.md)" instead, so the PR doesn't carry the whole line's notes
 if (-not $pr) { throw 'no PR url' }
 $pr
 gh pr merge $pr --merge --match-head-commit (git rev-parse HEAD)
@@ -191,7 +194,7 @@ $sha = $info.mergeCommit.oid
 "PR state                    : $($info.state)"
 "merge commit                : $sha"
 git diff --quiet <validated-sha> $sha; "tree identical to validated : " + ($LASTEXITCODE -eq 0)
-git cat-file -e "${sha}:releases/vX.Y.Z.md"; "notes in merge commit        : " + ($LASTEXITCODE -eq 0)
+git cat-file -e "${sha}:releases/vX.Y.md"; "notes in merge commit        : " + ($LASTEXITCODE -eq 0)
 "version in merge commit     : " + (git show "${sha}:package.json" | ConvertFrom-Json).version
 ```
 
@@ -226,4 +229,4 @@ Only if there is still none, use the documented manual fallback, once:
 
 ## Step 11 - Report
 
-Short and factual: version and tag, PR link and merge commit, validation results, the run URL, and the release page (`<repo URL from git remote get-url origin, without .git>/releases/tag/vX.Y.Z`, which appears when the workflow finishes). Mention that `gate` and `audit` must pass before any installer is built, and give the next-sprint commands from RELEASING.md (`git checkout -b release/<next>`, `git push --set-upstream origin release/<next>`).
+Short and factual: version and tag, PR link and merge commit, validation results, the run URL, and the release page (`<repo URL from git remote get-url origin, without .git>/releases/tag/vX.Y.0`, which appears when the workflow finishes; a patch updates the existing `vX.Y.0` page, renames its title to `vX.Y.Z` and adds the new installers beside the old ones, while the git tag and URL stay `vX.Y.0`). Mention that `gate` and `audit` must pass before any installer is built, and give the next-sprint commands from RELEASING.md (`git checkout -b release/<next>`, `git push --set-upstream origin release/<next>`).

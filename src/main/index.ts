@@ -886,7 +886,7 @@ function openMonitorWindow(at?: { x: number; y: number }): void {
     minWidth: 380,
     minHeight: 360,
     title: 'Lemonade Stand – Monitoring',
-    backgroundColor: '#0f1a1c',
+    backgroundColor: '#15110e',
     icon: resolveIconPath(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.mjs'),

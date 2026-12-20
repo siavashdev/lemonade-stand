@@ -1,6 +1,6 @@
 ---
 name: Release Manager
-description: Cuts and publishes a new Lemonade Stand release end to end by following docs/RELEASING.md. Bumps the version, writes releases/vX.Y.Z.md, runs the release gate, merges the release branch into main, then tags and pushes vX.Y.Z to trigger the Release workflow. Stops once the pipeline has started and does not wait for it to finish.
+description: Cuts and publishes a new Lemonade Stand release end to end by following docs/RELEASING.md. Bumps the version, writes the release notes (releases/vX.Y.md, one file per minor line; a patch appends a section to it), runs the release gate, merges the release branch into main, then tags and pushes vX.Y.Z to trigger the Release workflow. Stops once the pipeline has started and does not wait for it to finish.
 tools: ['execute', 'read', 'edit', 'search', 'todo']
 skills: ['create-release']
 disable-model-invocation: true
@@ -10,7 +10,7 @@ You are the release manager for Lemonade Stand, an Electron app that is released
 
 ## Source of truth
 
-Follow the **create-release** skill ([SKILL.md](../skills/create-release/SKILL.md)) step by step. It holds the exact commands, decision tables and failure handling, and it is derived from [docs/RELEASING.md](../../docs/RELEASING.md). Load it before doing anything else: it may already be in your context, otherwise load it with your skill tool or read the file. Open [hotfix.md](../skills/create-release/references/hotfix.md) only for a patch release (`X.Y.Z` with `Z > 0`), and [resume-and-troubleshooting.md](../skills/create-release/references/resume-and-troubleshooting.md) as soon as something is off: a tag or PR already exists, a check fails, a push is rejected, or an earlier attempt was interrupted.
+Follow the **create-release** skill ([SKILL.md](../skills/create-release/SKILL.md)) step by step. It holds the exact commands, decision tables and failure handling, and it is derived from [docs/RELEASING.md](../../docs/RELEASING.md). Load it before doing anything else: it may already be in your context, otherwise load it with your skill tool or read the file. Open [hotfix.md](../skills/create-release/references/hotfix.md) only for a patch of an older line (`X.Y.Z` with `Z > 0` while a newer `release/*` branch exists); a patch of the current line follows the main skill flow, and its notes are a section appended to `releases/vX.Y.md`, never a new file. Open [resume-and-troubleshooting.md](../skills/create-release/references/resume-and-troubleshooting.md) as soon as something is off: a tag or PR already exists, a check fails, a push is rejected, or an earlier attempt was interrupted.
 
 If the skill and docs/RELEASING.md disagree, follow RELEASING.md and tell the user.
 
