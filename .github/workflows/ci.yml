@@ -34,6 +34,8 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Prepare Electron binary
+        run: npm run predev
       - name: Type-check
         run: npm run typecheck
       - name: Run core tests (unit + filesystem MCP integration)
@@ -55,5 +57,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
       - name: Install dependencies
         run: npm ci
+      - name: Prepare Electron binary
+        run: npm run predev
       - name: Run opt-in uvx server tests (time, sqlite, git, fetch)
         run: npm run test:optional
