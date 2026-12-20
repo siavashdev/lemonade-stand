@@ -1,6 +1,6 @@
 # Lemonade Stand
 
-[![Latest Release](https://img.shields.io/github/package-json/v/siavashdev/lemonade-stand/main?label=Latest%20Release&color=f5c542)](https://github.com/siavashdev/lemonade-stand/releases/latest)
+[![Latest Release](https://img.shields.io/github/package-json/v/siavashdev/lemonade-stand/main?label=Latest%20Release&color=4a7d1f)](https://github.com/siavashdev/lemonade-stand/releases/latest)
 [![GitHub downloads](https://img.shields.io/github/downloads/siavashdev/lemonade-stand/total?label=GitHub%20downloads&color=22b07d)](https://github.com/siavashdev/lemonade-stand/releases)
 [![Release pipeline](https://img.shields.io/github/actions/workflow/status/siavashdev/lemonade-stand/release.yml?label=Release%20pipeline)](https://github.com/siavashdev/lemonade-stand/actions/workflows/release.yml)
 
@@ -8,13 +8,13 @@
 
 <p align="center">
   <a href="https://github.com/siavashdev/lemonade-stand/releases/latest/download/Lemonade-Stand-Windows-x64.exe">
-    <img src="https://img.shields.io/badge/Windows_x64-Download_EXE-f5c542?style=for-the-badge" height="26" alt="Download the latest Lemonade Stand for Windows x64 (EXE)" />
+    <img src="https://img.shields.io/badge/Windows_x64-Download_EXE-4a7d1f?style=for-the-badge" height="26" alt="Download the latest Lemonade Stand for Windows x64 (EXE)" />
   </a>
   <a href="https://github.com/siavashdev/lemonade-stand/releases/latest/download/Lemonade-Stand-macOS-arm64.dmg">
-    <img src="https://img.shields.io/badge/macOS_Apple_Silicon-Download_DMG-f5c542?style=for-the-badge&logo=apple&logoColor=17262a" height="26" alt="Download the latest Lemonade Stand for macOS Apple Silicon (DMG)" />
+    <img src="https://img.shields.io/badge/macOS_Apple_Silicon-Download_DMG-4a7d1f?style=for-the-badge&logo=apple&logoColor=ffffff" height="26" alt="Download the latest Lemonade Stand for macOS Apple Silicon (DMG)" />
   </a>
   <a href="https://github.com/siavashdev/lemonade-stand/releases/latest/download/Lemonade-Stand-Linux-x64.AppImage">
-    <img src="https://img.shields.io/badge/Linux_x64-Download_AppImage-f5c542?style=for-the-badge&logo=linux&logoColor=17262a" height="26" alt="Download the latest Lemonade Stand for Linux x64 (AppImage)" />
+    <img src="https://img.shields.io/badge/Linux_x64-Download_AppImage-4a7d1f?style=for-the-badge&logo=linux&logoColor=ffffff" height="26" alt="Download the latest Lemonade Stand for Linux x64 (AppImage)" />
   </a>
 </p>
 

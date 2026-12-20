@@ -51,6 +51,7 @@ import {
   ExclamationTriangleIcon,
   LightBulbIcon,
   MicrophoneIcon,
+  MoonIcon,
   PitcherIcon,
   ServerIcon,
   ShieldCheckIcon,
@@ -58,6 +59,7 @@ import {
   SpeakerXMarkIcon,
   StopIcon,
   StopSpeakingIcon,
+  SunIcon,
   TrashIcon
 } from './icons'
 import { LogViewer } from './LogViewer'
@@ -1510,8 +1512,8 @@ export function App(): JSX.Element {
             role="img"
             aria-label="Lemonade Stand logo"
           >
-            <rect x="4" y="4" width="56" height="56" rx="14" fill="#f5c542" />
-            <path d="M4 18 H60 V24 H4 Z" fill="#e05a5a" />
+            <rect className="logo-base" x="4" y="4" width="56" height="56" rx="14" />
+            <path d="M4 18 H60 V24 H4 Z" fill="#5aa14e" />
             <path
               d="M12 18 V24 M24 18 V24 M36 18 V24 M48 18 V24"
               stroke="#ffffff"
@@ -1563,7 +1565,7 @@ export function App(): JSX.Element {
                   role="menuitemradio"
                   aria-checked={theme === 'light'}
                 >
-                  ☀️ Light
+                  <SunIcon /> Light
                 </button>
                 <button
                   className={`brand-menu-item ${theme === 'dark' ? 'active' : ''}`}
@@ -1574,7 +1576,7 @@ export function App(): JSX.Element {
                   role="menuitemradio"
                   aria-checked={theme === 'dark'}
                 >
-                  🌙 Dark
+                  <MoonIcon /> Dark
                 </button>
                 <div className="brand-menu-divider" />
                 <button

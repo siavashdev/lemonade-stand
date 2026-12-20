@@ -1,31 +1,37 @@
-/* Default (dark) theme , "Mocha & Lemon": matte warm neutrals with the logo lemon
-   as the only accent. A light "Lemon Paper" theme lives under [data-theme="light"]
-   below; the top-bar toggle flips the attribute on <html>. */
+/* Default (dark) theme , "Ink & Leaf": near-black neutrals with no hue of their own.
+   Chrome (primary buttons, tags, links, status dots) stays neutral; the lemon-leaf
+   green accent only marks what is active: selected, running, live, focused.
+   --accent is that green; --accent-ink is the neutral emphasis colour; --accent-fill
+   is the neutral primary-button fill. Success states ("ok", "online") stay quiet.
+   A light "Paper" theme lives under [data-theme="light"] below; the top-bar toggle
+   flips the attribute on <html>. */
 :root,
 :root[data-theme='dark'] {
-  --bg: #15110e;
-  --panel: #1e1814;
-  --border: #2e251f;
-  --hair: #261f1a;
-  --text: #efe6da;
-  --text-cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='24' viewBox='0 0 16 24'%3E%3Cpath d='M5 4h6M8 4v16M5 20h6' fill='none' stroke='%2315110e' stroke-width='3'/%3E%3Cpath d='M5 4h6M8 4v16M5 20h6' fill='none' stroke='%23efe6da' stroke-width='1.5'/%3E%3C/svg%3E");
-  --muted: #a1917f;
-  --accent: #f5c542;
-  --accent-fill: linear-gradient(135deg, #ffd95e, #f0b429);
-  --accent-deep: #c99a26;
-  --accent-soft: rgba(245, 197, 66, 0.14);
-  --accent-glow: rgba(245, 197, 66, 0.25);
-  --on-accent: #1a1400;
-  --user: #33291a;
-  --user-text: #fbeab8;
-  --tool: #1e1814;
+  --bg: #0b0b0c;
+  --panel: #131315;
+  --border: #242428;
+  --hair: #1b1b1e;
+  --text: #ececee;
+  --text-cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='24' viewBox='0 0 16 24'%3E%3Cpath d='M5 4h6M8 4v16M5 20h6' fill='none' stroke='%230b0b0c' stroke-width='3'/%3E%3Cpath d='M5 4h6M8 4v16M5 20h6' fill='none' stroke='%23ececee' stroke-width='1.5'/%3E%3C/svg%3E");
+  --muted: #8e8e96;
+  --accent: #7ac943;
+  --accent-ink: #f4f4f5;
+  --accent-fill: linear-gradient(135deg, #ffffff, #d4d4d8);
+  --accent-deep: #4f8f2a;
+  --accent-soft: rgba(122, 201, 67, 0.14);
+  --accent-glow: rgba(122, 201, 67, 0.25);
+  --on-accent: #0a0a0a;
+  --logo: #f4f4f5;
+  --user: #1f1f23;
+  --user-text: #f4f4f5;
+  --tool: #131315;
   --err: #3a211b;
   --err-text: #f5b4a2;
   --warn-bg: #3a2d17;
   --warn-text: #e8c88c;
   --warn-border: #5c4622;
-  --ok: #8fd19e;
-  --send-bg: var(--accent-soft);
+  --ok: #cfcfd6;
+  --send-bg: rgba(244, 244, 245, 0.08);
   /* Context-usage indicator category palette. */
   --c-system: #6ea8fe;
   --c-tools: #7b8cff;
@@ -36,32 +42,34 @@
 }
 
 :root[data-theme='light'] {
-  --bg: #f8f3ea;
-  --panel: #fffcf6;
-  --border: #e6dccb;
-  --hair: #eee5d6;
-  --text: #2b2418;
-  --text-cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='24' viewBox='0 0 16 24'%3E%3Cpath d='M5 4h6M8 4v16M5 20h6' fill='none' stroke='%23fffcf6' stroke-width='3'/%3E%3Cpath d='M5 4h6M8 4v16M5 20h6' fill='none' stroke='%232b2418' stroke-width='1.5'/%3E%3C/svg%3E");
-  --muted: #857a68;
-  /* Leaf green keeps text and solid badges readable on paper. Filled primary
-     buttons keep their lemon gradient and dark text. */
-  --accent: #387342;
-  --accent-fill: linear-gradient(135deg, #ffd95e, #f0b429);
-  --accent-deep: #2b5832;
-  --accent-soft: rgba(56, 115, 66, 0.05);
-  --accent-glow: rgba(56, 115, 66, 0.24);
-  --on-accent: #1a1400;
-  --on-solid-accent: #fffcf6;
-  --user: #fbefc4;
-  --user-text: #4a3800;
-  --tool: #fffcf6;
+  --bg: #f4f4f5;
+  --panel: #ffffff;
+  --border: #e2e2e5;
+  --hair: #ececef;
+  --text: #111113;
+  --text-cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='24' viewBox='0 0 16 24'%3E%3Cpath d='M5 4h6M8 4v16M5 20h6' fill='none' stroke='%23ffffff' stroke-width='3'/%3E%3Cpath d='M5 4h6M8 4v16M5 20h6' fill='none' stroke='%23111113' stroke-width='1.5'/%3E%3C/svg%3E");
+  --muted: #6e6e76;
+  /* A deeper leaf green keeps text and solid badges readable on paper. Filled
+     primary buttons are ink with white text. */
+  --accent: #4a7d1f;
+  --accent-ink: #18181b;
+  --accent-fill: linear-gradient(135deg, #3f3f46, #111113);
+  --accent-deep: #355c16;
+  --accent-soft: rgba(74, 125, 31, 0.08);
+  --accent-glow: rgba(74, 125, 31, 0.28);
+  --on-accent: #ffffff;
+  --on-solid-accent: #ffffff;
+  --logo: #d9d9de;
+  --user: #e8e8ea;
+  --user-text: #18181b;
+  --tool: #ffffff;
   --err: #fde3dc;
   --err-text: #a5392a;
   --warn-bg: #fff3d1;
   --warn-text: #7a5a00;
   --warn-border: #e6cf7a;
-  --ok: #3f9a5f;
-  --send-bg: rgba(240, 180, 41, 0.2);
+  --ok: #52525b;
+  --send-bg: rgba(24, 24, 27, 0.08);
   /* Context-usage indicator category palette (tuned for the light theme). */
   --c-system: #3b82c4;
   --c-tools: #6a6fd8;
@@ -175,6 +183,12 @@ body {
   height: 22px;
   flex: 0 0 auto;
   display: block;
+}
+
+/* The tile follows the theme (near-white on dark, soft grey on light); the
+   awning stays leaf green. */
+.brand-logo .logo-base {
+  fill: var(--logo);
 }
 
 /* Hamburger button + menu next to the app title. */
@@ -312,7 +326,7 @@ body {
 }
 
 .session-seg-btn.primary {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .session-seg-btn.primary:hover:not(:disabled) {
@@ -380,8 +394,8 @@ body {
 }
 
 .server-status.online .server-dot {
-  background: #3fb950;
-  box-shadow: 0 0 6px #3fb95088;
+  background: var(--ok);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--ok) 50%, transparent);
 }
 
 .server-status.offline .server-dot {
@@ -492,12 +506,12 @@ body {
   /* The conic-gradient ring is applied inline, per render. Its "unused" arc
      uses var(--border); override it locally to a lighter tone so the ring track
      reads clearly against the panel instead of blending in. */
-  --border: #3a5560;
+  --border: #34343a;
 }
 
-/* Light theme: use a soft neutral track instead of the dark teal. */
+/* Light theme: use a soft neutral track instead of the dark one. */
 :root[data-theme='light'] .usage-donut {
-  --border: #d8d2a8;
+  --border: #d4d4d8;
 }
 
 .usage-donut-hole {
@@ -648,14 +662,14 @@ body {
   align-items: center;
   gap: 8px;
   padding: 7px 9px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-ink) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent-ink) 8%, transparent);
   border-radius: 8px;
   font-size: 11px;
 }
 
 .context-max-icon {
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: 13px;
   line-height: 1;
   flex: 0 0 auto;
@@ -667,14 +681,14 @@ body {
 }
 
 .context-max-text strong {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .context-max-use {
   flex: 0 0 auto;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--accent-ink);
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-ink);
   border-radius: 999px;
   padding: 2px 10px;
   font-size: 11px;
@@ -684,8 +698,8 @@ body {
 }
 
 .context-max-use:hover:not(:disabled) {
-  background: var(--accent);
-  color: var(--on-solid-accent, var(--on-accent));
+  background: var(--accent-ink);
+  color: var(--on-accent);
 }
 
 .context-max-use:disabled {
@@ -807,7 +821,7 @@ body {
 }
 
 .context-apply {
-  border: 1px solid var(--accent);
+  border: 1px solid var(--accent-ink);
   background: var(--accent-fill);
   color: var(--on-accent);
   border-radius: 6px;
@@ -1050,9 +1064,9 @@ body {
 }
 
 .monitor-pill.working .monitor-dot {
-  background: var(--ok);
+  background: var(--accent);
   opacity: 1;
-  box-shadow: 0 0 6px var(--ok);
+  box-shadow: 0 0 6px var(--accent);
   animation: pulse 1s ease-in-out infinite;
 }
 
@@ -1092,8 +1106,8 @@ body {
   padding: 0 5px;
   margin-left: 1px;
   border-radius: 9px;
-  background: var(--accent);
-  color: var(--on-solid-accent, var(--on-accent));
+  background: var(--accent-ink);
+  color: var(--on-accent);
   font-size: 10px;
   font-weight: 700;
   line-height: 1;
@@ -1177,8 +1191,8 @@ body {
   border-radius: 999px;
   padding: 0 6px;
   font-size: 10px;
-  color: var(--accent);
-  border: 1px solid var(--accent);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-ink);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1327,8 +1341,8 @@ body {
 .loaded-row-badge {
   font-size: 9px;
   font-weight: 700;
-  color: var(--accent);
-  border: 1px solid var(--accent);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-ink);
   border-radius: 999px;
   padding: 1px 7px;
   flex: none;
@@ -1357,13 +1371,13 @@ body {
 }
 
 .loaded-row-link.primary {
-  color: var(--accent);
-  border-color: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent-ink);
 }
 
 .loaded-row-link.primary:hover:not(:disabled) {
-  background: var(--accent);
-  color: var(--on-solid-accent, var(--on-accent));
+  background: var(--accent-ink);
+  color: var(--on-accent);
 }
 
 .loaded-row-link:disabled {
@@ -1634,7 +1648,7 @@ body {
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .plan-count {
@@ -1734,7 +1748,7 @@ body {
 
 .plan-bar-caret {
   flex: 0 0 auto;
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: 11px;
   transition: transform 0.15s ease;
 }
@@ -1752,7 +1766,7 @@ body {
 }
 
 .plan-bar.complete .plan-bar-summary {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .plan-bar-count {
@@ -2012,7 +2026,7 @@ body {
     90deg,
     var(--muted) 0%,
     var(--muted) 35%,
-    #ffd21f 50%,
+    var(--accent) 50%,
     var(--muted) 65%,
     var(--muted) 100%
   );
@@ -2045,7 +2059,7 @@ body {
 }
 
 .approval-tool {
-  color: var(--accent);
+  color: var(--accent-ink);
   font-family: var(--font-mono);
 }
 
@@ -2152,7 +2166,7 @@ body {
 .queued-influence-tag {
   flex: 0 0 auto;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .queued-influence-text {
@@ -2300,10 +2314,12 @@ body {
 
 .composer textarea {
   flex: 1;
-  /* Drag the bottom-right corner to make the prompt box taller. */
-  resize: vertical;
+  min-width: 0;
+  field-sizing: content;
+  resize: none;
   min-height: 44px;
-  max-height: 60vh;
+  max-height: min(240px, 30vh);
+  overflow-y: auto;
   padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid transparent;
@@ -2334,7 +2350,7 @@ body {
   padding: 0;
   border-radius: 999px;
   background: var(--send-bg);
-  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-ink) 55%, transparent);
   font-size: 20px;
   line-height: 1;
   display: flex;
@@ -2345,8 +2361,8 @@ body {
 }
 
 .composer button.send-btn:not(:disabled):hover {
-  background: color-mix(in srgb, var(--accent) 26%, transparent);
-  box-shadow: 0 0 0 3px var(--accent-glow);
+  background: color-mix(in srgb, var(--accent-ink) 18%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-ink) 22%, transparent);
 }
 
 .composer button.send-btn:not(:disabled):active {
@@ -2661,8 +2677,8 @@ body {
 }
 
 .badge.rec {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-ink);
+  color: var(--accent-ink);
 }
 
 .card-blurb {
@@ -2679,7 +2695,7 @@ body {
 }
 
 .card-status.ok {
-  color: #3fb950;
+  color: var(--ok);
 }
 
 .card-status.err {
@@ -2848,7 +2864,7 @@ body {
 .link-inline {
   background: none;
   border: none;
-  color: var(--accent);
+  color: var(--accent-ink);
   font: inherit;
   cursor: pointer;
   padding: 0;
@@ -2856,17 +2872,13 @@ body {
 }
 
 .card-status.warn-note {
-  color: var(--accent);
-}
-
-:root[data-theme='light'] .card-status.warn-note {
   color: var(--warn-text);
 }
 
 /* Download-size badge on not-yet-downloaded models. */
 .badge.size {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-ink);
+  color: var(--accent-ink);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2955,7 +2967,7 @@ body {
 .card-link {
   display: inline-block;
   margin-top: 8px;
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: 11px;
   text-decoration: none;
 }
@@ -2988,7 +3000,7 @@ body {
 
 .btn-on {
   background: var(--accent-fill);
-  border-color: var(--accent);
+  border-color: var(--accent-ink);
   color: var(--on-accent);
 }
 
@@ -3376,9 +3388,9 @@ button.server-status:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: var(--on-solid-accent, #1a1a1a);
+  border: 1px solid var(--accent-ink);
+  background: var(--accent-fill);
+  color: var(--on-accent);
   border-radius: 6px;
   padding: 6px 12px;
   cursor: pointer;
@@ -3671,7 +3683,7 @@ button.server-status:hover {
 .recipe-picker-item input[type='checkbox']:checked {
   border-color: var(--accent);
   background-color: var(--accent);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.4l2.3 2.3 4.7-5' fill='none' stroke='%231a1400' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.4l2.3 2.3 4.7-5' fill='none' stroke='%230a0a0a' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 .recipe-picker-item input[type='checkbox']:focus-visible {
@@ -3683,7 +3695,7 @@ button.server-status:hover {
   background: none;
   border: none;
   padding: 0;
-  color: var(--accent);
+  color: var(--accent-ink);
   cursor: pointer;
   font: inherit;
   text-decoration: underline;
@@ -3903,7 +3915,7 @@ button.server-status:hover {
 }
 
 .napkin-md a {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .napkin-md table {
@@ -4199,7 +4211,7 @@ button.server-status:hover {
 
 .creator-btn.primary {
   background: var(--accent-fill);
-  border-color: var(--accent);
+  border-color: var(--accent-ink);
   color: var(--on-accent);
 }
 
@@ -4437,8 +4449,8 @@ button.server-status:hover {
 }
 
 .logs-state.live .logs-dot {
-  background: #3fb950;
-  box-shadow: 0 0 6px #3fb95088;
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent-glow);
 }
 
 .logs-state.connecting .logs-dot {
@@ -4557,12 +4569,12 @@ button.server-status:hover {
 }
 
 .mon-activity.busy {
-  color: var(--ok);
+  color: var(--accent);
 }
 
 .mon-activity.busy .logs-dot {
-  background: var(--ok);
-  box-shadow: 0 0 6px var(--ok);
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent);
   animation: pulse 1s ease-in-out infinite;
 }
 

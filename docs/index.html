@@ -11,24 +11,27 @@
     <style>
       :root,
       :root[data-theme='dark'] {
-        --bg: #15110e;
-        --panel: #1e1814;
-        --border: #2e251f;
-        --text: #efe6da;
-        --muted: #a1917f;
-        --accent: #f5c542;
-        --accent-deep: #c99a26;
-        --accent-soft: rgba(245, 197, 66, 0.14);
-        --accent-glow: rgba(245, 197, 66, 0.25);
-        --on-accent: #1a1400;
-        --user: #33291a;
-        --user-text: #fbeab8;
-        --tool: #1e1814;
+        --bg: #0b0b0c;
+        --panel: #131315;
+        --border: #242428;
+        --text: #ececee;
+        --muted: #8e8e96;
+        --accent: #f4f4f5;
+        --accent-deep: #a1a1aa;
+        --accent-soft: rgba(244, 244, 245, 0.07);
+        --accent-glow: rgba(244, 244, 245, 0.16);
+        --on-accent: #0a0a0a;
+        --spark: #7ac943;
+        --spark-glow: rgba(122, 201, 67, 0.3);
+        --logo: #f4f4f5;
+        --user: #1f1f23;
+        --user-text: #f4f4f5;
+        --tool: #131315;
         --err: #3a211b;
         --err-text: #f5b4a2;
-        --ok: #8fd19e;
-        --awning: #e05a5a;
-        --leaf: #5aa14e;
+        --ok: #cfcfd6;
+        --awning: #5aa14e;
+        --leaf: #7ac943;
         --c-system: #6ea8fe;
         --c-tools: #7b8cff;
         --c-messages: #4fd1a5;
@@ -38,24 +41,27 @@
       }
 
       :root[data-theme='light'] {
-        --bg: #f8f3ea;
-        --panel: #fffcf6;
-        --border: #e6dccb;
-        --text: #2b2418;
-        --muted: #857a68;
-        --accent: #387342;
-        --accent-deep: #2b5832;
-        --accent-soft: rgba(56, 115, 66, 0.05);
-        --accent-glow: rgba(56, 115, 66, 0.24);
-        --on-accent: #1a1400;
-        --user: #fbefc4;
-        --user-text: #4a3800;
-        --tool: #fffcf6;
+        --bg: #f4f4f5;
+        --panel: #ffffff;
+        --border: #e2e2e5;
+        --text: #111113;
+        --muted: #6e6e76;
+        --accent: #18181b;
+        --accent-deep: #3f3f46;
+        --accent-soft: rgba(24, 24, 27, 0.05);
+        --accent-glow: rgba(24, 24, 27, 0.18);
+        --on-accent: #ffffff;
+        --spark: #4a7d1f;
+        --spark-glow: rgba(74, 125, 31, 0.28);
+        --logo: #d9d9de;
+        --user: #e8e8ea;
+        --user-text: #18181b;
+        --tool: #ffffff;
         --err: #fde3dc;
         --err-text: #a5392a;
-        --ok: #3f9a5f;
-        --awning: #e05a5a;
-        --leaf: #5aa14e;
+        --ok: #52525b;
+        --awning: #5aa14e;
+        --leaf: #4a7d1f;
         --c-system: #3b82c4;
         --c-tools: #6a6fd8;
         --c-messages: #2fa07a;
@@ -112,7 +118,7 @@
         z-index: -2;
         background:
           radial-gradient(600px circle at 15% 10%, var(--accent-soft), transparent 45%),
-          radial-gradient(700px circle at 85% 40%, rgba(90, 161, 78, 0.1), transparent 50%),
+          radial-gradient(700px circle at 85% 40%, rgba(122, 201, 67, 0.08), transparent 50%),
           radial-gradient(500px circle at 50% 90%, var(--accent-soft), transparent 45%);
         transition: opacity 0.4s ease;
       }
@@ -124,9 +130,9 @@
         left: 0;
         height: 3px;
         width: 0;
-        background: linear-gradient(90deg, var(--accent), var(--leaf));
+        background: linear-gradient(90deg, var(--text), var(--spark));
         z-index: 100;
-        box-shadow: 0 0 10px var(--accent-glow);
+        box-shadow: 0 0 10px var(--spark-glow);
       }
 
       /* ---- Floating page nav ---- */
@@ -170,7 +176,7 @@
         transition: border-color 0.2s ease, transform 0.2s ease;
       }
       .theme-toggle:hover {
-        border-color: var(--accent);
+        border-color: var(--spark);
         transform: rotate(-15deg);
       }
 
@@ -196,9 +202,9 @@
         transition: all 0.25s ease;
       }
       .dotrail button.active {
-        background: var(--accent);
-        border-color: var(--accent);
-        box-shadow: 0 0 10px var(--accent-glow);
+        background: var(--spark);
+        border-color: var(--spark);
+        box-shadow: 0 0 10px var(--spark-glow);
         transform: scale(1.3);
       }
       @media (max-width: 900px) {
@@ -252,7 +258,7 @@
         content: '';
         width: 22px;
         height: 2px;
-        background: var(--accent);
+        background: var(--spark);
         border-radius: 2px;
       }
 
@@ -320,8 +326,11 @@
         width: 8px;
         height: 8px;
         border-radius: 50%;
-        background: #3fb950;
-        box-shadow: 0 0 8px #3fb95088;
+        background: var(--spark);
+        box-shadow: 0 0 8px var(--spark-glow);
+      }
+      .logo-base {
+        fill: var(--logo);
       }
       .hero-logo {
         width: 108px;
@@ -345,10 +354,10 @@
         letter-spacing: -0.03em;
       }
       .hero h1 .lemon {
-        color: var(--accent);
+        color: var(--text);
       }
       .hero h1 .stand {
-        color: var(--leaf);
+        color: var(--spark);
       }
       .hero .lead {
         margin: 6px auto 0;
@@ -398,20 +407,19 @@
       }
 
       .btn.secondary {
-        background: #5aa14e;
-        color: var(--on-accent);
-        border-color: #5aa14e;
-        box-shadow: 0 8px 24px -8px var(--accent-glow);
+        background: var(--panel);
+        color: var(--text);
+        border-color: var(--border);
       } 
       
       .btn.secondary:hover {
-        box-shadow: 0 12px 30px -8px var(--accent-glow);
+        border-color: var(--text);
       }      
 
       .btn.white {
         background: #ffffff;
-        color: var(--on-accent);
-        border-color: #ffffff;
+        color: #111113;
+        border-color: var(--border);
         box-shadow: 0 8px 24px -8px var(--accent-glow);
       } 
       
@@ -527,7 +535,8 @@
         gap: 5px;
       }
       .session-seg span:first-child {
-        color: var(--accent);
+        color: var(--text);
+        box-shadow: inset 0 -2px 0 var(--spark);
       }
       .session-seg span + span {
         border-left: 1px solid var(--border);
@@ -625,12 +634,12 @@
         font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
         font-size: 12px;
         background: var(--tool);
-        border-left: 2px solid var(--accent);
+        border-left: 2px solid var(--spark);
         padding: 6px 10px;
         border-radius: 4px;
       }
       .tool-label {
-        color: var(--accent);
+        color: var(--spark);
         white-space: nowrap;
       }
       .tool-detail {
@@ -686,7 +695,7 @@
 
       /* ---- approval card ---- */
       .approval {
-        border: 1px solid var(--accent);
+        border: 1px solid var(--spark);
         border-radius: 8px;
         background: var(--panel);
         padding: 12px;
@@ -830,7 +839,7 @@
       }
       .pantry-card:hover {
         transform: translateY(-4px);
-        border-color: var(--accent);
+        border-color: var(--spark);
       }
       .pantry-card .emoji {
         font-size: 24px;
@@ -972,7 +981,7 @@
         width: 8px;
         height: 8px;
         border-radius: 50%;
-        background: var(--accent);
+        background: var(--spark);
         margin-right: 6px;
         display: inline-block;
       }
@@ -1004,7 +1013,7 @@
         color: var(--c-system);
       }
       .code-block .s {
-        color: var(--ok);
+        color: var(--spark);
       }
       .code-block .c {
         color: var(--muted);
@@ -1047,7 +1056,7 @@
         cursor: pointer;
       }
       .ask-choices button:hover {
-        border-color: var(--accent);
+        border-color: var(--spark);
       }
 
       /* Pitchers */
@@ -1089,7 +1098,7 @@
         width: 38px;
         height: 22px;
         border-radius: 999px;
-        background: var(--accent);
+        background: var(--spark);
         position: relative;
         flex: 0 0 auto;
       }
@@ -1208,7 +1217,7 @@
       .dl-bar i {
         display: block;
         height: 100%;
-        background: var(--accent);
+        background: var(--spark);
       }
       .model-search {
         width: 100%;
@@ -1250,7 +1259,7 @@
         color: var(--muted);
       }
       .arch-arrow {
-        color: var(--accent);
+        color: var(--spark);
         font-size: 20px;
         text-align: center;
       }
@@ -1265,7 +1274,7 @@
 
       .callout {
         border: 1px solid var(--border);
-        border-left: 3px solid var(--accent);
+        border-left: 3px solid var(--spark);
         border-radius: 8px;
         background: var(--accent-soft);
         padding: 14px 16px;
@@ -1363,6 +1372,148 @@
       .demo-modal-close:hover {
         background: rgba(255, 255, 255, 0.15);
       }
+
+      /* ===== Glass surfaces =====
+         Translucent fills + blur + a hairline edge, over a backdrop with real
+         glows, a dot grid and grain, so cards, demo windows and buttons stay
+         distinct from the page instead of blending into it. */
+      :root,
+      :root[data-theme='dark'] {
+        --glass: rgba(255, 255, 255, 0.055);
+        --glass-hi: rgba(255, 255, 255, 0.085);
+        --glass-in: rgba(0, 0, 0, 0.34);
+        --glass-user: rgba(255, 255, 255, 0.14);
+        --glass-edge: rgba(255, 255, 255, 0.13);
+        --glass-shadow: 0 10px 34px -14px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+        --glass-blur: blur(18px) saturate(150%);
+        --glow-a: rgba(122, 201, 67, 0.17);
+        --glow-b: rgba(255, 255, 255, 0.07);
+        --glow-c: rgba(122, 201, 67, 0.11);
+        --bd-base: linear-gradient(180deg, #0f1011, #0a0a0b 45%, #0c0d0b);
+        --dots: rgba(255, 255, 255, 0.075);
+        --grain: 0.1;
+      }
+      :root[data-theme='light'] {
+        --glass: rgba(255, 255, 255, 0.62);
+        --glass-hi: rgba(255, 255, 255, 0.82);
+        --glass-in: rgba(17, 17, 19, 0.045);
+        --glass-user: rgba(17, 17, 19, 0.08);
+        --glass-edge: rgba(17, 17, 19, 0.1);
+        --glass-shadow: 0 10px 30px -14px rgba(17, 17, 19, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+        --glass-blur: blur(18px) saturate(160%);
+        --glow-a: rgba(74, 125, 31, 0.13);
+        --glow-b: rgba(17, 17, 19, 0.05);
+        --glow-c: rgba(74, 125, 31, 0.09);
+        --bd-base: linear-gradient(180deg, #f7f7f8, #efeff1 50%, #f3f4f2);
+        --dots: rgba(17, 17, 19, 0.09);
+        --grain: 0.12;
+      }
+      .backdrop {
+        background:
+          radial-gradient(900px circle at 12% 8%, var(--glow-a), transparent 55%),
+          radial-gradient(800px circle at 88% 34%, var(--glow-b), transparent 55%),
+          radial-gradient(900px circle at 50% 100%, var(--glow-c), transparent 55%),
+          var(--bd-base);
+      }
+      .backdrop::before,
+      .backdrop::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      .backdrop::before {
+        background-image: radial-gradient(var(--dots) 1px, transparent 1.2px);
+        background-size: 26px 26px;
+        -webkit-mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, #000 0%, transparent 78%);
+        mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, #000 0%, transparent 78%);
+      }
+      .backdrop::after {
+        opacity: var(--grain);
+        mix-blend-mode: overlay;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='discrete' tableValues='1'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+      }
+
+      .btn,
+      .btn.secondary,
+      .hero-badge,
+      .theme-toggle,
+      .pagenav,
+      .window,
+      .pantry-card,
+      .napkin,
+      .pitcher-row,
+      .model-row,
+      .arch-node,
+      .usage-pop,
+      .callout {
+        background: var(--glass);
+        border-color: var(--glass-edge);
+        -webkit-backdrop-filter: var(--glass-blur);
+        backdrop-filter: var(--glass-blur);
+        box-shadow: var(--glass-shadow);
+      }
+      .btn:hover,
+      .btn.secondary:hover {
+        background: var(--glass-hi);
+        border-color: color-mix(in srgb, var(--text) 45%, transparent);
+      }
+      .window {
+        box-shadow: var(--glass-shadow), 0 30px 70px -30px rgba(0, 0, 0, 0.6);
+      }
+      .pantry-card:hover {
+        background: var(--glass-hi);
+        border-color: var(--spark);
+      }
+
+      /* Inside the demo window: raised rows are lighter glass, fields are recessed. */
+      .topbar {
+        background: var(--glass-hi);
+        border-bottom-color: var(--glass-edge);
+      }
+      .transcript {
+        background: transparent;
+      }
+      .bubble,
+      .composer,
+      .approval,
+      .code-block .copy,
+      .kbd {
+        background: var(--glass-hi);
+        border-color: var(--glass-edge);
+      }
+      .line.user .bubble {
+        background: var(--glass-user);
+      }
+      .line.tool,
+      .approval-args,
+      .composer textarea,
+      .code-block,
+      .monitor-metric,
+      .model-search,
+      .napkin-chip,
+      .ask-choices button,
+      .hamburger,
+      .session-seg,
+      .pill-btn {
+        background: var(--glass-in);
+        border-color: var(--glass-edge);
+      }
+      .line.tool {
+        border-left-color: var(--spark);
+      }
+
+      @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+        :root,
+        :root[data-theme='dark'] {
+          --glass: rgba(30, 30, 34, 0.92);
+          --glass-hi: rgba(40, 40, 46, 0.95);
+        }
+        :root[data-theme='light'] {
+          --glass: rgba(255, 255, 255, 0.95);
+          --glass-hi: rgba(255, 255, 255, 1);
+        }
+      }
     </style>
   </head>
   <body>
@@ -1386,8 +1537,8 @@
     <section class="hero" id="s-hero">
       <div class="hero-badge reveal"><span class="pip"></span> On-device • MCP client • AI harness</div>
       <svg class="hero-logo reveal d1" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-label="Lemonade Stand logo">
-        <rect x="4" y="4" width="56" height="56" rx="14" fill="#f5c542" />
-        <path d="M4 18 H60 V24 H4 Z" fill="#e05a5a" />
+        <rect class="logo-base" x="4" y="4" width="56" height="56" rx="14" />
+        <path d="M4 18 H60 V24 H4 Z" fill="#5aa14e" />
         <path d="M12 18 V24 M24 18 V24 M36 18 V24 M48 18 V24" stroke="#ffffff" stroke-width="4" />
         <path d="M20 31 V50 H31" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
         <path d="M46 35 C46 31 36 31 36 36 C36 40 46 40 46 45 C46 50 36 50 36 46" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round" />
@@ -1469,7 +1620,7 @@
           <div class="window tilt">
             <div class="topbar">
               <span class="brand">
-                <svg viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="14" fill="#f5c542"/><path d="M4 18 H60 V24 H4 Z" fill="#e05a5a"/><path d="M12 18 V24 M24 18 V24 M36 18 V24 M48 18 V24" stroke="#fff" stroke-width="4"/><path d="M20 31 V50 H31" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M46 35 C46 31 36 31 36 36 C36 40 46 40 46 45 C46 50 36 50 36 46" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round"/></svg>
+                <svg viewBox="0 0 64 64"><rect class="logo-base" x="4" y="4" width="56" height="56" rx="14"/><path d="M4 18 H60 V24 H4 Z" fill="#5aa14e"/><path d="M12 18 V24 M24 18 V24 M36 18 V24 M48 18 V24" stroke="#fff" stroke-width="4"/><path d="M20 31 V50 H31" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M46 35 C46 31 36 31 36 36 C36 40 46 40 46 45 C46 50 36 50 36 46" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round"/></svg>
                 Lemonade Stand
               </span>
             </div>
@@ -1986,8 +2137,8 @@
     <section id="s-cta" class="final" style="margin:0 auto;text-align:center">
       <div class="reveal" style="display:flex;flex-direction:column;align-items:center">
         <svg class="hero-logo" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <rect x="4" y="4" width="56" height="56" rx="14" fill="#f5c542" />
-          <path d="M4 18 H60 V24 H4 Z" fill="#e05a5a" />
+          <rect class="logo-base" x="4" y="4" width="56" height="56" rx="14" />
+          <path d="M4 18 H60 V24 H4 Z" fill="#5aa14e" />
           <path d="M12 18 V24 M24 18 V24 M36 18 V24 M48 18 V24" stroke="#ffffff" stroke-width="4" />
           <path d="M20 31 V50 H31" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
           <path d="M46 35 C46 31 36 31 36 36 C36 40 46 40 46 45 C46 50 36 50 36 46" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round" />
@@ -2006,8 +2157,8 @@
     <footer>
       <div class="brand-mini">
         <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <rect x="4" y="4" width="56" height="56" rx="14" fill="#f5c542" />
-          <path d="M4 18 H60 V24 H4 Z" fill="#e05a5a" />
+          <rect class="logo-base" x="4" y="4" width="56" height="56" rx="14" />
+          <path d="M4 18 H60 V24 H4 Z" fill="#5aa14e" />
           <path d="M12 18 V24 M24 18 V24 M36 18 V24 M48 18 V24" stroke="#ffffff" stroke-width="4" />
           <path d="M20 31 V50 H31" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
           <path d="M46 35 C46 31 36 31 36 36 C36 40 46 40 46 45 C46 50 36 50 36 46" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round" />

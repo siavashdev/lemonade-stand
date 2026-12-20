@@ -294,6 +294,10 @@ retries included, so a long job that keeps working is not cut off.
 
 ## Working on several sessions at once
 
+The prompt box grows automatically as you type or paste longer messages, up to 240 px
+or 30% of the window height, whichever is smaller. Longer messages scroll inside the
+box; deleting text or sending the message shrinks it again.
+
 Each conversation is its own **session**, and sessions run independently. Start a task,
 then click **＋ New Session** (or open another one from **History**) while it is still
 working: the first session keeps going in the background, and nothing it does (progress,
