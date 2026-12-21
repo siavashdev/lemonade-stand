@@ -23,6 +23,11 @@
         --on-accent: #0a0a0a;
         --spark: #7ac943;
         --spark-glow: rgba(122, 201, 67, 0.3);
+        --cta-primary: #7ac943;
+        --cta-primary-hover: #8cdb55;
+        --cta-primary-text: #10200a;
+        --cta-outline: #777d82;
+        --cta-outline-hover: #24272b;
         --logo: #f4f4f5;
         --user: #1f1f23;
         --user-text: #f4f4f5;
@@ -53,6 +58,11 @@
         --on-accent: #ffffff;
         --spark: #4a7d1f;
         --spark-glow: rgba(74, 125, 31, 0.28);
+        --cta-primary: #356314;
+        --cta-primary-hover: #284e0e;
+        --cta-primary-text: #ffffff;
+        --cta-outline: #71777d;
+        --cta-outline-hover: #e6e8e6;
         --logo: #d9d9de;
         --user: #e8e8ea;
         --user-text: #18181b;
@@ -396,36 +406,58 @@
         transform: translateY(-2px);
         text-decoration: none;
       }
-      .btn.primary {
-        background: var(--accent);
-        color: var(--on-accent);
-        border-color: var(--accent);
-        box-shadow: 0 8px 24px -8px var(--accent-glow);
+      .hero .btn {
+        font-family: inherit;
+        line-height: 1.5;
+        transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.2s ease,
+          background-color 0.15s ease, color 0.15s ease;
       }
-      .btn.primary:hover {
-        box-shadow: 0 12px 30px -8px var(--accent-glow);
+      .hero .btn:focus-visible {
+        outline: 2px solid var(--cta-primary);
+        outline-offset: 4px;
       }
-
-      .btn.secondary {
-        background: var(--panel);
-        color: var(--text);
-        border-color: var(--border);
-      } 
-      
-      .btn.secondary:hover {
-        border-color: var(--text);
-      }      
-
-      .btn.white {
+      .hero .btn-download {
+        background: var(--cta-primary);
+        color: var(--cta-primary-text);
+        border-color: var(--cta-primary);
+        box-shadow: 0 8px 24px -8px var(--spark-glow);
+      }
+      .hero .btn-download:hover {
+        background: var(--cta-primary-hover);
+        border-color: var(--cta-primary-hover);
+        box-shadow: 0 12px 30px -8px var(--spark-glow);
+      }
+      .hero .btn-demo {
         background: #ffffff;
         color: #111113;
-        border-color: var(--border);
+        border-color: var(--cta-outline);
         box-shadow: 0 8px 24px -8px var(--accent-glow);
-      } 
-      
-      .btn.white:hover {
+      }
+      .hero .btn-demo:hover {
+        background: #e6e8e6;
+        border-color: var(--cta-outline);
         box-shadow: 0 12px 30px -8px var(--accent-glow);
-      }         
+      }
+      .hero .btn-about {
+        background: transparent;
+        color: var(--text);
+        border-color: var(--cta-outline);
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+        box-shadow: none;
+      }
+      .hero .btn-about:hover {
+        background: var(--cta-outline-hover);
+        border-color: var(--text);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .hero .btn {
+          transition: none;
+        }
+        .hero .btn:hover {
+          transform: none;
+        }
+      }
 
       .scrollcue {
         margin-top: 60px;
@@ -1435,7 +1467,6 @@
       }
 
       .btn,
-      .btn.secondary,
       .hero-badge,
       .theme-toggle,
       .pagenav,
@@ -1453,8 +1484,7 @@
         backdrop-filter: var(--glass-blur);
         box-shadow: var(--glass-shadow);
       }
-      .btn:hover,
-      .btn.secondary:hover {
+      .btn:hover {
         background: var(--glass-hi);
         border-color: color-mix(in srgb, var(--text) 45%, transparent);
       }
@@ -1549,9 +1579,9 @@
         <code>lemond</code>. Stock tools, watch the agent think and keep every token on your machine.
       </p>
       <div class="cta-row reveal d3">
-        <a class="btn secondary" href="https://github.com/siavashdev/lemonade-stand/releases" target="_blank" rel="noopener">⬇ Download</a>
-        <button class="btn white" id="demoOpen">▶ Watch demo</button>
-        <a class="btn primary" href="https://github.com/lemonade-sdk/lemonade" target="_blank" rel="noopener">About Lemonade ↗</a>
+        <a class="btn btn-download" href="https://github.com/siavashdev/lemonade-stand/releases" target="_blank" rel="noopener">⬇ Download</a>
+        <button class="btn btn-demo" id="demoOpen">▶ Watch demo</button>
+        <a class="btn btn-about" href="https://github.com/lemonade-sdk/lemonade" target="_blank" rel="noopener">About Lemonade ↗</a>
       </div>
       <div class="stat-row reveal d3">
         <div class="stat"><b>100%</b><span>on-device inference</span></div>
