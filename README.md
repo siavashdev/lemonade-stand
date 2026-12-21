@@ -186,7 +186,7 @@ docker run -d \
   --user 1000:999 \
   -p 13305:13305 \
   --tmpfs /run/lemonade:rw,uid=1000,gid=999,mode=0755 \
-  -v "/media/siavash/16888D2E888D0E05/Users/siava/.cache/huggingface:/opt/lemonade/.cache/huggingface" \
+  -v "/media/<user>/<diskid-16888D2E888D0E05>/Users/<username>/.cache/huggingface:/opt/lemonade/.cache/huggingface" \
   -v lemonade-llama:/opt/lemonade/llama \
   -v lemonade-data:/opt/lemonade/.cache/lemonade \
   -v lemonade-config:/opt/lemonade/.config/lemonade \
