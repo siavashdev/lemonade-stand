@@ -30,6 +30,7 @@
   --warn-bg: #3a2d17;
   --warn-text: #e8c88c;
   --warn-border: #5c4622;
+  --caution: #f0a832;
   --ok: #cfcfd6;
   --send-bg: rgba(244, 244, 245, 0.08);
   /* Context-usage indicator category palette. */
@@ -68,6 +69,7 @@
   --warn-bg: #fff3d1;
   --warn-text: #7a5a00;
   --warn-border: #e6cf7a;
+  --caution: #a86200;
   --ok: #52525b;
   --send-bg: rgba(24, 24, 27, 0.08);
   /* Context-usage indicator category palette (tuned for the light theme). */
@@ -905,8 +907,9 @@ body {
   }
 }
 
-/* Footer permissions dropdown (Manual permissions / Allow all), pinned to the far
-   left of the status bar. Opens upward, anchored to its left edge. */
+/* Footer permissions dropdown (Manual permissions / Ask once per tool / Allow
+   all), pinned to the far left of the status bar. Opens upward, anchored to its
+   left edge. */
 .permissions-control {
   position: relative;
   display: inline-flex;
@@ -937,8 +940,14 @@ body {
   border-color: var(--accent);
 }
 
-/* Allow all disables the approval guard, so warn with the danger colour. */
-.permissions-toggle.on {
+/* The modes that ask less are coloured by how much they let through: amber for
+   Ask once per tool, the danger colour for Allow all. */
+.permissions-toggle.caution {
+  border-color: var(--caution);
+  color: var(--caution);
+}
+
+.permissions-toggle.danger {
   border-color: var(--danger, #d9534f);
   color: var(--danger, #d9534f);
 }
@@ -989,7 +998,11 @@ body {
   background: var(--accent-soft);
 }
 
-.permissions-option.warn > svg {
+.permissions-option.caution > svg {
+  color: var(--caution);
+}
+
+.permissions-option.danger > svg {
   color: var(--danger, #d9534f);
 }
 
@@ -2074,6 +2087,11 @@ body {
   color: var(--muted);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.approval-hint {
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .approval-actions {

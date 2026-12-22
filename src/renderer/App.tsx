@@ -17,6 +17,7 @@ import type {
   NapkinChoice,
   NapkinKind,
   OptionValues,
+  PermissionMode,
   Pitcher,
   PitcherEvent,
   PitcherTrigger,
@@ -55,6 +56,7 @@ import {
   PitcherIcon,
   ServerIcon,
   ShieldCheckIcon,
+  ShieldExclamationIcon,
   SpeakerWaveIcon,
   SpeakerXMarkIcon,
   StopIcon,
@@ -84,7 +86,37 @@ import DOMPurify from 'dompurify'
 // TranscriptEntry so a conversation can be saved and restored verbatim.
 type Entry = TranscriptEntry
 
-type PermissionMode = 'manual' | 'allow-all'
+// The footer's Permissions menu, from the mode that asks most to the one that
+// never does. `tone` is the CSS class that colours it.
+const PERMISSION_MODES: {
+  mode: PermissionMode
+  name: string
+  description: string
+  tone: '' | 'caution' | 'danger'
+  Icon: typeof ShieldCheckIcon
+}[] = [
+  {
+    mode: 'manual',
+    name: 'Manual permissions',
+    description: 'Asks when approval settings don’t apply',
+    tone: '',
+    Icon: ShieldCheckIcon
+  },
+  {
+    mode: 'ask-per-tool',
+    name: 'Ask once per tool',
+    description: 'Asks the first time a chat uses each Pantry tool',
+    tone: 'caution',
+    Icon: ShieldExclamationIcon
+  },
+  {
+    mode: 'allow-all',
+    name: 'Allow all',
+    description: 'Skips tool approvals and keep-going prompts',
+    tone: 'danger',
+    Icon: ExclamationTriangleIcon
+  }
+]
 
 // How long the influence lemon must be held to reveal its extra options.
 const QUEUE_HOLD_MS = 400
@@ -418,13 +450,15 @@ export function App(): JSX.Element {
   // stop control (spoken replies are otherwise unstoppable once started).
   const [speaking, setSpeaking] = useState(false)
   // Permission mode picked in the footer. 'manual' keeps the default
-  // (env/settings.json) approval behavior; 'allow-all' runs every tool and
-  // sub-tool without prompting. The choice persists across conversations and
-  // restarts, and is pushed to the main process on startup and on every change.
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>(() =>
-    localStorage.getItem('permissionMode') === 'allow-all' ? 'allow-all' : 'manual'
-  )
-  const allowAll = permissionMode === 'allow-all'
+  // (env/settings.json) approval behavior; 'ask-per-tool' asks once per Pantry
+  // server in each chat; 'allow-all' runs every tool and sub-tool without
+  // prompting. The choice persists across conversations and restarts, and is
+  // pushed to the main process on startup and on every change.
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>(() => {
+    const stored = localStorage.getItem('permissionMode')
+    return PERMISSION_MODES.find((m) => m.mode === stored)?.mode ?? 'manual'
+  })
+  const permission = PERMISSION_MODES.find((m) => m.mode === permissionMode)!
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   // Whether the sticky plan bar is expanded to show the full checklist.
@@ -1217,7 +1251,7 @@ export function App(): JSX.Element {
   function choosePermissionMode(mode: PermissionMode): void {
     setPermissionMode(mode)
     localStorage.setItem('permissionMode', mode)
-    window.api.setBypassApprovals(mode === 'allow-all')
+    window.api.setPermissionMode(mode)
     if (mode === 'allow-all') {
       // Answer what is waiting in every session, not just the one on screen.
       for (const s of Object.values(store.byId)) {
@@ -1231,7 +1265,7 @@ export function App(): JSX.Element {
 
   // The main process starts in manual mode, so push the persisted choice once.
   useEffect(() => {
-    window.api.setBypassApprovals(permissionMode === 'allow-all')
+    window.api.setPermissionMode(permissionMode)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -1762,13 +1796,24 @@ export function App(): JSX.Element {
               Allow <span className="approval-tool">{p.server} → {p.tool}</span> to run?
             </div>
             <pre className="approval-args">{JSON.stringify(p.args, null, 2)}</pre>
+            {permissionMode === 'ask-per-tool' && (
+              <div className="approval-hint">
+                Allowing {p.server} for this chat covers all of its functions.
+              </div>
+            )}
             <div className="approval-actions">
               <button className="ok" onClick={() => decide(p.id, 'approve')}>
                 Allow once
               </button>
-              <button className="always" onClick={() => decide(p.id, 'always')}>
-                Always allow
-              </button>
+              {permissionMode === 'ask-per-tool' ? (
+                <button className="always" onClick={() => decide(p.id, 'always-server')}>
+                  Allow {p.server} for this chat
+                </button>
+              ) : (
+                <button className="always" onClick={() => decide(p.id, 'always')}>
+                  Always allow in this chat
+                </button>
+              )}
               <button className="deny" onClick={() => decide(p.id, 'deny')}>
                 Deny
               </button>
@@ -2152,51 +2197,34 @@ export function App(): JSX.Element {
       <footer className="statusbar">
         <div className="permissions-control" ref={permissionsPanelRef}>
           <button
-            className={`permissions-toggle ${allowAll ? 'on' : ''}`}
+            className={`permissions-toggle ${permission.tone}`}
             onClick={() => togglePanel('permissions')}
             aria-expanded={activePanel === 'permissions'}
             aria-haspopup="menu"
-            title={
-              allowAll
-                ? 'Allow all: every tool and sub-tool runs without asking'
-                : 'Manual permissions: asks when approval settings don\u2019t apply'
-            }
+            title={`${permission.name}: ${permission.description}`}
           >
-            {allowAll ? <ExclamationTriangleIcon /> : <ShieldCheckIcon />}
-            {allowAll ? 'Allow all' : 'Manual permissions'}
+            <permission.Icon />
+            {permission.name}
             <ChevronUpIcon />
           </button>
           {activePanel === 'permissions' && (
             <div className="permissions-pop" role="menu" aria-label="Permissions">
               <div className="permissions-pop-head">Permissions</div>
-              <button
-                className={`permissions-option ${!allowAll ? 'active' : ''}`}
-                role="menuitemradio"
-                aria-checked={!allowAll}
-                onClick={() => choosePermissionMode('manual')}
-              >
-                <ShieldCheckIcon />
-                <span className="permissions-option-text">
-                  <span className="permissions-option-name">Manual permissions</span>
-                  <span className="permissions-option-desc">
-                    Asks when approval settings don’t apply
+              {PERMISSION_MODES.map(({ mode, name, description, tone, Icon }) => (
+                <button
+                  key={mode}
+                  className={`permissions-option ${tone} ${mode === permissionMode ? 'active' : ''}`}
+                  role="menuitemradio"
+                  aria-checked={mode === permissionMode}
+                  onClick={() => choosePermissionMode(mode)}
+                >
+                  <Icon />
+                  <span className="permissions-option-text">
+                    <span className="permissions-option-name">{name}</span>
+                    <span className="permissions-option-desc">{description}</span>
                   </span>
-                </span>
-              </button>
-              <button
-                className={`permissions-option warn ${allowAll ? 'active' : ''}`}
-                role="menuitemradio"
-                aria-checked={allowAll}
-                onClick={() => choosePermissionMode('allow-all')}
-              >
-                <ExclamationTriangleIcon />
-                <span className="permissions-option-text">
-                  <span className="permissions-option-name">Allow all</span>
-                  <span className="permissions-option-desc">
-                    Skips tool approvals and keep-going prompts
-                  </span>
-                </span>
-              </button>
+                </button>
+              ))}
             </div>
           )}
         </div>

@@ -182,6 +182,15 @@ export function ShieldCheckIcon(props: IconProps): JSX.Element {
   )
 }
 
+// shield-exclamation , the "Ask once per tool" permission mode
+export function ShieldExclamationIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M12 9v3.75m0-10.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285ZM12 15.75h.008v.008H12v-.008Z" />
+    </Icon>
+  )
+}
+
 // exclamation-triangle , warning marker for the "Allow all" permission mode
 export function ExclamationTriangleIcon(props: IconProps): JSX.Element {
   return (

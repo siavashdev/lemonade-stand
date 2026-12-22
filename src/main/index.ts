@@ -32,6 +32,7 @@ import type {
   McpServerState,
   Napkin,
   OptionValues,
+  PermissionMode,
   Pitcher,
   PitcherEvent,
   PitcherRunResult,
@@ -72,6 +73,7 @@ import {
   type RunHooks
 } from './agent/loop'
 import { RunDeadline } from './agent/deadline'
+import { ToolGrants } from './agent/permissions'
 import { DEFAULT_SYSTEM_PROMPT, buildEnvironmentBlock } from './agent/prompt'
 import { PromptBroker, TurnRegistry } from './agent/turns'
 import { normalizeInfluenceMode } from './agent/influence'
@@ -219,16 +221,15 @@ debugLog(
   `[tts] startup: enabled=${config.tts.enabled} model=${config.tts.model} voice=${config.tts.voice} format=${config.tts.format} (appPath=${appPath})`
 )
 
-// Tools the user chose "always allow" for this session (keyed by qualified
-// name). Cleared on restart so a persistent grant never outlives the process.
-const sessionAllow = new Set<string>()
+// What the user has allowed in each chat ("Always allow", or a whole Pantry
+// server in "Ask once per tool" mode). Cleared on restart.
+const toolGrants = new ToolGrants()
 
-// "Allow all" permission mode. When on, tool calls are approved and the
+// The footer's Permissions menu. In 'allow-all', tool calls are approved and the
 // "keep going past the step limit?" prompt is answered yes, without prompting,
-// regardless of config.requireApproval. The renderer owns the
-// persisted choice (footer Permissions menu) and pushes it here on startup and
-// whenever it changes.
-let bypassApprovals = false
+// regardless of config.requireApproval. The renderer owns the persisted choice
+// and pushes it here on startup and whenever it changes.
+let permissionMode: PermissionMode = 'manual'
 
 // Prompts the agent loops are blocked on, each tagged with the session whose turn
 // is waiting (so cancelling one session never answers another's). The renderer
@@ -1061,10 +1062,10 @@ ipcMain.on('agent:approve', (_event, id: string, decision: ApprovalDecision) => 
   pendingApprovals.answer(id, decision)
 })
 
-// Set the "Allow all" permission mode. The renderer sends the user's persisted
-// choice on startup and again whenever they change it in the Permissions menu.
-ipcMain.on('agent:set-bypass', (_event, enabled: boolean) => {
-  bypassApprovals = enabled
+// Set the permission mode. The renderer sends the user's persisted choice on
+// startup and again whenever they change it in the Permissions menu.
+ipcMain.on('agent:set-permission-mode', (_event, mode: PermissionMode) => {
+  permissionMode = mode
 })
 
 // Roots of every configured path-based stdio server (e.g. the Filesystem
@@ -1262,27 +1263,23 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
     }
   }
 
-  // Approve callback: auto-allow when approval is disabled, the session is
-  // bypassing approvals, or the tool was already "always allowed"; otherwise
-  // prompt the renderer and await a reply.
+  // Approve callback: auto-allow when approval is disabled or the permission
+  // mode or this chat's grants already cover the call; otherwise prompt the
+  // renderer and await a reply.
   const approve: ApproveFn = async ({ server, tool, qualified, args }) => {
-    if (!config.requireApproval || bypassApprovals || sessionAllow.has(qualified)) return true
+    const call = { server, qualified }
+    if (!config.requireApproval || toolGrants.allows(sessionId, permissionMode, call)) return true
     const id = randomUUID()
     const answer = pendingApprovals.ask(id, sessionId)
     send({ type: 'tool_approval_request', id, server, tool, args })
-    const decision = await answer
-    if (decision === 'always') {
-      sessionAllow.add(qualified)
-      return true
-    }
-    return decision === 'approve'
+    return toolGrants.decide(sessionId, await answer, call)
   }
 
   // Step-limit callback: prompt the renderer when the agent runs out of its
   // step budget and await the user's choice to keep going or stop. Allow all
   // keeps going without asking (the Stop button still halts the run).
   const onLimit: ContinueFn = (steps) => {
-    if (bypassApprovals) return Promise.resolve(true)
+    if (permissionMode === 'allow-all') return Promise.resolve(true)
     const id = randomUUID()
     const answer = pendingLimits.ask(id, sessionId)
     send({ type: 'step_limit_request', id, steps })

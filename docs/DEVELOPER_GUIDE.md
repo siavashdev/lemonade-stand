@@ -128,8 +128,9 @@ failed send) must capture the session id before awaiting and pass it back, never
   (`activeIdRef`).
 - **What is still shared.** The Lemonade server runs the model with one slot by default
   (`--parallel 1`), so concurrent sessions take turns at the model, and MCP servers are
-  single instances (one Playwright browser, one `memory` graph). The approval allow-list
-  (`sessionAllow`) and the **Allow all** mode are app-wide.
+  single instances (one Playwright browser, one `memory` graph). The permission mode is
+  app-wide, but what the user allows on a card belongs to one chat
+  ([`ToolGrants`](../src/main/agent/permissions.ts), in memory only).
 - Tests: [`test/turns.test.ts`](../test/turns.test.ts) (per-session cancel, prompts) and
   [`test/sessions.test.ts`](../test/sessions.test.ts) (an event for one session never changes
   another, for every event type).

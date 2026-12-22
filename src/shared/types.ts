@@ -313,9 +313,13 @@ export interface McpServerState {
   error?: string
 }
 
-/** How the user answered a tool-approval prompt. `always` allow-lists the tool
- * for the rest of the session so it won't prompt again. */
-export type ApprovalDecision = 'approve' | 'deny' | 'always'
+/** How the user answered a tool-approval prompt. `always` allows that function,
+ * and `always-server` every function of its server, for the rest of the chat. */
+export type ApprovalDecision = 'approve' | 'deny' | 'always' | 'always-server'
+
+/** The footer's Permissions menu: ask for every call, ask once per Pantry server
+ * in each chat, or never ask. */
+export type PermissionMode = 'manual' | 'ask-per-tool' | 'allow-all'
 
 /** One rendered line in the chat transcript. Mirrors the renderer's visual
  * stream (chat turns + tool activity + notices) so a saved conversation can be
@@ -683,12 +687,10 @@ export interface RendererApi {
   onServersChanged(handler: () => void): () => void
   /** Answer a pending `tool_approval_request`. */
   respondApproval(id: string, decision: ApprovalDecision): void
-  /** Turn "Allow all" on or off. While on, every tool call (including each
-   * sub-tool of a multi-tool server) is approved, and the agent keeps going
-   * past its step limit, without prompting. The renderer owns the persisted
-   * choice and re-sends it on startup; false restores the
-   * default (env/settings.json) approval behavior. */
-  setBypassApprovals(enabled: boolean): void
+  /** Set the permission mode. In 'allow-all' every tool call is approved, and the
+   * agent keeps going past its step limit, without prompting. The renderer owns
+   * the persisted choice and re-sends it on startup. */
+  setPermissionMode(mode: PermissionMode): void
   /** Answer a pending `step_limit_request`: true to let the agent keep going
    * for another budget, false to stop it. */
   respondStepLimit(id: string, cont: boolean): void

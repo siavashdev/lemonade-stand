@@ -4,12 +4,21 @@ Lemonade Stand is a desktop agent that runs a local model (served by `lemond`)
 and lets it call **tools** provided by **MCP servers**. You stock those tools
 from the **Pantry** (the Market), then just talk to the agent in plain English and
 it decides when to reach for a tool. Before any tool runs, you'll see an
-**approval card** (Allow once / Always allow / Deny) unless you've turned
-approvals off. To skip the cards entirely, open the **Permissions** menu in the
-footer and choose **Allow all** (⚠): every tool and sub-tool then runs without
-asking, and the agent keeps going past its step limit instead of asking whether
-to continue (the Stop button still halts it). **Manual permissions** is the
-default; the choice is remembered between conversations and restarts.
+**approval card** (Allow once / Always allow in this chat / Deny) unless you've
+turned approvals off. The **Permissions** menu in the footer decides how often
+you're asked:
+
+- **Manual permissions** (the default) asks for every call, except functions you
+  chose to always allow in that chat.
+- **Ask once per tool** (amber) asks the first time a chat uses each Pantry
+  server. **Allow _server_ for this chat** then covers all of its functions, the
+  ones that write or delete too; **Allow once** approves only the call shown.
+- **Allow all** (red) never asks: every tool and sub-tool runs, and the agent
+  keeps going past its step limit instead of asking whether to continue (the
+  Stop button still halts it).
+
+The mode is remembered between conversations and restarts. What you allow on a
+card applies to that chat only and is forgotten when the app restarts.
 
 While the agent is working the chat box stays open, so you can change its
 direction mid-task. Type a message and press **Enter** to **influence** it: the agent
@@ -418,9 +427,8 @@ folder next to your settings, one folder per recipe.
   need in the Pantry. The agent shows this once when more than 40% of the window is taken.
 - **"I don't have that tool."** The server isn't enabled, or the app wasn't
   restarted after enabling it. Check `config/servers.json` and restart.
-- **A tool never runs.** You may have denied its approval card, or a
-  session‑scoped *Always allow* was cleared on restart. Try again and choose
-  *Allow once*.
+- **A tool never runs.** You may have denied its approval card. Try again and
+  choose *Allow once*.
 - **`npx` / `uvx` errors.** Node's `npx` ships with Node.js; `uvx` comes from
   [uv](https://github.com/astral-sh/uv). Make sure the relevant one is installed
   and on your PATH, then restart the app.

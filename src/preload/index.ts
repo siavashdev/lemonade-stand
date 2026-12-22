@@ -7,6 +7,7 @@ import type {
   LogEntry,
   MonitorSample,
   OptionValues,
+  PermissionMode,
   PitcherEvent,
   RendererApi,
   ServerActivity,
@@ -69,8 +70,8 @@ const api: RendererApi = {
     ipcRenderer.send('agent:approve', id, decision)
   },
 
-  setBypassApprovals(enabled: boolean): void {
-    ipcRenderer.send('agent:set-bypass', enabled)
+  setPermissionMode(mode: PermissionMode): void {
+    ipcRenderer.send('agent:set-permission-mode', mode)
   },
 
   respondStepLimit(id: string, cont: boolean): void {
