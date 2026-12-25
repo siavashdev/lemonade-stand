@@ -4164,7 +4164,7 @@ function Models({
           <div>
             <h2><CpuChipIcon /> Models</h2>
             <p className="pantry-sub">
-              Download or load a model to run the agent · ★ = great for agentic use
+              Download or load a model to run the agent
             </p>
           </div>
           <button className="pantry-close" onClick={onClose} aria-label="Close" title="Close">

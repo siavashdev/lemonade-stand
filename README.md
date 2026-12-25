@@ -197,6 +197,11 @@ docker run -d \
   ghcr.io/lemonade-sdk/lemonade-server:latest
 ```
 
+check access if cache was not writable:
+```
+docker exec lemonade-server sh -c 'id; ls -ldn /opt/lemonade/.cache/huggingface/hub; test -w /opt/lemonade/.cache/huggingface/hub && echo writable || echo not-writable'
+```
+
 Keep all four volumes. `lemonade-config` holds the server's saved settings,
 including the context size of each model; if it isn't a volume, recreating the
 container to upgrade the server resets them (an Omni model then comes back with
