@@ -36,9 +36,12 @@ import type {
   Pitcher,
   PitcherEvent,
   PitcherRunResult,
+  PlanStatus,
   Recipe,
+  RunMode,
   StoredSession,
   TranscriptEntry,
+  TurnOptions,
   TurnStats
 } from '@shared/types'
 import {
@@ -53,6 +56,7 @@ import {
   seedLocalOverrides,
   serverFromCatalog,
   withServerOptions,
+  withReadOnlyTools,
   withServerPath,
   writePitchers,
   writeServers,
@@ -71,6 +75,7 @@ import { McpManager } from './mcp/manager'
 import {
   Agent,
   type ApproveFn,
+  type ApprovePlanFn,
   type AskNapkinFn,
   type ContinueFn,
   type ProposePitcherFn,
@@ -82,6 +87,7 @@ import { DEFAULT_SYSTEM_PROMPT, buildEnvironmentBlock } from './agent/prompt'
 import { PromptBroker, TurnRegistry } from './agent/turns'
 import { normalizeInfluenceMode } from './agent/influence'
 import { endNotice } from '@shared/end-reasons'
+import { normalizeAgentMode, normalizeSavedPlan } from '@shared/plan-pin'
 import { PitcherScheduler } from './pitcher/scheduler'
 import {
   deleteRecipe,
@@ -268,11 +274,13 @@ const pendingPitcherProposals = new PromptBroker<{ saved: boolean; name: string 
   saved: false,
   name: ''
 })
+const pendingPlanApprovals = new PromptBroker<RunMode | null>(null)
 const promptBrokers = [
   pendingApprovals,
   pendingLimits,
   pendingNapkinChoices,
-  pendingPitcherProposals
+  pendingPitcherProposals,
+  pendingPlanApprovals
 ]
 
 // The interactive agent turns in flight, one per chat session. Sessions run
@@ -613,9 +621,13 @@ function withGatewayAuth(servers: McpServerConfig[]): McpServerConfig[] {
 // Lemonade Gateway at the currently-configured chat host, then attach the
 // gateway's API key. Order matters , the auth step matches servers by the
 // Lemonade base URL's origin, so the URL must be rewritten to that host first
-// for the key to land on a cross-machine gateway.
+// for the key to land on a cross-machine gateway. Last, the catalog's read-only
+// lists are attached for servers that do not label their tools.
 function prepareServers(servers: McpServerConfig[]): McpServerConfig[] {
-  return withGatewayAuth(withGatewayUrl(servers))
+  return withReadOnlyTools(
+    loadCatalog(appPath, bundledConfigPath),
+    withGatewayAuth(withGatewayUrl(servers))
+  )
 }
 
 // Reconnect only the enabled servers from the current on-disk config. Called
@@ -1228,6 +1240,12 @@ ipcMain.on(
   }
 )
 
+// Renderer's answer to a plan_approval_request: the mode to run the plan in, or
+// null to keep planning.
+ipcMain.on('agent:plan-approval', (_event, id: string, mode: unknown) => {
+  pendingPlanApprovals.answer(id, mode === 'check-in' || mode === 'hands-free' ? mode : null)
+})
+
 // Compact one-line description of an agent event for the debug log, so a full
 // turn (model completions, tool calls, plan updates, budget) can be read back
 // from the log file when diagnosing a run.
@@ -1238,10 +1256,12 @@ function describeEvent(e: AgentEvent): string {
     case 'tool_result':
       return `tool_result ${e.server}__${e.tool} ok=${e.ok} preview=${e.preview.slice(0, 120)}`
     case 'plan_updated':
-      return `plan_updated steps=${e.steps.length} [${e.steps
+      return `plan_updated status=${e.status ?? '-'} steps=${e.steps.length} [${e.steps
         .map((s) => `${s.status[0]}:${s.title}`)
         .join(' | ')
         .slice(0, 300)}]`
+    case 'plan_approval_request':
+      return `plan_approval_request steps=${e.plan.steps.length}`
     case 'napkin_show':
       return `napkin_show kind=${e.napkin.kind} title=${e.napkin.title} len=${e.napkin.content.length}`
     case 'napkin_choice_request':
@@ -1291,7 +1311,7 @@ function sessionTag(sessionId: string): string {
   return `#${sessionId.slice(0, 8)}`
 }
 
-ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMessage[]) => {
+ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMessage[], options?: TurnOptions) => {
   if (typeof sessionId !== 'string' || !sessionId) {
     throw new Error('agent:send needs the id of the session the turn belongs to')
   }
@@ -1315,10 +1335,13 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
   let failure: string | null = null
   // How the turn ended, taken from its `done` event.
   let ended = null as { reason?: DoneReason; stats?: TurnStats } | null
+  // Where the chat's plan was left, for the notification.
+  let planStatus: PlanStatus | undefined
   const emit = (agentEvent: AgentEvent): void => {
     send(agentEvent)
     if (agentEvent.type === 'assistant_text') finalText = agentEvent.text
     if (agentEvent.type === 'error') failure = agentEvent.message
+    if (agentEvent.type === 'plan_updated') planStatus = agentEvent.status
     if (agentEvent.type === 'done') {
       ended = { reason: agentEvent.reason, stats: agentEvent.stats }
       // One line per turn, always (not only in debug), so "why did it stop?" can be
@@ -1426,6 +1449,14 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
     return answer
   }
 
+  // Plan-approval callback: the model wants to carry out the saved plan.
+  const approvePlan: ApprovePlanFn = (plan) => {
+    const id = randomUUID()
+    const answer = pendingPlanApprovals.ask(id, sessionId)
+    send({ type: 'plan_approval_request', id, plan })
+    return answer
+  }
+
   const { turn } = turns.begin(sessionId)
   const releaseBusy = busy.begin()
   try {
@@ -1437,7 +1468,13 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
       onLimit,
       askNapkin,
       proposePitcher,
-      turn.influence
+      turn.influence,
+      undefined,
+      {
+        mode: normalizeAgentMode(options?.mode),
+        plan: options ? normalizeSavedPlan(options.plan) : undefined,
+        approvePlan
+      }
     )
     // A Stop is the user's own doing, so it never notifies. A turn that stopped
     // early without an error (a step limit, a failure streak, a repeated call) is
@@ -1449,6 +1486,11 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
         notifyWhenAway(
           'Lemonade Stand: needs your attention',
           summarize(endNotice(reason) ?? 'The task stopped before it finished.')
+        )
+      } else if (planStatus === 'draft') {
+        notifyWhenAway(
+          'Lemonade Stand: plan ready for review',
+          summarize(finalText) || 'A plan is waiting for your approval.'
         )
       } else {
         notifyWhenAway('Lemonade Stand: task complete', summarize(finalText) || 'Your reply is ready.')

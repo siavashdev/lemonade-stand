@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { JSX, UIEvent } from 'react'
 import type {
+  AgentMode,
   AgentTool,
   ApprovalDecision,
   CatalogEntry,
@@ -23,12 +24,14 @@ import type {
   PitcherTrigger,
   PlanStep,
   Recipe,
+  RunMode,
+  SavedPlan,
   SessionSummary,
   ServerActivity,
   TranscriptEntry
 } from '@shared/types'
 import { DAY_NAMES, describeTrigger as describeTriggerLabel } from '@shared/schedule'
-import { CONTINUABLE_REASONS, CONTINUE_MESSAGE } from '@shared/end-reasons'
+import { CONTINUABLE_REASONS, CONTINUE_MESSAGE, RUN_PLAN_MESSAGE } from '@shared/end-reasons'
 import { LocalHelp } from './LocalHelp'
 import {
   buildRecipeAppendix,
@@ -125,6 +128,25 @@ const PERMISSION_MODES: {
   }
 ]
 
+// How far the agent goes on its own in the chat on screen.
+const AGENT_MODES: { mode: AgentMode; name: string; description: string }[] = [
+  {
+    mode: 'check-in',
+    name: 'Check in',
+    description: 'Does the task. If you send a message mid-task, answers and waits'
+  },
+  {
+    mode: 'plan',
+    name: 'Plan first',
+    description: 'Changes nothing until you approve a plan'
+  },
+  {
+    mode: 'hands-free',
+    name: 'Hands-free',
+    description: 'Answers your messages and carries on by itself'
+  }
+]
+
 // How long the influence lemon must be held to reveal its extra options.
 const QUEUE_HOLD_MS = 400
 
@@ -153,6 +175,7 @@ type Panel =
   | 'menu'
   | 'loaded'
   | 'permissions'
+  | 'mode'
   | 'serverlogs'
   | 'applogs'
   | 'monitor'
@@ -402,6 +425,8 @@ export function App(): JSX.Element {
     history,
     busy,
     plan,
+    mode,
+    planApproval,
     napkin,
     napkinChoice,
     pitcherProposal,
@@ -469,6 +494,7 @@ export function App(): JSX.Element {
     return PERMISSION_MODES.find((m) => m.mode === stored)?.mode ?? 'manual'
   })
   const permission = PERMISSION_MODES.find((m) => m.mode === permissionMode)!
+  const agentMode = AGENT_MODES.find((m) => m.mode === mode)!
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   // Whether the sticky plan bar is expanded to show the full checklist.
@@ -532,6 +558,7 @@ export function App(): JSX.Element {
   const connectionPanelRef = useRef<HTMLDivElement>(null)
   const modelsControlPanelRef = useRef<HTMLDivElement>(null)
   const permissionsPanelRef = useRef<HTMLDivElement>(null)
+  const modePanelRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const refByPanel: Partial<Record<Panel, React.RefObject<HTMLDivElement | null>>> = {
       menu: menuPanelRef,
@@ -540,7 +567,8 @@ export function App(): JSX.Element {
       usage: usagePanelRef,
       connection: connectionPanelRef,
       loaded: modelsControlPanelRef,
-      permissions: permissionsPanelRef
+      permissions: permissionsPanelRef,
+      mode: modePanelRef
     }
     const ref = activePanel ? refByPanel[activePanel] : undefined
     if (!ref) return
@@ -1206,7 +1234,12 @@ export function App(): JSX.Element {
     if (!el || !followRef.current) return
     el.scrollTo({ top: el.scrollHeight })
     lastScrollTopRef.current = el.scrollTop
-  }, [sessionId, entries, approvals, busy, stepLimit])
+  }, [sessionId, entries, approvals, busy, stepLimit, planApproval])
+
+  // A plan put up for approval is opened so its steps can be read.
+  useEffect(() => {
+    if (plan?.status === 'draft') setPlanExpanded(true)
+  }, [sessionId, plan?.status])
 
   function onTranscriptScroll(e: UIEvent<HTMLDivElement>): void {
     const el = e.currentTarget
@@ -1301,6 +1334,33 @@ export function App(): JSX.Element {
   function decideContinue(cont: boolean): void {
     if (stepLimit) window.api.respondStepLimit(stepLimit.id, cont)
     patchSession(sessionId, (s) => ({ ...s, stepLimit: null }))
+  }
+
+  // Answer the model's request to carry out the plan. Approving it also switches
+  // this chat to the mode picked, so later messages are handled that way too.
+  function decidePlan(mode: RunMode | null): void {
+    if (!planApproval) return
+    window.api.respondPlanApproval(planApproval.id, mode)
+    patchSession(sessionId, (s) => ({ ...s, planApproval: null, ...(mode ? { mode } : {}) }))
+  }
+
+  function chooseAgentMode(mode: AgentMode): void {
+    patchSession(sessionId, (s) => ({ ...s, mode }))
+    closePanel()
+  }
+
+  // Run the saved plan from the plan bar, in the mode picked.
+  function runPlan(mode: RunMode): void {
+    if (plan) void sendText(RUN_PLAN_MESSAGE, { mode, plan: { ...plan, status: 'running' } })
+  }
+
+  // Carry on after an early end. A paused plan goes back to running, except in
+  // Plan first, where it has to be approved.
+  function continueWork(): void {
+    const resumes = plan?.status === 'paused' && active.mode !== 'plan'
+    void sendText(CONTINUE_MESSAGE, resumes ? { plan: { ...plan, status: 'running' } } : {})
+    // The button goes away with the send; keep the keyboard in the composer.
+    inputRef.current?.focus()
   }
 
   // Answer a pending ask_napkin clarification: send the chosen option id back to
@@ -1579,14 +1639,21 @@ export function App(): JSX.Element {
   }
 
   // Sends `text` (the trimmed input, or a canned message) together with the
-  // composer's attachments and attached recipes.
-  async function sendText(text: string): Promise<void> {
+  // composer's attachments and attached recipes. `change` sets the chat's mode or
+  // plan for this turn and after.
+  async function sendText(
+    text: string,
+    change: Partial<Pick<SessionRuntime, 'mode' | 'plan'>> = {}
+  ): Promise<void> {
     const atts = attachments
     const attached = recipes.filter((r) => r.enabled && attachedRecipeIds.includes(r.id))
     if ((!text && atts.length === 0) || busy) return
     // The turn belongs to this session for good: its events are routed back by id,
     // so switching to another session while it runs changes nothing about it.
     const id = sessionId
+    const mode = change.mode ?? active.mode
+    const current = change.plan !== undefined ? change.plan : active.plan
+    const turnPlan = current && current.status !== 'done' ? current : null
     setShowRecipePicker(false)
     setPlanExpanded(false)
     setFollow(true)
@@ -1613,16 +1680,17 @@ export function App(): JSX.Element {
       recipes: attached.length > 0 ? attached.map((r) => r.name) : undefined
     }
     // Starts the turn: adds the message, locks the session and clears its composer.
-    // The sticky plan bar starts empty unless the last turn left its plan unfinished.
+    // An unfinished plan stays with the chat.
+    patchSession(id, (s) => ({ ...s, mode, plan: turnPlan }))
     dispatch({ type: 'turn_started', sessionId: id, message: userMsg, entry: userEntry })
     // A brand-new session is saved now rather than when its first turn settles, so
     // it is already in History (and can be switched back to) while it runs.
     if (savedRevisionRef.current[id] === undefined) {
-      persist({ ...active, history: nextHistory, entries: [...entries, userEntry] })
+      persist({ ...active, mode, plan: turnPlan, history: nextHistory, entries: [...entries, userEntry] })
     }
 
     try {
-      await window.api.sendMessage(id, nextHistory)
+      await window.api.sendMessage(id, nextHistory, { mode, plan: turnPlan })
     } catch (err) {
       dispatch({ type: 'turn_failed', sessionId: id, message: String(err) })
     }
@@ -1988,8 +2056,8 @@ export function App(): JSX.Element {
           <div className="approval">
             <div className="approval-head">
               {`The agent has run ${stepLimit.steps} steps without finishing${
-                plan && plan.length > 0
-                  ? ` (${plan.filter((s) => s.status === 'completed').length} of ${plan.length} plan steps done)`
+                plan
+                  ? ` (${plan.steps.filter((s) => s.status === 'completed').length} of ${plan.steps.length} plan steps done)`
                   : ''
               }. Keep going?`}
             </div>
@@ -2003,13 +2071,32 @@ export function App(): JSX.Element {
             </div>
           </div>
         )}
+
+        {planApproval && (
+          <div className="approval">
+            <div className="approval-head">Carry out this plan?</div>
+            {planApproval.plan.summary && <div className="approval-hint">{planApproval.plan.summary}</div>}
+            <PlanSteps steps={planApproval.plan.steps} />
+            <div className="approval-actions">
+              <button className="ok" onClick={() => decidePlan('check-in')}>
+                Run with Check in
+              </button>
+              <button className="ok" onClick={() => decidePlan('hands-free')}>
+                Run Hands-free
+              </button>
+              <button className="deny" onClick={() => decidePlan(null)}>
+                Keep planning
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {!following && (
         <div className="jump-latest">
           <button onClick={jumpToLatest}>
             {/* An unseen prompt would leave the agent waiting, so say so. */}
-            {approvals.length > 0 || stepLimit ? '↓ Waiting for your answer' : '↓ Jump to latest'}
+            {approvals.length > 0 || stepLimit || planApproval ? '↓ Waiting for your answer' : '↓ Jump to latest'}
           </button>
         </div>
       )}
@@ -2023,29 +2110,64 @@ export function App(): JSX.Element {
         />
       )}
 
-      {plan && plan.length > 0 && (
+      {plan && (
         <PlanBar
-          steps={plan}
+          plan={plan}
+          needsApproval={mode === 'plan' || plan.status === 'draft'}
+          showActions={!busy && plan.status !== 'done'}
+          // A plan button sends its own message, which would drop a half-typed one.
+          blocked={input.trim() !== '' || attachments.length > 0}
+          onRun={runPlan}
+          onContinue={continueWork}
+          onDiscard={() => patchSession(sessionId, (s) => ({ ...s, plan: null }))}
           expanded={planExpanded}
           onToggle={() => setPlanExpanded((v) => !v)}
         />
       )}
 
-      {canContinue && (
-        <div className="continue-row">
+      <div className="continue-row">
+        <div className="mode-control" ref={modePanelRef}>
+          <button
+            className="permissions-toggle"
+            onClick={() => togglePanel('mode')}
+            disabled={busy}
+            aria-expanded={activePanel === 'mode'}
+            aria-haspopup="menu"
+            title={`${agentMode.name}: ${agentMode.description}`}
+          >
+            {agentMode.name}
+            <ChevronUpIcon />
+          </button>
+          {activePanel === 'mode' && (
+            <div className="permissions-pop" role="menu" aria-label="Agent mode">
+              <div className="permissions-pop-head">Mode for this chat</div>
+              {AGENT_MODES.map((option) => (
+                <button
+                  key={option.mode}
+                  className={`permissions-option ${option.mode === mode ? 'active' : ''}`}
+                  role="menuitemradio"
+                  aria-checked={option.mode === mode}
+                  onClick={() => chooseAgentMode(option.mode)}
+                >
+                  <span className="permissions-option-text">
+                    <span className="permissions-option-name">{option.name}</span>
+                    <span className="permissions-option-desc">{option.description}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {canContinue && (
           <button
             className="continue-chip"
-            onClick={() => {
-              void sendText(CONTINUE_MESSAGE)
-              // The chip goes away with the send; keep the keyboard in the composer.
-              inputRef.current?.focus()
-            }}
+            onClick={continueWork}
             title="Ask the agent to carry on from where it stopped"
           >
             Continue
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
       <div
         className={`composer ${busy || transcribing ? 'working' : ''} ${dragOver ? 'dragover' : ''}`}
@@ -4777,15 +4899,41 @@ function PourBar({
   )
 }
 
+function PlanSteps({ steps, className = '' }: { steps: PlanStep[]; className?: string }): JSX.Element {
+  return (
+    <ul className={`plan-list ${className}`}>
+      {steps.map((step, i) => (
+        <li key={i} className={`plan-step ${step.status}`}>
+          <span className="plan-mark" aria-hidden="true" />
+          <span className="plan-step-text">{step.title}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function PlanBar({
-  steps,
+  plan,
+  needsApproval,
+  showActions,
+  blocked,
+  onRun,
+  onContinue,
+  onDiscard,
   expanded,
   onToggle
 }: {
-  steps: PlanStep[]
+  plan: SavedPlan
+  needsApproval: boolean
+  showActions: boolean
+  blocked: boolean
+  onRun: (mode: RunMode) => void
+  onContinue: () => void
+  onDiscard: () => void
   expanded: boolean
   onToggle: () => void
 }): JSX.Element {
+  const { steps } = plan
   const total = steps.length
   const done = steps.filter((s) => s.status === 'completed').length
   const allDone = done === total
@@ -4799,15 +4947,17 @@ function PlanBar({
     return pending !== -1 ? pending : total - 1
   })()
   const active = steps[activeIdx]
-  const inProgress = active?.status === 'in-progress'
+  const working = active?.status === 'in-progress' && plan.status === 'running'
 
   const summary = allDone
     ? 'Plan complete'
-    : `${active?.title ?? 'Working'}${inProgress ? '…' : ''}`
+    : `${active?.title ?? 'Working'}${working ? '…' : ''}`
+  const tag = plan.status === 'draft' ? 'Proposed' : plan.status === 'paused' ? 'Paused' : ''
   // Position shown as (current/total): the active step's place in the list, or
   // total/total once everything is finished.
   const position = allDone ? total : activeIdx + 1
   const fillPct = total > 0 ? Math.round((done / total) * 100) : 0
+  const blockedHint = blocked ? 'Send or clear your message first' : undefined
 
   return (
     <div className={`plan-bar ${expanded ? 'open' : ''} ${allDone ? 'complete' : ''}`}>
@@ -4820,6 +4970,7 @@ function PlanBar({
         <span className="plan-bar-caret" aria-hidden="true">
           ▸
         </span>
+        {tag && <span className="plan-bar-tag">{tag}</span>}
         <span className="plan-bar-summary">{summary}</span>
         <span className="plan-bar-count">
           ({position}/{total})
@@ -4829,14 +4980,31 @@ function PlanBar({
         </span>
       </button>
       {expanded && (
-        <ul className="plan-list plan-bar-list">
-          {steps.map((step, i) => (
-            <li key={i} className={`plan-step ${step.status}`}>
-              <span className="plan-mark" aria-hidden="true" />
-              <span className="plan-step-text">{step.title}</span>
-            </li>
-          ))}
-        </ul>
+        <div className="plan-bar-body">
+          {plan.summary && <p className="plan-bar-about">{plan.summary}</p>}
+          <PlanSteps steps={steps} className="plan-bar-list" />
+        </div>
+      )}
+      {showActions && (
+        <div className="plan-bar-actions">
+          {needsApproval ? (
+            <>
+              <button className="continue-chip" onClick={() => onRun('check-in')} disabled={blocked} title={blockedHint}>
+                Run with Check in
+              </button>
+              <button className="continue-chip" onClick={() => onRun('hands-free')} disabled={blocked} title={blockedHint}>
+                Run Hands-free
+              </button>
+            </>
+          ) : (
+            <button className="continue-chip" onClick={onContinue} disabled={blocked} title={blockedHint}>
+              Continue plan
+            </button>
+          )}
+          <button className="continue-chip" onClick={onDiscard}>
+            Discard
+          </button>
+        </div>
       )}
     </div>
   )

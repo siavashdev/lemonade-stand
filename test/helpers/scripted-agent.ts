@@ -1,5 +1,12 @@
 import { vi, type Mock } from 'vitest'
-import { Agent, type AgentOptions, type ApproveFn, type AskNapkinFn, type ProposePitcherFn } from '../../src/main/agent/loop'
+import {
+  Agent,
+  type AgentOptions,
+  type ApproveFn,
+  type AskNapkinFn,
+  type ProposePitcherFn,
+  type SessionContext
+} from '../../src/main/agent/loop'
 import { InfluenceChannel } from '../../src/main/agent/influence'
 import type { AgentEvent, ChatMessage } from '../../src/shared/types'
 
@@ -83,6 +90,10 @@ export interface HarnessOptions {
   withInfluence?: boolean
   onLimit?: (steps: number) => Promise<boolean>
   signal?: AbortSignal
+  /** The chat's mode and saved plan. */
+  session?: SessionContext
+  /** Names of the tools the fake server labels as read-only. */
+  readOnly?: string[]
 }
 
 export function harness(options: HarnessOptions) {
@@ -163,6 +174,7 @@ export function harness(options: HarnessOptions) {
       })),
     getOpenAiTools: () => tools,
     getToolSchema: (name: string) => tools.find((t) => t.function.name === name)?.function.parameters,
+    isReadOnlyTool: (name: string) => options.readOnly?.includes(name) ?? false,
     callTool
   }
 
@@ -190,7 +202,9 @@ export function harness(options: HarnessOptions) {
       options.onLimit,
       options.askNapkin,
       options.proposePitcher,
-      options.withInfluence ? influence : undefined
+      options.withInfluence ? influence : undefined,
+      undefined,
+      options.session
     )
 
   return {

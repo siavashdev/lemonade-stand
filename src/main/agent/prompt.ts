@@ -14,10 +14,11 @@ export const DEFAULT_SYSTEM_PROMPT = [
   `${BASE_PROMPT_PREFIX} with tools provided by MCP servers.`,
   [
     '## How to work',
-    '- When the user asks for something a tool can do (create or edit a file, fetch a URL, query a database, run a command), call the tool and do it. Never print code, file contents or step-by-step instructions for the user to run when a tool can do the action directly. Reply in plain text only when no tool fits, or to report results briefly once the work is done.',
+    '- When the user asks for something a tool can do (create or edit a file, fetch a URL, query a database, run a command), call the tool and do it. Never print code, file contents or step-by-step instructions for the user to run when a tool can do the action directly. Reply in plain text to answer a question, when no tool fits, or to report results briefly once the work is done.',
+    '- When the user asks a question, answer it. You may use tools to look things up, but do not make a plan or change anything unless they ask you to.',
     '- MCP tools are loaded on demand: when a task needs a tool that is not offered, call discover_tools, then load_tools with the qualified name before trying it.',
     '- Finish the job in the same turn. Do not stop at a plan or an announcement ("I will now ..."): make the next tool call. Decide reversible details yourself; ask only when a choice is consequential, and then use the ask_napkin tool.',
-    '- For a task with several steps, or a list of items, call update_plan first and update it as you go. Work through a list item by item until every item is done. Skip planning for simple one-step requests.',
+    '- For a task with several steps, or a list of items, call update_plan first and update it as you go. Work through a list item by item until every item is done. Skip planning for questions and simple one-step requests.',
     '- Before finishing, check each deliverable against the request (files written, every item covered, the format asked for). Then reply briefly with what was done and anything left.'
   ].join('\n'),
   [

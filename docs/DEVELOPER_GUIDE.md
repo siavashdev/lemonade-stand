@@ -163,11 +163,14 @@ be influenced).
 
 - **Influence (Enter).** `Agent.run` drains the channel at the top of each loop
   iteration, when every earlier tool call already has its result, and appends
-  each message as a user message wrapped by `wrapInfluence` (it tells the model to
-  adjust its plan). A final answer written while an influence is pending is still
-  shown, but the turn continues instead of ending, and the unfinished-plan nudge
-  is skipped. `influence_applied { id }` tells the renderer to move the message from
-  its queue into the transcript.
+  each message as a user message wrapped by `wrapInfluence` (worded per
+  [agent mode](#agent-modes-and-saved-plans)). The message is then **owed a reply**
+  (`replyOwed`): the next text-only reply is always emitted and saved, even with plan steps
+  open (the unfinished-plan note follows it), and text sent along with tool calls is shown
+  too instead of being treated as working chatter. A final answer written while an
+  influence is pending is still shown, but the turn continues instead of ending.
+  `influence_applied { id }` tells the renderer to move the message from its queue into
+  the transcript.
 - **Interrupt now (Ctrl+Enter).** `chatWithOverflowRetry` gives every completion
   its own `AbortController` (bound to the channel, combined with the run's
   signal). An interrupt aborts only that controller; `Agent.run` sees the abort
@@ -191,6 +194,37 @@ be influenced).
 - A `history_compacted` event already contains the influences applied so far, so the
   reducer clears the turn's `collected` list when it adopts it.
 - Tests: [`test/agent-influence.test.ts`](../test/agent-influence.test.ts).
+
+# Agent modes and saved plans
+
+Each chat has an `AgentMode` (`check-in`, the default; `plan`; `hands-free`) and at most
+one `SavedPlan` (`steps`, `summary`, `status`), both stored in its conversation file. The
+renderer owns them, sends them with every `agent:send`, and follows `plan_updated`.
+`Agent.run` takes them as a `SessionContext`; a Pitcher pour passes none, which is
+hands-free with no saved plan.
+
+- **Holding changes.** `holdsChanges` is true for the whole turn in Plan first, and in
+  Check in once a mid-turn message (not a queued follow-up) has arrived. A held call is
+  answered "not executed" without being validated or put up for approval. A model that
+  sends only held calls `MAX_HELD_TURNS` (3) times is made to reply with tools off. A
+  Check in turn that answered such a message and has work left ends as `paused`.
+- **Read-only tools.** `McpManager.isReadOnlyTool` uses the server's `readOnlyHint`
+  annotation, and the catalog entry's `readOnlyTools` only for a tool with no annotation
+  (`withReadOnlyTools` attaches that list when the launcher matches the entry). Anything
+  else counts as a change. The labels are the server's own claim.
+- **Plan status.** `update_plan` gives `running` (`draft` in Plan first) or `done`; saving
+  a paused plan back unchanged leaves it `paused`. A turn ending with a `running` plan
+  settles it to `paused`, and so does loading one from disk. The Continue and Run buttons
+  send it as `running`.
+- **What the model is told.** `beginTurn` adds a note after the user's message
+  (`planContextNote`) with the mode's rules and the plan according to its status. It is
+  rebuilt each turn and never saved. Older conversations kept an unfinished plan pinned in
+  the history; it is read as `paused` and the pin dropped.
+- **Approval in Plan first.** The `start_plan` tool (offered in this mode only) sends
+  `plan_approval_request` and blocks on `agent:plan-approval`. Approving switches the turn,
+  and the chat, to the chosen mode. A Stop declines it.
+- Tests: [`test/agent-modes.test.ts`](../test/agent-modes.test.ts),
+  [`test/sessions.test.ts`](../test/sessions.test.ts).
 
 # Stopping inference
 
@@ -321,11 +355,12 @@ result afterwards; any message from the user resets it.
 - **Announcements.** A turn that already did work and ends on "I will now ..."
   (`looksLikeUnfinishedAnnouncement`) shows the text and is asked once to take the action.
   A question, or "I will wait for ...", is the model waiting for the user and is left alone.
-- **Plans.** A final answer while the model's own plan has open steps is answered with a
-  note (`MAX_PLAN_FINISH_NUDGES` (3)). A plan restored from an earlier turn is shown and
-  pinned but never nagged about. A multi-step task with no plan gets one forced planning
-  round (`FORCE_PLAN_AFTER`), and `MAX_PLAN_ONLY_STREAK` (8) turns of only editing the
-  plan stop the turn.
+- **Plans.** A final answer while the running plan has open steps is answered with a
+  note (`MAX_PLAN_FINISH_NUDGES` (3)); a paused or draft plan is never nagged about. A
+  multi-step task with no plan gets one forced planning round: at the second round of work
+  that changes things (`FORCE_PLAN_AFTER`) or two changes at once, while look-ups alone
+  wait until `FORCE_PLAN_AFTER_LOOKUPS` (3) rounds. `MAX_PLAN_ONLY_STREAK` (8) turns of
+  only editing the plan stop the turn.
 - **One label for everything the app says.** Every message the app adds to the
   conversation is built in [`notes.ts`](../src/main/agent/notes.ts) and starts with
   `[Lemonade Stand note, not from the user]`; the system prompt says these never override
@@ -365,7 +400,7 @@ history only; the transcript the user sees is untouched.
   also works inside one long tool-heavy turn; a tool call and its results are never
   separated; the user's current request is re-inserted word for word, so a chat template
   that needs a user message (Qwen's) still has one and the model still knows its task; and
-  the live plan (`PLAN_PIN_PREFIX`, [`plan-pin.ts`](../src/shared/plan-pin.ts)) and the
+  a running plan (`PLAN_PIN_PREFIX`, [`plan-pin.ts`](../src/shared/plan-pin.ts)) and the
   recipes the user attached (`RULES_PREFIX`; newest first, so an edited recipe counts as the
   newest and is the last to be let go; one too long for the pin is cut, never dropped) are
   pinned however often the conversation is folded. A fold is a model call, so
@@ -419,18 +454,19 @@ history), `run` emits an `error` and `done { reason: 'error' }` instead of throw
 
 - **Reasons.** `DoneReason` in [`types.ts`](../src/shared/types.ts) (wording in
   [`end-reasons.ts`](../src/shared/end-reasons.ts)): `final`, `aborted` (Stop), `error`,
-  `step_limit`, `failure_streak`, `repeat_guard`, `repetition`, `length`, `overflow` and
-  `empty_reply`. A turn that stops on a failure streak first gets one last completion with
+  `step_limit`, `failure_streak`, `repeat_guard`, `repetition`, `length`, `overflow`,
+  `empty_reply` and `paused` (Check in, see above). A turn that stops on a failure streak
+  first gets one last completion with
   tools off, so it reports what went wrong instead of ending in silence. At the step limit
   an interactive turn asks the user whether to keep going; a scheduled run has nobody to
   ask and gets that last completion instead.
 - **`history_sync`** replaces the renderer's model history with the loop's own: the app's
-  prompt left out, made valid by `sanitizeHistory`, old tool output trimmed by
-  `trimForStorage`. A turn that ended early used to save only the user message and the
+  prompt and plan notes left out, made valid by `sanitizeHistory`, old tool output trimmed
+  by `trimForStorage`. A turn that ended early used to save only the user message and the
   last text, so "continue" had nothing to continue from; now the tool calls and results
-  stay. An unfinished plan travels with it as a pinned system message (`renderPlanPin` /
-  `parsePlanPin`) that `turn_started` restores, and a turn that stopped between a tool
-  call and its answer ends with a note (`interruptionNote`) so the next turn knows.
+  stay. A turn that stopped between a tool call and its answer ends with a note
+  (`interruptionNote`) so the next turn knows. The plan is not part of the history; a
+  running one is settled to `paused` and sent as `plan_updated` first.
 - **Early ends are visible.** The renderer ends the transcript of an early end with a
   one-line notice (`endNotice`), unless the turn's last line is already an error that says
   why, and writes `agent_notice` events (cap raised, window too small for the tools) as
@@ -442,7 +478,8 @@ history), `run` emits an `error` and `done { reason: 'error' }` instead of throw
   question). The loop checks the signal after each of these awaits, answers the call with
   `notExecutedResult()` and ends the turn as `aborted`, so no denial or choice the user
   never made is saved into the history that the next turn continues from.
-- **Notifications and logs.** `agent:send` says "task complete" only for `final`; any
+- **Notifications and logs.** `agent:send` says "task complete" only for `final` ("plan
+  ready for review" when it leaves a draft plan); any
   other early end raises "needs your attention". Every turn logs one line with the reason,
   steps, tool calls, failures, retries, compactions and duration (`stats`).
 - **Scheduled runs (Pitcher pours).** A pour has nobody to ask at the step limit, so it

@@ -612,3 +612,21 @@ export function withServerPath(
   }
   return { ...server, args }
 }
+
+/** Give each server the catalog's read-only list for it. The launcher arguments
+ * have to match too, so another server reusing the id is not trusted by it. */
+export function withReadOnlyTools(
+  catalog: CatalogEntry[],
+  servers: McpServerConfig[]
+): McpServerConfig[] {
+  return servers.map((server) => {
+    if (server.transport !== 'stdio') return server
+    const entry = catalog.find((c) => c.id === server.id && c.command === server.command)
+    const launches = entry?.args?.every(
+      (a) => a.includes(PATH_PLACEHOLDER) || server.args?.includes(a)
+    )
+    return entry?.readOnlyTools && launches
+      ? { ...server, readOnlyTools: entry.readOnlyTools }
+      : server
+  })
+}

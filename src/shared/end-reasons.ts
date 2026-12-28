@@ -11,7 +11,8 @@ export const REASON_TEXT: Record<DoneReason, string> = {
   repetition: 'the reply kept repeating itself',
   length: 'the reply hit the output limit',
   overflow: "the request did not fit the model's context window",
-  empty_reply: 'the model kept returning empty replies'
+  empty_reply: 'the model kept returning empty replies',
+  paused: 'the agent paused to check in with the user'
 }
 
 /** Early ends after which the composer offers a one-click "Continue". A Stop or an
@@ -22,11 +23,15 @@ export const CONTINUABLE_REASONS: readonly DoneReason[] = [
   'repeat_guard',
   'repetition',
   'length',
-  'empty_reply'
+  'empty_reply',
+  'paused'
 ]
 
 /** The message the Continue button sends. */
 export const CONTINUE_MESSAGE = 'Continue where you left off.'
+
+/** The message sent when the user runs a plan from the plan bar. */
+export const RUN_PLAN_MESSAGE = 'Go ahead with the plan.'
 
 /** One sentence for the transcript when a turn ends early, or null when the end
  * needs no notice (a normal finish, a Stop, or an error that is already shown). */
@@ -48,6 +53,8 @@ export function endNotice(reason: DoneReason | undefined, stepLimit?: number): s
       return "Stopped because the request did not fit the model's context window."
     case 'empty_reply':
       return 'Stopped because the model kept returning empty replies.'
+    case 'paused':
+      return 'Paused after replying to you. Click Continue to carry on.'
     default:
       return null
   }

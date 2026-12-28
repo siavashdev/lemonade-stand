@@ -10,6 +10,7 @@
 
 import type {
   AgentEvent,
+  AgentMode,
   ChatMessage,
   ContextBreakdown,
   DoneReason,
@@ -18,12 +19,17 @@ import type {
   Napkin,
   NapkinChoice,
   PitcherProposal,
-  PlanStep,
+  SavedPlan,
   StoredSession,
   TranscriptEntry
 } from '@shared/types'
 import { endNotice } from '@shared/end-reasons'
-import { unfinishedPlanFrom } from '@shared/plan-pin'
+import {
+  normalizeAgentMode,
+  normalizeSavedPlan,
+  settlePlan,
+  unfinishedPlanFrom
+} from '@shared/plan-pin'
 
 /** A tool call awaiting the user's approval decision. */
 export interface PendingApproval {
@@ -71,7 +77,11 @@ export interface SessionRuntime {
   /** Why the last turn ended, or null while one is running (or before the first).
    * Not saved: a conversation reopened from disk offers no one-click Continue. */
   endReason: DoneReason | null
-  plan: PlanStep[] | null
+  /** How far the agent goes on its own in this chat. */
+  mode: AgentMode
+  plan: SavedPlan | null
+  /** Plan first: the model asked to carry out the plan and waits for the answer. */
+  planApproval: { id: string; plan: SavedPlan } | null
   napkin: Napkin | null
   napkinChoice: { id: string; title: string; prompt: string; choices: NapkinChoice[] } | null
   pitcherProposal: { id: string; draft: PitcherProposal } | null
@@ -106,7 +116,9 @@ export function createRuntime(id: string, createdAt: number = Date.now()): Sessi
     busy: false,
     collected: [],
     endReason: null,
+    mode: 'check-in',
     plan: null,
+    planApproval: null,
     napkin: null,
     napkinChoice: null,
     pitcherProposal: null,
@@ -126,8 +138,18 @@ export function runtimeFromStored(session: StoredSession): SessionRuntime {
     ...createRuntime(session.id, session.createdAt),
     title: session.title,
     entries: settleReasoning(session.entries ?? []),
-    history: session.history ?? []
+    history: session.history ?? [],
+    mode: normalizeAgentMode(session.mode),
+    plan: storedPlan(session)
   }
+}
+
+/** The saved plan, not running any more. An older file has no plan field and keeps
+ * an unfinished one pinned in its history. */
+function storedPlan(session: StoredSession): SavedPlan | null {
+  if (session.plan !== undefined) return settlePlan(normalizeSavedPlan(session.plan))
+  const steps = unfinishedPlanFrom(session.history ?? [])
+  return steps ? { steps, status: 'paused' } : null
 }
 
 export function initSessions(id: string): SessionsState {
@@ -140,7 +162,8 @@ export function needsInput(s: SessionRuntime): boolean {
     s.approvals.length > 0 ||
     s.stepLimit !== null ||
     s.napkinChoice !== null ||
-    s.pitcherProposal !== null
+    s.pitcherProposal !== null ||
+    s.planApproval !== null
   )
 }
 
@@ -185,6 +208,8 @@ export function toStoredSession(s: SessionRuntime, model?: string): StoredSessio
     messageCount: countMessages(s.history),
     model,
     history: s.history,
+    mode: s.mode,
+    plan: s.plan,
     entries: settleReasoning(s.entries.filter((entry) => entry.kind !== 'assistant' || !entry.streaming)).map((entry) => {
       if (entry.kind !== 'tool' || !entry.undoToken) return entry
       const { undoToken: _undoToken, ...stored } = entry
@@ -240,6 +265,8 @@ function endTurn(s: SessionRuntime, onScreen: boolean, keepReplies: boolean): Se
     stepLimit: null,
     napkinChoice: null,
     pitcherProposal: null,
+    planApproval: null,
+    plan: settlePlan(s.plan),
     unseen: !onScreen
   })
 }
@@ -314,8 +341,21 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
       })
     case 'plan_updated':
       // Drives the sticky plan bar above the composer; it updates in place as the
-      // model works through the steps.
-      return { ...s, plan: event.steps }
+      // model works through the steps. No steps means the plan was cleared.
+      return {
+        ...s,
+        plan:
+          event.steps.length > 0
+            ? {
+                steps: event.steps,
+                status: event.status ?? 'running',
+                ...(event.summary ? { summary: event.summary } : {})
+              }
+            : null
+      }
+    case 'plan_approval_request':
+      // The loop stays blocked until the user decides.
+      return { ...s, planApproval: { id: event.id, plan: event.plan } }
     case 'napkin_show':
       // Open it on the side panel and leave a reopenable chip in the transcript so
       // it persists with the saved conversation.
@@ -450,7 +490,11 @@ function commit(state: SessionsState, next: SessionRuntime): SessionsState {
   if (prev === next) return state
   const saved =
     prev !== undefined &&
-    (next.entries !== prev.entries || next.history !== prev.history || next.title !== prev.title)
+    (next.entries !== prev.entries ||
+      next.history !== prev.history ||
+      next.title !== prev.title ||
+      next.mode !== prev.mode ||
+      next.plan !== prev.plan)
   const runtime = saved ? { ...next, revision: prev.revision + 1 } : next
   return { ...state, byId: { ...state.byId, [next.id]: runtime } }
 }
@@ -472,10 +516,8 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
         turnEntryStart: s.entries.length,
         busy: true,
         collected: [],
-        // The sticky bar reflects this turn's plan. It only starts out filled when
-        // the previous turn ended with its plan unfinished (pinned in the history),
-        // so a continued turn picks up where that one left off.
-        plan: unfinishedPlanFrom(s.history),
+        // A finished plan is done with; an unfinished one stays with the chat.
+        plan: s.plan && s.plan.status !== 'done' ? s.plan : null,
         endReason: null,
         unseen: false,
         draft: { input: '', attachments: [], recipeIds: [] }

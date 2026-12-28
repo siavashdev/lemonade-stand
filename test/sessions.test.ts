@@ -58,6 +58,7 @@ const everyEvent: AgentEvent[] = [
   { type: 'tool_call', server: 's', tool: 't', args: { x: 1 } },
   { type: 'tool_result', server: 's', tool: 't', ok: true, preview: 'ok' },
   { type: 'plan_updated', steps: [{ title: 'step', status: 'pending' }] },
+  { type: 'plan_approval_request', id: 'pa', plan: { steps: [{ title: 'step', status: 'pending' }], status: 'draft' } },
   { type: 'napkin_show', napkin: { title: 'n', kind: 'markdown', content: '# hi' } },
   { type: 'napkin_choice_request', id: 'nc', title: 't', prompt: 'p', choices: [{ id: '1', label: 'one' }] },
   {
@@ -306,7 +307,7 @@ describe('turn lifecycle', () => {
   it('starting a turn adds the message, clears the draft and the previous plan', () => {
     const typed = run(
       initSessions('a'),
-      { type: 'update', sessionId: 'a', update: (s) => ({ ...s, plan: [{ title: 'old', status: 'completed' }] }) },
+      { type: 'update', sessionId: 'a', update: (s) => ({ ...s, plan: { steps: [{ title: 'old', status: 'completed' }], status: 'done' } }) },
       { type: 'update', sessionId: 'a', update: (s) => ({ ...s, draft: { ...s.draft, input: 'go' } }) }
     )
 
@@ -506,12 +507,11 @@ describe('how a turn ends', () => {
   })
 
   describe('continuing', () => {
-    const pin = (steps: PlanStep[]): ChatMessage => ({ role: 'system', content: renderPlanPin(steps) })
     const endedWith = (steps: PlanStep[]): SessionsState =>
       run(
         initSessions('a'),
         send('a', 'task'),
-        emit('a', { type: 'history_sync', messages: [{ role: 'user', content: 'task' }, pin(steps)] }),
+        emit('a', { type: 'plan_updated', steps, status: 'running' }),
         emit('a', { type: 'done', reason: 'step_limit' })
       )
 
@@ -525,7 +525,7 @@ describe('how a turn ends', () => {
       expect(continued.byId.a.busy).toBe(true)
     })
 
-    it('brings back the plan the last turn left unfinished', () => {
+    it('keeps the plan the last turn left unfinished, as paused', () => {
       const plan: PlanStep[] = [
         { title: 'Read the files', status: 'completed' },
         { title: 'Write the report', status: 'in-progress' },
@@ -534,7 +534,7 @@ describe('how a turn ends', () => {
 
       const continued = reduceSessions(endedWith(plan), send('a', 'go on'))
 
-      expect(continued.byId.a.plan).toEqual(plan)
+      expect(continued.byId.a.plan).toEqual({ steps: plan, status: 'paused' })
     })
 
     it('starts with no plan when the last one was finished', () => {
@@ -548,6 +548,33 @@ describe('how a turn ends', () => {
 
       expect(continued.byId.a.plan).toBeNull()
     })
+  })
+})
+
+describe('a reopened chat', () => {
+  const steps: PlanStep[] = [{ title: 'Write the report', status: 'pending' }]
+  const stored = (extra: Partial<StoredSession>): StoredSession => ({
+    id: 'c',
+    title: 'Saved chat',
+    createdAt: 1,
+    updatedAt: 1,
+    messageCount: 1,
+    history: [{ role: 'system', content: renderPlanPin(steps) }],
+    entries: [],
+    ...extra
+  })
+  const open = (session: StoredSession) =>
+    reduceSessions(initSessions('a'), { type: 'open', session }).byId.c
+
+  it('comes back with its mode and plan, a running plan paused', () => {
+    const saved = toStoredSession(open(stored({ mode: 'plan', plan: { steps, status: 'running' } })))
+
+    expect(saved).toMatchObject({ mode: 'plan', plan: { steps, status: 'paused' } })
+  })
+
+  it('reads the plan an older version pinned, but not one that was discarded', () => {
+    expect(open(stored({}))).toMatchObject({ mode: 'check-in', plan: { steps, status: 'paused' } })
+    expect(open(stored({ plan: null })).plan).toBeNull()
   })
 })
 

@@ -10,8 +10,10 @@ import type {
   PermissionMode,
   PitcherEvent,
   RendererApi,
+  RunMode,
   ServerActivity,
-  ServerLogEvent
+  ServerLogEvent,
+  TurnOptions
 } from '@shared/types'
 
 // The only bridge between the sandboxed renderer and the Node-privileged main
@@ -30,8 +32,8 @@ const api: RendererApi = {
   // The OS the app runs on, so the Pantry can show platform-specific defaults.
   platform: process.platform,
 
-  sendMessage(sessionId: string, messages: ChatMessage[]): Promise<void> {
-    return ipcRenderer.invoke('agent:send', sessionId, messages)
+  sendMessage(sessionId: string, messages: ChatMessage[], options: TurnOptions): Promise<void> {
+    return ipcRenderer.invoke('agent:send', sessionId, messages, options)
   },
 
   cancelMessage(sessionId: string): void {
@@ -89,6 +91,10 @@ const api: RendererApi = {
 
   respondNapkinChoice(id: string, choiceId: string): void {
     ipcRenderer.send('agent:napkin-choice', id, choiceId)
+  },
+
+  respondPlanApproval(id: string, mode: RunMode | null): void {
+    ipcRenderer.send('agent:plan-approval', id, mode)
   },
 
   respondPitcherProposal(id: string, result: { saved: boolean; name: string }): void {

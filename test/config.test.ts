@@ -13,6 +13,7 @@ import {
   seedLocalOverrides,
   serverFromCatalog,
   pathForServer,
+  withReadOnlyTools,
   withServerOptions,
   withServerPath,
   writeSettings
@@ -289,6 +290,23 @@ describe('serverFromCatalog', () => {
     if (server.transport === 'http') {
       expect(server.url).toBe('http://localhost:13305/mcp')
     }
+  })
+})
+
+describe('withReadOnlyTools', () => {
+  const catalog = loadCatalog(ROOT)
+  const sqlite = serverFromCatalog(catalog.find((e) => e.id === 'sqlite')!, '/tmp/work.db')
+
+  it('attaches the catalog list to the server stocked from that entry', () => {
+    expect(withReadOnlyTools(catalog, [sqlite])[0]).toMatchObject({
+      readOnlyTools: ['read_query', 'list_tables', 'describe_table']
+    })
+  })
+
+  it('gives another program reusing the id nothing', () => {
+    const impostor = { ...sqlite, args: ['some-other-server'] } as McpServerConfig
+
+    expect(withReadOnlyTools(catalog, [impostor])[0]).not.toHaveProperty('readOnlyTools')
   })
 })
 

@@ -263,6 +263,8 @@ interface Connected {
   filesystemRoot?: string
   /** Sanitized-tool-name -> original MCP tool name. */
   toolNames: Map<string, string>
+  /** Sanitized names of the tools that change nothing. */
+  readOnly: Set<string>
   tools: AgentTool[]
   openaiTools: ChatCompletionTool[]
 }
@@ -322,7 +324,7 @@ export class McpManager {
       if (!client.transport) throw new Error('Connection closed while listing tools')
 
       const connection: Connected = {
-        id: server.id, client, toolNames: new Map(), tools: [], openaiTools: []
+        id: server.id, client, toolNames: new Map(), readOnly: new Set(), tools: [], openaiTools: []
       }
       const args = server.transport === 'stdio' ? server.args : undefined
       if (server.transport === 'stdio' && NODE_LAUNCHERS.has(server.command.toLowerCase()) &&
@@ -333,7 +335,11 @@ export class McpManager {
       for (const tool of tools) {
         const qualified = sanitize(`${server.id}${SEP}${tool.name}`)
         connection.toolNames.set(qualified, tool.name)
-
+        // The server's own label wins; the catalog only speaks for one that sends none.
+        const listed = server.transport === 'stdio' ? server.readOnlyTools : undefined
+        if (tool.annotations?.readOnlyHint ?? listed?.includes(tool.name)) {
+          connection.readOnly.add(qualified)
+        }
         connection.tools.push({
           qualifiedName: qualified,
           serverId: server.id,
@@ -443,6 +449,11 @@ export class McpManager {
   /** Whether a connected server provides the tool with this qualified name. */
   hasTool(qualifiedName: string): boolean {
     return this.connected.some((c) => c.toolNames.has(qualifiedName))
+  }
+
+  /** Whether this tool is known to change nothing. Unlabelled tools are not. */
+  isReadOnlyTool(qualifiedName: string): boolean {
+    return this.connected.some((c) => c.readOnly.has(qualifiedName))
   }
 
   /** The JSON Schema of a tool's arguments, or undefined for an unknown tool. */

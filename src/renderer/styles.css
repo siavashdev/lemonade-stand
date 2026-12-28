@@ -1991,18 +1991,66 @@ body {
   transition: width 0.25s ease;
 }
 
-.plan-bar-list {
-  margin: 0;
-  padding: 4px 12px 12px;
+.plan-bar-body {
   border-top: 1px solid var(--border);
 }
 
-/* Quiet "Continue" pill above the composer once a turn ended early (step limit,
-   repeated calls, ...). One click sends the canned "carry on" message. */
+.plan-bar-about {
+  margin: 0;
+  padding: 8px 12px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.plan-bar-list {
+  margin: 0;
+  padding: 4px 12px 12px;
+}
+
+/* "Proposed" or "Paused", ahead of the step summary. */
+.plan-bar-tag {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 8px;
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.plan-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+
+/* On the tinted bar the quiet pill would read as disabled. */
+.plan-bar-actions .continue-chip {
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+/* The row above the composer: the chat's agent mode, and a quiet "Continue" pill
+   once a turn ended early (step limit, repeated calls, ...). One click sends the
+   canned "carry on" message. */
 .continue-row {
   flex: 0 0 auto;
   display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 8px 12px 6px;
+}
+
+.mode-control {
+  position: relative;
+  display: inline-flex;
+}
+
+.mode-control .permissions-toggle:disabled,
+.continue-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .continue-chip {
@@ -2017,7 +2065,7 @@ body {
   cursor: pointer;
 }
 
-.continue-chip:hover {
+.continue-chip:hover:not(:disabled) {
   color: var(--accent);
   border-color: var(--accent);
   background: var(--accent-soft);

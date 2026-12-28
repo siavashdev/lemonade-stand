@@ -1,5 +1,6 @@
-import type { DoneReason } from '@shared/types'
+import type { AgentMode, DoneReason, SavedPlan } from '@shared/types'
 import { REASON_TEXT } from '@shared/end-reasons'
+import { planChecklist } from '@shared/plan-pin'
 
 // Every message the app (not the user) adds to the conversation lives here: the
 // nudges that keep a turn going, the warnings about guards stepping in, and the
@@ -46,6 +47,69 @@ export function neutralizeNoteLabel(text: string): string {
 }
 
 const unfinishedList = (titles: string[]): string => titles.join('; ')
+
+/** First words of the note that tells a turn about the chat's mode and plan. It is
+ * written afresh every turn, so it is never saved. */
+export const PLAN_CONTEXT_PREFIX = note('About planning:')
+
+/** What the model is told at the start of a turn, or null when there is nothing. */
+export function planContextNote(mode: AgentMode, plan: SavedPlan | null): string | null {
+  const lines: string[] = []
+  if (mode === 'plan') {
+    lines.push(
+      'Plan first mode is on: you may look things up, but nothing can be changed until the ' +
+        'user approves a plan. If the message asks for work to be done, save the plan with ' +
+        'update_plan (include a short summary), say briefly what it does and stop. If it asks a ' +
+        'question, just answer it.'
+    )
+    if (plan) {
+      lines.push(
+        'This is the saved plan. Revise it if the user asks; if they ask you to carry it out, ' +
+          'call start_plan.'
+      )
+    }
+  } else if (!plan) {
+    return null
+  } else if (plan.status === 'running') {
+    lines.push(
+      'The user asked you to carry on with this plan. Do the next unfinished step and update ' +
+        'the plan as you go. Anything the message above changes comes first.'
+    )
+  } else {
+    lines.push(
+      `This plan is ${plan.status === 'draft' ? 'not started' : 'paused'}. Deal with the user's ` +
+        'message first. Do not carry on with the plan or change it unless the message asks you ' +
+        'to. If it does ask you to carry on, call update_plan to mark the next step ' +
+        'in-progress, then work through it.'
+    )
+  }
+  if (plan) lines.push(planChecklist(plan.steps))
+  return `${PLAN_CONTEXT_PREFIX} ${lines.join('\n')}`
+}
+
+/** The result of a call that changes things, made while changes are held back. */
+export function heldCallResult(mode: AgentMode): string {
+  return note(
+    mode === 'plan'
+      ? 'Not executed: in Plan first mode nothing is changed until the user approves a plan. ' +
+          'Put this step in the plan with update_plan instead.'
+      : 'Not executed: the user sent a message, so reply to it now. Changes wait until they ' +
+          'say to continue.'
+  )
+}
+
+/** The model kept trying to change things while changes were held back. */
+export function heldStopNote(): string {
+  return note('Do not call any more tools. Reply to the user now, in a few words.')
+}
+
+/** Plan first, and the turn is ending without a saved plan. */
+export function savePlanNote(): string {
+  return note(
+    'No plan is saved yet. If the user wants work done, save it with update_plan now, with a ' +
+      'short summary. If they only wanted an answer, make none and just confirm briefly.'
+  )
+}
 
 /** The model answered without text or a tool call. */
 export function resumeEmptyNote(options: {

@@ -42,9 +42,10 @@ has no `delete_file` tool for a new file), the card or result says so.
 
 While the agent is working the chat box stays open, so you can change its
 direction mid-task. Type a message and press **Enter** to **influence** it: the agent
-picks it up after its current step and adjusts its plan. Press **Ctrl+Enter**
+picks it up after its current step and replies; what happens next depends on the
+chat's [mode](#agent-modes). Press **Ctrl+Enter**
 (⌘+Enter on macOS) or click ⚡ to **interrupt now**: the reply being written is
-cut short and thrown away, and the agent carries on with your message right
+cut short and thrown away, and the agent takes your message right
 away. Press **Alt+Enter**, or hold the 🍋 button and choose **Queue until done**,
 to hold the message until the agent has completely finished (its final answer is
 written and every plan step is done); it then carries on with your message as a
@@ -59,6 +60,39 @@ copy‑paste example prompts you can use to test each one.
 > **Tip:** After enabling a server in the Pantry (or editing
 > `config/servers.json`), restart the app so the agent picks up the new tools.
 > Then ask *"What tools do you have?"* to confirm they loaded.
+
+---
+
+## Agent modes
+
+Each chat has its own mode, picked with the button above the message box. The mode
+sets how far the agent goes on its own; **Permissions** still decides whether each
+tool call asks you.
+
+| Mode | A new task | A message you send while it works |
+|---|---|---|
+| **Check in** (the default) | Does it. | Replies first. Changes wait until you say continue, and a **Continue** button appears if work is left. |
+| **Plan first** | Looks things up, proposes a plan and waits. | Replies and keeps planning. |
+| **Hands-free** | Does it. | Replies, then carries on. |
+
+In every mode the agent is told to answer a question rather than turn it into a task.
+A small model may not always manage that; **Plan first** is the mode that guarantees
+nothing changes before you agree.
+
+**What counts as a change.** Any tool its server doesn't mark as read-only: writing or
+deleting files, committing, clicking in a browser and so on. A tool with no label counts
+as one that changes things. Looking things up is always allowed (subject to
+**Permissions**). Check in and Plan first rely on the labels, so only add servers you trust.
+
+**Plan first.** The plan appears above the message box, marked **Proposed**. Choose
+**Run with Check in** or **Run Hands-free** (the chat switches to that mode), or
+**Discard** it. Typing something like "go ahead" asks you the same on a card. Send
+anything else to ask about the plan or change it.
+
+**Saved plans.** Each chat keeps one plan, saved with the conversation. Stop, an error
+or the step limit leaves it **Paused**. Your next message doesn't restart it: the agent
+handles what you asked and leaves the plan alone until you click **Continue plan** or
+ask it to carry on. If the agent makes a plan for a new task, that replaces the old one.
 
 ---
 
@@ -315,6 +349,7 @@ has to stop, it says so in a line under its last message, and for most of these 
 | *The reply was cut off at the output limit* | A reply needed more room than the **reply length cap** (the button in the status bar) allows, even after the agent raised it. | Raise the cap, or ask for the work in smaller pieces. |
 | *Stopped because the model kept returning empty replies* | The model answered with nothing, several times. | Try again, or load another model. |
 | *Stopped because the request did not fit the model's context window* | The conversation and the tool list are larger than the window, even after trimming. | Raise the context size from the status bar, turn off some tools, or start a new session (no **Continue** here). |
+| *Paused after replying to you* | [Check in](#agent-modes): you sent a message while it worked, and work is left. | Click **Continue**, or say what you want instead. |
 
 **Continue** sends "Continue where you left off." in the same conversation. The agent
 still has its earlier tool calls and results, so it picks up from there instead of
@@ -342,8 +377,8 @@ working: the first session keeps going in the background, and nothing it does (p
 retries, tool calls, its plan or Napkin) shows up in the session you are looking at.
 
 - **History** shows what each session is up to: **Running**, **Needs you** (it is waiting
-  for a tool approval, a clarifying question, a "keep going?" answer or a scheduled-task
-  review) or **New result** (it finished while you were elsewhere). The History button
+  for a tool approval, a clarifying question, a "keep going?" answer, a plan approval or a
+  scheduled-task review) or **New result** (it finished while you were elsewhere). The History button
   carries a count of the other sessions that are running or need you, and turns red when
   one is waiting on you. A prompt from a background session waits in that session until
   you open it.

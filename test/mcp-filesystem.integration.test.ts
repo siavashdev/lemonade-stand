@@ -22,6 +22,8 @@ describe('filesystem MCP server (integration)', () => {
       transport: 'stdio',
       command: process.platform === 'win32' ? 'npx.cmd' : 'npx',
       args: ['-y', '@modelcontextprotocol/server-filesystem', root],
+      // Wrong on purpose: the server's own labels have to win over such a list.
+      readOnlyTools: ['write_file'],
       enabled: true
     }
     await manager.connectAll([server])
@@ -30,6 +32,11 @@ describe('filesystem MCP server (integration)', () => {
   afterAll(async () => {
     await manager?.closeAll()
     if (root) rmSync(root, { recursive: true, force: true })
+  })
+
+  it('knows which tools change nothing from the labels the server sends', () => {
+    expect(manager.isReadOnlyTool('filesystem__read_text_file')).toBe(true)
+    expect(manager.isReadOnlyTool('filesystem__write_file')).toBe(false)
   })
 
   it('connects and reports the server as healthy', () => {

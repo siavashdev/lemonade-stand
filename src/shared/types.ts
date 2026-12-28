@@ -62,6 +62,32 @@ export interface PlanStep {
   status: 'pending' | 'in-progress' | 'completed'
 }
 
+/** How far the agent goes on its own in a chat. `check-in` answers a message sent
+ * mid-task and then waits, `plan` changes nothing until a plan is approved, and
+ * `hands-free` answers and carries on. */
+export type AgentMode = 'check-in' | 'plan' | 'hands-free'
+
+/** The modes an approved plan can be carried out in. */
+export type RunMode = Exclude<AgentMode, 'plan'>
+
+/** `draft` waits for approval, `running` is being worked on, `paused` waits to be
+ * continued, `done` has every step checked. */
+export type PlanStatus = 'draft' | 'running' | 'paused' | 'done'
+
+/** A chat's current plan, saved with the conversation. */
+export interface SavedPlan {
+  steps: PlanStep[]
+  /** The approach in a sentence or two, shown when the plan is up for approval. */
+  summary?: string
+  status: PlanStatus
+}
+
+/** What a turn is sent with, besides the messages. */
+export interface TurnOptions {
+  mode: AgentMode
+  plan: SavedPlan | null
+}
+
 /** A tool the agent can call, flattened from all connected MCP servers. */
 export interface AgentTool {
   /** Namespaced as `<serverId>__<toolName>` to avoid collisions. */
@@ -114,6 +140,9 @@ export type McpServerConfig =
       env?: Record<string, string>
       enabled: boolean
       note?: string
+      /** Tools that change nothing, for a server that does not label them. Filled
+       * in from the catalog when connecting, never saved. */
+      readOnlyTools?: string[]
     }
   | {
       id: string
@@ -150,6 +179,8 @@ export interface CatalogEntry {
   pathKind?: 'folder' | 'file'
   /** Label shown next to the path input. */
   pathLabel?: string
+  /** Tools that change nothing, for a server that does not label them itself. */
+  readOnlyTools?: string[]
   /** Upstream docs link. */
   homepage?: string
   /** User-adjustable settings shown on the Pantry card. Each one maps to extra
@@ -371,6 +402,11 @@ export interface StoredSession extends SessionSummary {
   entries: TranscriptEntry[]
   /** The most recent compaction summary, if the conversation was compacted. */
   summary?: string
+  /** The chat's agent mode; older files have none (Check in). */
+  mode?: AgentMode
+  /** The chat's plan, null when it has none. Older files have no field at all and
+   * may hold an unfinished plan pinned in `history`. */
+  plan?: SavedPlan | null
 }
 
 /** A saved, reusable procedure ("recipe", SKILL.md-style) the agent can follow
@@ -496,9 +532,13 @@ export type AgentEvent =
       preview: string
       fileChange?: { path: string; diff: string; undoToken?: string; warning?: string }
     }
-  // The model created or revised its working plan via the built-in `update_plan`
-  // tool. `steps` is the full, current checklist the renderer should display.
-  | { type: 'plan_updated'; steps: PlanStep[] }
+  // The chat's plan changed: the model created or revised it via the built-in
+  // `update_plan` tool, the user approved it, or the turn ended with it unfinished.
+  // `steps` is the full, current checklist (empty when the plan was cleared).
+  | { type: 'plan_updated'; steps: PlanStep[]; status?: PlanStatus; summary?: string }
+  // Plan first: the model asked to carry out the saved plan. Main is blocked until
+  // the renderer calls respondPlanApproval(id, ...).
+  | { type: 'plan_approval_request'; id: string; plan: SavedPlan }
   // The agent asked to display a rich artifact in the side Napkin panel via the
   // built-in `show_napkin` tool (code, markdown, a diagram, an SVG, or image).
   | { type: 'napkin_show'; napkin: Napkin }
@@ -578,6 +618,8 @@ export type DoneReason =
   | 'length'
   | 'overflow'
   | 'empty_reply'
+  // Check in: the user's message was answered and work is waiting for their go-ahead.
+  | 'paused'
 
 /** What one turn did, for the always-on one-line log and the status notices. */
 export interface TurnStats {
@@ -688,8 +730,8 @@ export interface RendererApi {
   platform: string
   /** Run an agent turn for `sessionId`. Sessions run independently: several can
    * have a turn in flight at once, and every event the turn produces is tagged
-   * with this id (see `onAgentEvent`). */
-  sendMessage(sessionId: string, messages: ChatMessage[]): Promise<void>
+   * with this id (see `onAgentEvent`). `options` carries the chat's mode and plan. */
+  sendMessage(sessionId: string, messages: ChatMessage[], options: TurnOptions): Promise<void>
   /** Halt the in-flight agent turn of one session. Other sessions keep running. */
   cancelMessage(sessionId: string): void
   /** Send a message into a session's running turn. By `mode` it is applied at the
@@ -731,6 +773,9 @@ export interface RendererApi {
   respondStepLimit(id: string, cont: boolean): void
   /** Answer a pending `napkin_choice_request` with the chosen option id. */
   respondNapkinChoice(id: string, choiceId: string): void
+  /** Answer a pending `plan_approval_request`: the mode to run the plan in, or
+   * null to keep planning. */
+  respondPlanApproval(id: string, mode: RunMode | null): void
   /** Answer a pending `pitcher_proposal_request`: report whether the user saved
    * the pre-filled scheduled task, unblocking the agent loop. */
   respondPitcherProposal(id: string, result: { saved: boolean; name: string }): void

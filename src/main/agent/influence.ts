@@ -1,4 +1,4 @@
-import type { InfluenceMode, MessageContentPart } from '../../shared/types'
+import type { AgentMode, InfluenceMode, MessageContentPart } from '../../shared/types'
 
 export type InfluenceContent = string | MessageContentPart[]
 
@@ -73,11 +73,26 @@ export function normalizeInfluenceMode(mode: unknown): InfluenceMode {
   return mode === 'interrupt' || mode === 'followup' ? mode : 'step'
 }
 
-/** Frame an influence so the model treats it as a change of direction, not a new task. */
-export function wrapInfluence(content: InfluenceContent): InfluenceContent {
-  const lead =
-    'The user sent this while you were still working. Take it into account right away: ' +
-    'adjust your plan and approach (update the plan if you have one) and carry on from where you are.\n\n'
+/** Frame an influence so the model knows it arrived mid-task, and what the chat's
+ * mode wants done with it. */
+export function wrapInfluence(
+  content: InfluenceContent,
+  mode: AgentMode = 'hands-free'
+): InfluenceContent {
+  const lead = `${INFLUENCE_LEADS[mode]}\n\n`
   if (typeof content === 'string') return `${lead}${content}`
   return [{ type: 'text', text: lead }, ...content]
+}
+
+const INFLUENCE_LEADS: Record<AgentMode, string> = {
+  'check-in':
+    'The user sent this while you were still working. Reply to it first, in text. Do not ' +
+    'change anything until they say to continue; you may look things up to answer.',
+  plan:
+    'The user sent this while you were still working on the plan. Reply to it and take it ' +
+    'into account in the plan; nothing can be changed yet.',
+  'hands-free':
+    'The user sent this while you were still working. If it asks a question, answer it in ' +
+    'text. Take it into account right away (update the plan if you have one) and carry on ' +
+    'from where you are.'
 }
