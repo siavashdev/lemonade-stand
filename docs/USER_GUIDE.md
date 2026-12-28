@@ -20,6 +20,19 @@ you're asked:
 The mode is remembered between conversations and restarts. What you allow on a
 card applies to that chat only and is forgotten when the app restarts.
 
+Open **Help & preferences** from the main menu for shortcuts, chat text size,
+reduced motion, and the local data folder. Use **Ctrl/Command+Shift+N** for a new
+chat, **Ctrl/Command+Shift+F** to search History, **Escape** to stop, and **Up**
+in an empty composer to recall the last message. Send `/compact` to compact the
+chat or `/model` to open Models. Finished replies offer copy buttons and the
+final reply of a turn shows its timing and tool-use summary.
+
+Set global instructions and instructions for the chosen Filesystem root in the
+same panel. The agent also reads a root `AGENTS.md` (up to 8 KB); only enable
+and use project folders you trust. Preferences and instructions are local.
+Packaged builds can optionally check GitHub for releases on startup, without
+sending any chat or project data. The check is off by default.
+
 The agent starts with a small built-in tool set and discovers/loads connected
 MCP tool schemas only when a task needs them. Tools and their results stay local.
 Filesystem `write_file` and `edit_file` approval cards include a diff. Existing
@@ -98,6 +111,11 @@ agent work with local documents and code.
 After a successful supported write/edit, use **Undo** on its transcript entry to
 restore the prior contents. Undo refuses if the file changed afterward. Other
 filesystem operations are labeled when this build cannot preview or undo them.
+
+Recognized secret paths (for example `.env` files and private-key paths) require
+one-time approval through the bundled Filesystem server, even in **Allow all**.
+Unattended Pitchers refuse these calls. This is a filename-based guard, not
+secret-content detection or protection for third-party tools.
 
 **Try these prompts:**
 
@@ -468,7 +486,9 @@ folder next to your settings, one folder per recipe.
   client is driving it; unload the model from **Models** (the **Unload** button
   works on the active model too, and it reloads on the next request).
 - **Find loaded models.** Open **Models** in the status bar; models in server
-  memory appear at the top, subject to the search and filter controls.
+  memory appear at the top, subject to the search and filter controls. The
+  **Downloaded** tab lists only the models on disk. Downloads in progress always
+  come first, on either tab.
 - **Confirm what's loaded.** Ask the agent *"What tools do you have?"* at any
   time.
 

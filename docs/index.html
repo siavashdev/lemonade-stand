@@ -847,6 +847,16 @@
         place-items: center;
         font-size: 14px;
       }
+      .feature-list .fi svg,
+      .napkin-chip svg {
+        width: 1.15em;
+        height: 1.15em;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.6;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
       .feature-list b {
         display: block;
       }
@@ -1925,10 +1935,10 @@
             markup is sanitized before it renders.
           </p>
           <ul class="feature-list">
-            <li><span class="fi">🖊️</span><div><b><code>show_napkin</code></b><span>Non-blocking, display any artifact type.</span></div></li>
-            <li><span class="fi">❓</span><div><b><code>ask_napkin</code></b><span>Blocking multiple-choice clarifications as buttons.</span></div></li>
-            <li><span class="fi">📌</span><div><b>Reopenable chips</b><span>Napkins persist in the transcript &amp; restore with a saved chat.</span></div></li>
-            <li><span class="fi">📂</span><div><b>Open folder</b><span>Jump straight to files the agent wrote to disk.</span></div></li>
+            <li><span class="fi" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M13.5 2.25H6.75A2.25 2.25 0 0 0 4.5 4.5v15A2.25 2.25 0 0 0 6.75 21h6.75M13.5 2.25v5.25a2.25 2.25 0 0 0 2.25 2.25H21M13.5 2.25l7.5 7.5m-12 3.75h3m-3 3h3m5.25-1.5v6m3-3h-6"/></svg></span><div><b><code>show_napkin</code></b><span>Non-blocking, display any artifact type.</span></div></li>
+            <li><span class="fi" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8.25 9a3.75 3.75 0 1 1 6.36 2.69c-1.08 1.05-2.61 1.56-2.61 3.31M12 18h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg></span><div><b><code>ask_napkin</code></b><span>Blocking multiple-choice clarifications as buttons.</span></div></li>
+            <li><span class="fi" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"/></svg></span><div><b>Reopenable chips</b><span>Napkins persist in the transcript &amp; restore with a saved chat.</span></div></li>
+            <li><span class="fi" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 9.75V6.375c0-.621.504-1.125 1.125-1.125h5.69c.3 0 .585.119.796.33l1.06 1.06c.211.211.497.33.796.33h7.408c.621 0 1.125.504 1.125 1.125v1.655M3 9.75h18l-1.49 7.45a2.25 2.25 0 0 1-2.207 1.8H6.697a2.25 2.25 0 0 1-2.207-1.8L3 9.75Z"/></svg></span><div><b>Open folder</b><span>Jump straight to files the agent wrote to disk.</span></div></li>
           </ul>
         </div>
         <div class="reveal d1">
@@ -1949,9 +1959,9 @@
                 <button>🌿 Mint Stand</button>
               </div>
               <div class="napkin-chips">
-                <span class="napkin-chip">🖊️ pricing.py <span class="kind">code</span></span>
-                <span class="napkin-chip">📊 flow <span class="kind">mermaid</span></span>
-                <span class="napkin-chip">🖼️ sign <span class="kind">image</span></span>
+                <span class="napkin-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"/></svg> pricing.py <span class="kind">code</span></span>
+                <span class="napkin-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"/></svg> flow <span class="kind">mermaid</span></span>
+                <span class="napkin-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"/></svg> sign <span class="kind">image</span></span>
               </div>
             </div>
           </div>

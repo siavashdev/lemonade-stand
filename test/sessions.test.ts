@@ -282,6 +282,27 @@ describe('influence', () => {
 })
 
 describe('turn lifecycle', () => {
+  it('never clears explicit secret prompts when switching to Allow all', () => {
+    const state = run(
+      twoRunningSessions(),
+      emit('a', { type: 'tool_approval_request', id: 'secret', server: 'filesystem', tool: 'read_file', args: {}, explicit: true }),
+      emit('a', { type: 'tool_approval_request', id: 'normal', server: 'filesystem', tool: 'read_file', args: {} }),
+      { type: 'prompts_answered' }
+    )
+    expect(state.byId.a.approvals.map((approval) => approval.id)).toEqual(['secret'])
+  })
+
+  it('stores statistics on the latest completed reply of that turn only', () => {
+    const stats = { durationMs: 1200, steps: 1, toolCalls: 2, modelRetries: 3, toolFailures: 0, compactions: 0 }
+    const state = run(
+      twoRunningSessions(),
+      emit('a', { type: 'assistant_text', text: 'Completed.' }),
+      emit('a', { type: 'done', stats }),
+      send('a', 'another turn'),
+      emit('a', { type: 'done', stats: { ...stats, durationMs: 50 } })
+    )
+    expect(toStoredSession(state.byId.a).entries).toContainEqual({ kind: 'assistant', text: 'Completed.', stats })
+  })
   it('starting a turn adds the message, clears the draft and the previous plan', () => {
     const typed = run(
       initSessions('a'),

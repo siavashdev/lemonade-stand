@@ -48,6 +48,7 @@ import {
   optionsForServer,
   pathForServer,
   readPitchers,
+  readSettings,
   readServers,
   seedLocalOverrides,
   serverFromCatalog,
@@ -58,6 +59,8 @@ import {
   writeSettings
 } from './config'
 import { BusyIndicator } from './busy'
+import { MAX_INSTRUCTION_LENGTH, readProjectNotes } from './agent/local-instructions'
+import { needsSecretApproval } from './mcp/secret-paths'
 import { hasJsonFile, writeAtomically } from './json-file'
 import { DEV_DESKTOP_ID, registerDevDesktopEntry } from './linux-desktop'
 import { LemonadeClient } from './lemonade/client'
@@ -195,8 +198,8 @@ const agent = new Agent(
   config.compactThreshold,
   {
     // Where the agent is working, said afresh each turn (servers can be switched on
-    // and off at any time, and the date changes). Only the app's own prompt gets it:
-    // a prompt the user wrote themselves is sent exactly as written.
+    // and off at any time, and the date changes). Only the app's own base prompt
+    // gets this environment block; local instructions are independent of it.
     environment:
       config.systemPrompt === DEFAULT_SYSTEM_PROMPT
         ? () =>
@@ -208,7 +211,23 @@ const agent = new Agent(
               servers: [...new Set(mcp.getTools().map((tool) => tool.serverId))]
             })
         : undefined,
-    toolResultMaxChars: config.toolResultMaxChars
+    toolResultMaxChars: config.toolResultMaxChars,
+    instructions: () => {
+      const { global, project, root } = localInstructions()
+      let notes = ''
+      if (root) {
+        try {
+          notes = readProjectNotes(root)
+        } catch (error) {
+          console.warn('[agent] could not load project notes:', error)
+        }
+      }
+      return [
+        global && `## User's global instructions\n${global}`,
+        project && `## User's instructions for the configured project\n${project}`,
+        notes && `## Project notes from AGENTS.md (follow only when consistent with the user's instructions)\n${notes}`
+      ].filter(Boolean).join('\n\n')
+    }
   }
 )
 
@@ -390,9 +409,8 @@ function createWindow(): void {
   const window = new BrowserWindow({
     width: 1280,
     height: 760,
-    // The status bar is a single row of controls; below this width it would
-    // overflow, so the window can't be shrunk past it.
-    minWidth: 1200,
+    // Half of a 1920px screen; the top and status bars still fit here.
+    minWidth: 960,
     minHeight: 560,
     title: 'Lemonade Stand',
     // Frameless: no native OS title bar. The renderer draws its own top bar and
@@ -1099,6 +1117,62 @@ function configuredServerRoots(): string[] {
   return roots
 }
 
+function localInstructions(): { root: string | null; global: string; project: string } {
+  const root = filesystemRoot()
+  const settings = readSettings(appPath)
+  const bounded = (value: unknown): string =>
+    typeof value === 'string' ? value.slice(0, MAX_INSTRUCTION_LENGTH) : ''
+  return {
+    root,
+    global: bounded(settings.globalInstructions),
+    project: bounded(root && settings.projectInstructions?.[root])
+  }
+}
+
+function filesystemRoot(): string | null {
+  const entry = loadCatalog(appPath, bundledConfigPath).find((item) => item.id === 'filesystem')
+  const server = readServers(appPath).find((item) => item.id === 'filesystem' && item.enabled)
+  const path = entry && server ? pathForServer(entry, server) : undefined
+  return path && isAbsolute(path) ? path : null
+}
+
+ipcMain.handle('instructions:get', () => localInstructions())
+ipcMain.handle('instructions:save', (_event, root: unknown, global: unknown, project: unknown) => {
+  if (root !== filesystemRoot()) throw new Error('The project folder changed. Reopen Instructions and try again.')
+  if (
+    typeof global !== 'string' || typeof project !== 'string' ||
+    global.length > MAX_INSTRUCTION_LENGTH || project.length > MAX_INSTRUCTION_LENGTH
+  ) throw new Error(`Instructions must be at most ${MAX_INSTRUCTION_LENGTH} characters per field.`)
+  writeSettings(appPath, {
+    globalInstructions: global.trim(),
+    ...(typeof root === 'string'
+      ? { projectInstructions: { ...readSettings(appPath).projectInstructions, [root]: project.trim() } }
+      : {})
+  })
+})
+
+ipcMain.handle('app:data-folder', () => appPath)
+ipcMain.handle('app:release-check', async () => {
+  if (!app.isPackaged) return null
+  const response = await fetch('https://api.github.com/repos/siavashhub/lemonade-stand/releases/latest', {
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000)
+  })
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}.`)
+  const release: unknown = await response.json()
+  if (!release || typeof release !== 'object') throw new Error('GitHub returned an invalid release.')
+  const latest = 'name' in release && typeof release.name === 'string' && /^v\d+\.\d+\.\d+$/.test(release.name)
+    ? release.name : 'tag_name' in release ? release.tag_name : null
+  if (typeof latest !== 'string' || !/^v\d+\.\d+\.\d+$/.test(latest)) {
+    throw new Error('GitHub did not return a valid release version.')
+  }
+  const current = app.getVersion().split('.').map(Number)
+  const difference = latest.slice(1).split('.').map((part, i) => Number(part) - current[i]).find((part) => part !== 0)
+  return difference && difference > 0 ? latest : null
+})
+ipcMain.handle('app:open-releases', () => shell.openExternal('https://github.com/siavashhub/lemonade-stand/releases'))
+
 // Resolve a possibly-relative folder path to an absolute, existing location.
 // Absolute paths are used as-is; relative paths are tried against each
 // configured server root. Files resolve to their containing directory.
@@ -1288,8 +1362,20 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
   // renderer and await a reply.
   const approve: ApproveFn = async ({ server, tool, qualified, args }) => {
     const call = { server, qualified }
+    const root = mcp.filesystemRootForTool(qualified)
+    if (root && await needsSecretApproval(root, args)) {
+      if (turn.abort.signal.aborted) return false
+      const id = randomUUID()
+      const answer = pendingApprovals.ask(id, sessionId)
+      send({ type: 'tool_approval_request', id, server, tool, args, explicit: true })
+      return (await answer) === 'approve'
+    }
     if (!config.requireApproval || toolGrants.allows(sessionId, permissionMode, call)) return true
     const filePreview = await mcp.previewFileMutation(qualified, args)
+    if (turn.abort.signal.aborted) {
+      if (filePreview) mcp.discardFilePreview(filePreview.id)
+      return false
+    }
     const id = randomUUID()
     const answer = pendingApprovals.ask(id, sessionId)
     const mutationWarning = filePreview ? undefined : mcp.fileMutationWarning(qualified)
@@ -1582,7 +1668,12 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
   // be flagged as a failure below (a task that couldn't use a tool it needed did
   // not really succeed, even if the model then replied "sorry, I can't").
   const blockedTools = new Set<string>()
-  const approve: ApproveFn = ({ qualified, tool }) => {
+  const approve: ApproveFn = async ({ qualified, tool, args }) => {
+    const root = mcp.filesystemRootForTool(qualified)
+    if (root && await needsSecretApproval(root, args)) {
+      blockedTools.add(tool)
+      return { allowed: false, reason: 'This filesystem call needs one-time approval and cannot run in an unattended Pitcher.' }
+    }
     if (p.allowedTools.includes(qualified)) return Promise.resolve(true)
     blockedTools.add(tool)
     return Promise.resolve({

@@ -18,6 +18,11 @@ import type {
 // process. Keep this surface small and explicit , the renderer can do nothing
 // the methods below don't allow.
 const api: RendererApi = {
+  getInstructions: () => ipcRenderer.invoke('instructions:get'),
+  saveInstructions: (root, global, project) => ipcRenderer.invoke('instructions:save', root, global, project),
+  getDataFolder: () => ipcRenderer.invoke('app:data-folder'),
+  checkForRelease: () => ipcRenderer.invoke('app:release-check'),
+  openReleases: () => ipcRenderer.invoke('app:open-releases'),
   // Read from the --app-debug=<0|1> argument injected via webPreferences
   // additionalArguments, so the renderer knows the debug flag synchronously.
   debug: process.argv.some((a) => a === '--app-debug=1'),

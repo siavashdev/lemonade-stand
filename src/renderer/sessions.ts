@@ -33,6 +33,7 @@ export interface PendingApproval {
   args: unknown
   filePreview?: { id: string; path: string; diff: string; warning?: string }
   mutationWarning?: string
+  explicit?: boolean
 }
 
 /** A message the user sent while the agent was mid-turn. It sits in the composer's
@@ -64,6 +65,7 @@ export interface SessionRuntime {
   history: ChatMessage[]
   /** A turn is running. */
   busy: boolean
+  turnEntryStart: number
   /** Messages the running turn has produced so far; added to `history` when it ends. */
   collected: ChatMessage[]
   /** Why the last turn ended, or null while one is running (or before the first).
@@ -99,6 +101,7 @@ export function createRuntime(id: string, createdAt: number = Date.now()): Sessi
     title: '',
     createdAt,
     entries: [],
+    turnEntryStart: 0,
     history: [],
     busy: false,
     collected: [],
@@ -343,7 +346,8 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
             tool: event.tool,
             args: event.args,
             ...(event.filePreview ? { filePreview: event.filePreview } : {}),
-            ...(event.mutationWarning ? { mutationWarning: event.mutationWarning } : {})
+            ...(event.mutationWarning ? { mutationWarning: event.mutationWarning } : {}),
+            ...(event.explicit ? { explicit: true } : {})
           }
         ]
       }
@@ -395,9 +399,13 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
     case 'done': {
       // An early end is explained at the very end of the turn's transcript, unless
       // the turn's last line is already an error that says why.
-      const explained = s.entries.at(-1)?.kind === 'error'
-      const notice = explained ? null : endNotice(event.reason)
-      const noted = notice ? addEntry(s, { kind: 'warning', text: notice }) : s
+      const notice = s.entries.at(-1)?.kind === 'error' ? null : endNotice(event.reason)
+      const last = s.entries.findLastIndex((entry) => entry.kind === 'assistant' && !entry.streaming)
+      const reply = s.entries[last]
+      const completed = event.stats && last >= s.turnEntryStart && reply?.kind === 'assistant'
+        ? { ...s, entries: s.entries.map((entry, i) => i === last ? { ...reply, stats: event.stats } : entry) }
+        : s
+      const noted = notice ? addEntry(completed, { kind: 'warning', text: notice }) : completed
       return { ...endTurn(noted, onScreen, true), endReason: event.reason ?? null }
     }
     case 'audio':
@@ -461,6 +469,7 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
         ...s,
         history: [...s.history, action.message],
         entries: [...s.entries, action.entry],
+        turnEntryStart: s.entries.length,
         busy: true,
         collected: [],
         // The sticky bar reflects this turn's plan. It only starts out filled when
@@ -539,7 +548,7 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
       let next = state
       for (const s of Object.values(state.byId)) {
         if (s.approvals.length > 0 || s.stepLimit) {
-          next = commit(next, { ...s, approvals: [], stepLimit: null })
+          next = commit(next, { ...s, approvals: s.approvals.filter((approval) => approval.explicit), stepLimit: null })
         }
       }
       return next

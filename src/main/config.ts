@@ -190,6 +190,8 @@ const PITCHERS_LOCAL_FILE = 'config/pitchers.local.json'
 
 /** User-chosen state that must survive restarts (e.g. the active chat model). */
 export interface AppSettings {
+  globalInstructions?: string
+  projectInstructions?: Record<string, string>
   /** The model the user last loaded as the agent's chat model, if any. */
   model?: string
   /** Base URL of the Lemonade server the user configured in-app, if any.

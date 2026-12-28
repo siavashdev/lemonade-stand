@@ -33,6 +33,9 @@
   --caution: #f0a832;
   --ok: #cfcfd6;
   --send-bg: rgba(244, 244, 245, 0.08);
+  --scroll-thumb: #e4e4e7;
+  --scroll-thumb-hover: #ffffff;
+  --scroll-track: rgba(255, 255, 255, 0.1);
   /* Context-usage indicator category palette. */
   --c-system: #6ea8fe;
   --c-tools: #7b8cff;
@@ -72,6 +75,9 @@
   --caution: #a86200;
   --ok: #52525b;
   --send-bg: rgba(24, 24, 27, 0.08);
+  --scroll-thumb: var(--border);
+  --scroll-thumb-hover: var(--muted);
+  --scroll-track: transparent;
   /* Context-usage indicator category palette (tuned for the light theme). */
   --c-system: #3b82c4;
   --c-tools: #6a6fd8;
@@ -128,14 +134,14 @@ body {
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: var(--scroll-track);
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--border);
+  background: var(--scroll-thumb);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--muted);
+  background: var(--scroll-thumb-hover);
 }
 ::-webkit-scrollbar-corner {
   background: transparent;
@@ -286,6 +292,28 @@ body {
   gap: 12px;
   flex: 0 0 auto;
   transform: translateX(-192px);
+}
+
+/* Below this the offset would push the session buttons onto the title, so they
+   sit naturally between the two sides; wrapping covers tiled windows forced
+   under the minimum width. */
+@media (max-width: 1199px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .brand {
+    flex: 1 0 auto;
+  }
+
+  .topbar-center {
+    transform: none;
+  }
+
+  .topbar-right {
+    flex: 1 0 auto;
+  }
 }
 
 /* Segmented control: New Session + History fused into one rounded pill so the
@@ -1130,6 +1158,7 @@ body {
    context usage, model picker) that used to crowd the top bar. --------------- */
 .statusbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 4px 14px;
@@ -1144,10 +1173,9 @@ body {
   display: inline-flex;
 }
 
-/* The footer must stay a single row at any supported window width: controls never
-   wrap their text or shrink. The model name is the one flexible piece and is
-   truncated instead (see .statusbar-btn-label); the window's minimum width keeps
-   the rest from overflowing. */
+/* Controls never wrap their text or shrink (the model name is truncated instead,
+   see .statusbar-btn-label). When they don't all fit, the footer takes a second
+   row rather than scrolling the window sideways. */
 .statusbar button,
 .statusbar .monitor-pill {
   white-space: nowrap;
@@ -1450,6 +1478,34 @@ body {
   gap: 10px;
 }
 
+/* Floats over the bottom of the transcript without taking any height. */
+.jump-latest {
+  position: relative;
+  height: 0;
+  z-index: 10;
+}
+
+.jump-latest button {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.5);
+}
+
+.jump-latest button:hover {
+  border-color: var(--accent);
+}
+
 .empty {
   color: var(--muted);
   margin: auto;
@@ -1502,6 +1558,47 @@ body {
 
 .chat-markdown {
   white-space: normal;
+}
+
+.chat-size-18 .transcript .bubble,
+.chat-size-18 .composer textarea { font-size: 18px; }
+.chat-size-20 .transcript .bubble,
+.chat-size-20 .composer textarea { font-size: 20px; }
+
+.reply-footer,
+.starter-tasks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.local-help-body { overflow: auto; padding: 0 20px 20px; }
+.local-help-body section { margin-bottom: 20px; }
+.local-help-body label { display: block; margin: 8px 0; }
+.local-help-body textarea { display: block; width: 100%; margin-top: 4px; }
+.local-help-body code { overflow-wrap: anywhere; }
+
+:root[data-reduce-motion] *, :root[data-reduce-motion] *::before, :root[data-reduce-motion] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-reduce-motion] .thinking-lemon { animation: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+  .thinking-lemon { animation: none !important; }
 }
 
 .chat-markdown p:first-child,
@@ -2271,6 +2368,9 @@ body {
 }
 
 .queued-influence-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: 0 0 auto;
   font-weight: 600;
   color: var(--accent-ink);
@@ -2312,6 +2412,9 @@ body {
 }
 
 .composer .queue-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   white-space: nowrap;
   padding: 6px 12px;
   border: none;
@@ -2347,6 +2450,7 @@ body {
 }
 
 .attachment-icon {
+  display: inline-flex;
   font-size: 14px;
   padding-left: 2px;
 }
@@ -2920,6 +3024,34 @@ body {
   flex-wrap: wrap;
 }
 
+/* All / Downloaded tabs at the top of the Models panel. */
+.models-tabs {
+  display: flex;
+  gap: 16px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.models-tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  padding: 10px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.models-tab:hover {
+  color: var(--text);
+}
+
+.models-tab.on {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
 /* Free-text search box above the filter chips in the Models panel. */
 .models-search {
   padding: 10px 16px 0;
@@ -3264,26 +3396,8 @@ button.server-status:hover {
   flex-direction: column;
   gap: 12px;
   scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
-}
-
-.history-list::-webkit-scrollbar {
-  width: 10px;
-}
-
-.history-list::-webkit-scrollbar-track {
-  background: transparent;
-  margin: 4px 0;
-}
-
-.history-list::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 8px;
-  border: 2px solid var(--panel);
-}
-
-.history-list::-webkit-scrollbar-thumb:hover {
-  background: var(--muted);
+  /* These override the ::-webkit-scrollbar rules in Chromium. */
+  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
 }
 
 .history-search {
@@ -3411,6 +3525,10 @@ button.server-status:hover {
   line-height: 1.3;
   overflow-wrap: anywhere;
   width: 100%;
+}
+
+.history-title svg {
+  vertical-align: -0.15em;
 }
 
 .history-meta {
@@ -3910,9 +4028,16 @@ button.server-status:hover {
 }
 
 .napkin-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-weight: 600;
   font-size: 13px;
   white-space: nowrap;
+}
+
+.napkin-chip-icon {
+  display: inline-flex;
 }
 
 .napkin-title {

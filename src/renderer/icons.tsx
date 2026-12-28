@@ -253,3 +253,43 @@ export function DocumentPlusIcon(props: IconProps): JSX.Element {
     </Icon>
   )
 }
+
+export function PaperClipIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="m18.375 12.739-5.683 5.683a4.5 4.5 0 0 1-6.364-6.364l7.955-7.955a3 3 0 0 1 4.243 4.243l-7.956 7.955a1.5 1.5 0 0 1-2.121-2.121l7.425-7.425" />
+    </Icon>
+  )
+}
+
+export function FolderOpenIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M3 9.75V6.375c0-.621.504-1.125 1.125-1.125h5.69c.3 0 .585.119.796.33l1.06 1.06c.211.211.497.33.796.33h7.408c.621 0 1.125.504 1.125 1.125v1.655M3 9.75h18l-1.49 7.45a2.25 2.25 0 0 1-2.207 1.8H6.697a2.25 2.25 0 0 1-2.207-1.8L3 9.75Z" />
+    </Icon>
+  )
+}
+
+export function PauseIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M9 5.25v13.5m6-13.5v13.5" />
+    </Icon>
+  )
+}
+
+export function PlayIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M7.5 4.5v15L19.5 12 7.5 4.5Z" />
+    </Icon>
+  )
+}
+
+export function BoltIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="m13.5 2.25-9 12h6.75L10.5 21.75l9-12h-6.75l.75-7.5Z" />
+    </Icon>
+  )
+}

@@ -327,7 +327,7 @@ export type PermissionMode = 'manual' | 'ask-per-tool' | 'allow-all'
  * processes can persist/round-trip it. */
 export type TranscriptEntry =
   | { kind: 'user'; text: string; attachments?: MessageAttachment[]; recipes?: string[] }
-  | { kind: 'assistant'; text: string; streaming?: boolean }
+  | { kind: 'assistant'; text: string; streaming?: boolean; stats?: TurnStats }
   // The model's chain-of-thought, shown as a live-streaming block that collapses
   // to a one-line summary once the turn moves on. Kept in the visual transcript
   // (so it persists/restores) but not in model history. `streaming` is transient
@@ -528,6 +528,7 @@ export type AgentEvent =
       args: unknown
       filePreview?: { id: string; path: string; diff: string; warning?: string }
       mutationWarning?: string
+      explicit?: boolean
     }
   // Synthesized speech for an assistant turn (base64-encoded audio bytes).
   | { type: 'audio'; format: string; base64: string }
@@ -675,6 +676,11 @@ export interface AppLogsSnapshot {
 
 /** The `window.api` contract exposed by the preload bridge. */
 export interface RendererApi {
+  getInstructions(): Promise<{ root: string | null; global: string; project: string }>
+  saveInstructions(root: string | null, global: string, project: string): Promise<void>
+  getDataFolder(): Promise<string>
+  checkForRelease(): Promise<string | null>
+  openReleases(): Promise<void>
   /** Verbose diagnostic logging flag (LOG_LEVEL=debug), for renderer-side
    * console tracing. Read synchronously at startup. */
   debug: boolean

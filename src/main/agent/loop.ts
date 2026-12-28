@@ -707,6 +707,7 @@ export interface AgentOptions {
   /** Facts about where the agent works (today's date, the platform, the folders it
    * may use), appended to the system prompt each turn. */
   environment?: () => string
+  instructions?: () => string
   /** Largest tool result (characters) kept whole in the conversation. Unset picks a
    * size from the context window; 0 keeps every result whole. */
   toolResultMaxChars?: number
@@ -751,7 +752,7 @@ export class Agent {
       // goes on without them.
       console.warn('[agent] could not describe the environment:', err)
     }
-    return environment ? `${this.systemPrompt}\n\n${environment}` : this.systemPrompt
+    return [this.systemPrompt, environment, this.options.instructions?.()].filter(Boolean).join('\n\n')
   }
 
   // Set the turn up: the app's own prompt is never kept in a conversation, so drop

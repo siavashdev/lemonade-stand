@@ -36,6 +36,7 @@ describe('filesystem MCP server (integration)', () => {
     const runtime = manager.getRuntime('filesystem')
     expect(runtime?.connected, `connect error: ${runtime?.error}`).toBe(true)
     expect(runtime?.toolCount ?? 0).toBeGreaterThan(0)
+    expect(manager.filesystemRootForTool('filesystem__read_file')).toBe(root)
   })
 
   it('exposes tools namespaced as filesystem__<tool>', () => {

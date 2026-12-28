@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ChatCompletionTool } from 'openai/resources/chat/completions'
 import type { AgentTool, McpServerConfig } from '@shared/types'
@@ -260,6 +260,7 @@ export function resolveStdioLaunch(server: {
 interface Connected {
   id: string
   client: Client
+  filesystemRoot?: string
   /** Sanitized-tool-name -> original MCP tool name. */
   toolNames: Map<string, string>
   tools: AgentTool[]
@@ -322,6 +323,12 @@ export class McpManager {
 
       const connection: Connected = {
         id: server.id, client, toolNames: new Map(), tools: [], openaiTools: []
+      }
+      const args = server.transport === 'stdio' ? server.args : undefined
+      if (server.transport === 'stdio' && NODE_LAUNCHERS.has(server.command.toLowerCase()) &&
+          args?.length === 3 && args[0] === '-y' &&
+          args[1] === '@modelcontextprotocol/server-filesystem' && isAbsolute(args[2])) {
+        connection.filesystemRoot = args[2]
       }
       for (const tool of tools) {
         const qualified = sanitize(`${server.id}${SEP}${tool.name}`)
@@ -423,6 +430,10 @@ export class McpManager {
 
   getTools(): AgentTool[] {
     return this.connected.flatMap((c) => c.tools)
+  }
+
+  filesystemRootForTool(qualified: string): string | undefined {
+    return this.connected.find((connection) => connection.toolNames.has(qualified))?.filesystemRoot
   }
 
   getOpenAiTools(): ChatCompletionTool[] {
