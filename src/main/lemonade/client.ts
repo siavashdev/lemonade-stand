@@ -35,6 +35,8 @@ export interface ChatOptions {
   /** Reply cap in tokens for this call. 0 means no cap. */
   maxTokens?: number
   enableThinking?: boolean
+  /** Stream only user-facing text, excluding inline <think> blocks. */
+  onTextDelta?: (delta: string) => void
 }
 
 // What a summary must contain. Kept short: the summary replaces older messages in a
@@ -1342,6 +1344,34 @@ export class LemonadeClient {
     // last token. So we append the fragments here and reattach the full text to
     // the final message below, where the agent loop's splitReasoning() reads it.
     let reasoning = ''
+    let displayBuffer = ''
+    let insideInlineThink = false
+    const filterInlineThink = (input: string, final = false): void => {
+      displayBuffer += input
+      let visible = ''
+      for (;;) {
+        const tag = insideInlineThink ? /<\/think>/i : /<think>/i
+        const match = tag.exec(displayBuffer)
+        if (match) {
+          if (!insideInlineThink) visible += displayBuffer.slice(0, match.index)
+          displayBuffer = displayBuffer.slice(match.index + match[0].length)
+          insideInlineThink = !insideInlineThink
+          continue
+        }
+        if (insideInlineThink) {
+          displayBuffer = final ? '' : displayBuffer.slice(-8)
+        } else if (final) {
+          visible += displayBuffer
+          displayBuffer = ''
+        } else {
+          const hold = Math.min(7, displayBuffer.length)
+          visible += hold === 0 ? displayBuffer : displayBuffer.slice(0, -hold)
+          displayBuffer = hold === 0 ? '' : displayBuffer.slice(-hold)
+        }
+        break
+      }
+      if (visible) options.onTextDelta?.(visible)
+    }
     stream.on('chunk', (chunk) => {
       started = true
       armStallTimer()
@@ -1350,6 +1380,7 @@ export class LemonadeClient {
         | undefined
       if (typeof delta?.content === 'string') {
         tracked.text(delta.content)
+        filterInlineThink(delta.content)
         if (watched && contentWatch.feed(delta.content)) interrupt(new RepetitionError('content'))
       }
       for (const call of chunk.choices[0]?.delta?.tool_calls ?? []) {
@@ -1377,6 +1408,7 @@ export class LemonadeClient {
     try {
       const response = await stream.finalChatCompletion()
       completed = true
+      filterInlineThink('', true)
       const choice = response.choices[0]
       if (!choice) throw new Error('lemond returned no choices')
       // An Omni collection reports its failures as the assistant's own reply

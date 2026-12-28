@@ -45,7 +45,7 @@ import { dirname } from 'path'
 // because it isn't in the task's allow-list (not "denied by the user"). The main
 // process implements this by prompting the renderer; a non-interactive caller
 // can pass a function that always resolves true.
-export type ApproveResult = boolean | { allowed: boolean; reason?: string }
+export type ApproveResult = boolean | { allowed: boolean; reason?: string; filePreviewId?: string }
 export type ApproveFn = (params: {
   server: string
   tool: string
@@ -251,6 +251,49 @@ interface TurnState {
 // loop synthesizes it, handles its calls internally, and surfaces the plan to
 // the UI. Kept flat (no `__` namespace) so it can't collide with a server tool.
 const PLAN_TOOL = 'update_plan'
+const DISCOVER_TOOLS = 'discover_tools'
+const LOAD_TOOLS = 'load_tools'
+
+const DISCOVER_TOOLS_TOOL_DEF: ChatCompletionTool = {
+  type: 'function',
+  function: {
+    name: DISCOVER_TOOLS,
+    description:
+      'Find local MCP tools by server, name or description. Use this before attempting a task ' +
+      'that may need a tool that is not already available. Discovery returns names only; ' +
+      'call load_tools with the qualified names before using them.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Optional words to match against tool names and descriptions.'
+        }
+      }
+    }
+  }
+}
+
+const LOAD_TOOLS_TOOL_DEF: ChatCompletionTool = {
+  type: 'function',
+  function: {
+    name: LOAD_TOOLS,
+    description:
+      'Load one or more discovered local MCP tools so they can be used in this turn. ' +
+      'Pass their fully-qualified names exactly as returned by discover_tools.',
+    parameters: {
+      type: 'object',
+      properties: {
+        names: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Fully-qualified names of the tools to load.'
+        }
+      },
+      required: ['names']
+    }
+  }
+}
 
 // Schema for the built-in planning tool, appended to the MCP tool catalogue so
 // the model can optionally lay out , and revise , a short todo list for
@@ -312,7 +355,9 @@ const BUILTIN_TOOLS = new Set([
   PLAN_TOOL,
   SHOW_NAPKIN_TOOL,
   ASK_NAPKIN_TOOL,
-  CREATE_PITCHER_TOOL
+  CREATE_PITCHER_TOOL,
+  DISCOVER_TOOLS,
+  LOAD_TOOLS
 ])
 
 // Schema for `show_napkin`: lets the model display a rich artifact in the side
@@ -761,9 +806,12 @@ export class Agent {
     hooks?: RunHooks
   ): Promise<void> {
     const messages = history as ChatCompletionMessageParam[]
-    // Expose the MCP tools plus the built-in planning + napkin tools for this turn.
+    // Keep MCP schemas out of the initial prompt. Discovery returns compact names
+    // and descriptions; loaded schemas are appended once and stay stable for this turn.
+    const allMcpTools = this.mcp.getOpenAiTools()
     const tools = [
-      ...this.mcp.getOpenAiTools(),
+      DISCOVER_TOOLS_TOOL_DEF,
+      LOAD_TOOLS_TOOL_DEF,
       PLAN_TOOL_DEF,
       SHOW_NAPKIN_TOOL_DEF,
       ASK_NAPKIN_TOOL_DEF
@@ -900,6 +948,7 @@ export class Agent {
         // allowance of cap escalations (the raised cap itself stays for the turn).
         if (finishReason !== 'length') turn.escalations = 0
         const toolCalls = message.tool_calls ?? []
+        if (toolCalls.length > 0) emit({ type: 'assistant_text_reset' })
         // Split off the chain-of-thought once, right after the completion and
         // before any branch. Emitting the final `reasoning` here finalizes the
         // live-streamed preview (collapsing its panel) for every path , including
@@ -1140,14 +1189,19 @@ export class Agent {
             this.skipCall(call, messages)
             continue
           }
-          if (call.type === 'function' && call.function.name === PLAN_TOOL) {
-            hasPlanned = true
-          } else {
-            didRealWork = true
+          if (call.type === 'function') {
+            if (call.function.name === PLAN_TOOL) hasPlanned = true
+            if (
+              ![PLAN_TOOL, DISCOVER_TOOLS, LOAD_TOOLS].includes(call.function.name)
+            ) {
+              didRealWork = true
+            }
           }
           const planned = await this.executeCall(
             call,
             messages,
+            tools,
+            allMcpTools,
             emit,
             approve,
             askNapkin,
@@ -1573,6 +1627,7 @@ export class Agent {
           : controller.signal
       try {
         turn.hooks?.onModelCall?.(true)
+        emit({ type: 'assistant_text_reset' })
         return await this.lemonade.chat(
           messages,
           tools,
@@ -1580,7 +1635,11 @@ export class Agent {
           (delta) => emit({ type: 'reasoning_delta', text: delta }),
           // The reply cap and the thinking switch of this turn only: raised after a
           // cut-off reply, off for a retry, without touching the shared settings.
-          { maxTokens: turn.replyCap, enableThinking: turn.thinkingOff ? false : undefined }
+          {
+            maxTokens: turn.replyCap,
+            enableThinking: turn.thinkingOff ? false : undefined,
+            onTextDelta: (text) => emit({ type: 'assistant_text_delta', text })
+          }
         )
       } finally {
         influence?.bindCompletion(null)
@@ -1842,6 +1901,8 @@ export class Agent {
   private async executeCall(
     call: ChatCompletionMessageToolCall,
     messages: ChatCompletionMessageParam[],
+    activeTools: ChatCompletionTool[],
+    allMcpTools: ChatCompletionTool[],
     emit: (event: AgentEvent) => void,
     approve: ApproveFn,
     askNapkin: AskNapkinFn | undefined,
@@ -1869,6 +1930,53 @@ export class Agent {
           `The arguments for ${qualified} were not valid JSON (${err instanceof Error ? err.message : String(err)}), ` +
           'so nothing was run. Resend the call with valid, complete JSON arguments; if the ' +
           'payload is large, split it into smaller calls.'
+      })
+      return
+    }
+
+    if (qualified === DISCOVER_TOOLS) {
+      const query = typeof args.query === 'string' ? args.query.trim().toLocaleLowerCase() : ''
+      const matches = this.mcp
+        .getTools()
+        .filter((tool) => !query || `${tool.qualifiedName} ${tool.description}`.toLocaleLowerCase().includes(query))
+        .slice(0, 100)
+        .map((tool) => `${tool.qualifiedName}: ${tool.description.slice(0, 240)}`)
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        content:
+          matches.length > 0
+            ? `Available local tools (load a tool before calling it):\n${matches.join('\n')}`
+            : query
+              ? `No available tools matched "${query}". Try broader search terms.`
+              : 'No local MCP tools are currently connected.'
+      })
+      return
+    }
+
+    if (qualified === LOAD_TOOLS) {
+      const requested = Array.isArray(args.names)
+        ? [...new Set(args.names.filter((name): name is string => typeof name === 'string'))]
+        : []
+      const byName = new Map(
+        allMcpTools.flatMap((tool) =>
+          tool.type === 'function' ? [[tool.function.name, tool] as const] : []
+        )
+      )
+      const unknown = requested.filter((name) => !byName.has(name))
+      const loaded = requested.filter((name) => byName.has(name) && !activeTools.some(
+        (tool) => tool.type === 'function' && tool.function.name === name
+      ))
+      activeTools.push(...loaded.map((name) => byName.get(name)!))
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        content:
+          loaded.length > 0
+            ? `Loaded ${loaded.join(', ')}${unknown.length > 0 ? `; unavailable: ${unknown.join(', ')}` : ''}. These tools are now available for the rest of this turn.`
+            : unknown.length > 0
+              ? `No tools were loaded. These names are not available: ${unknown.join(', ')}. Use discover_tools to find valid names.`
+              : 'Those tools are already loaded for this turn.'
       })
       return
     }
@@ -1981,10 +2089,34 @@ export class Agent {
     // From here on it is a real tool. A slightly wrong name (another case, a missing
     // server prefix) is resolved to the tool meant; an unknown one is answered with
     // the closest names, before anything is put in front of the user for approval.
-    const available = this.mcp
-      .getOpenAiTools()
-      .flatMap((tool) => (tool.type === 'function' ? [tool.function.name] : []))
-    const resolution = resolveToolName(qualified, available)
+    const available = activeTools.flatMap((tool) =>
+      tool.type === 'function' && !BUILTIN_TOOLS.has(tool.function.name)
+        ? [tool.function.name]
+        : []
+    )
+    const allAvailable = allMcpTools.flatMap((tool) =>
+      tool.type === 'function' ? [tool.function.name] : []
+    )
+    if (allAvailable.includes(qualified) && !available.includes(qualified)) {
+      const message =
+        `Tool ${qualified} is available but has not been loaded. Use discover_tools if needed, ` +
+        'then load_tools with its fully-qualified name before calling it.'
+      this.failCall(
+        call,
+        messages,
+        emit,
+        outcome,
+        turn,
+        { server: qualified.split('__')[0], tool: qualified.split('__').slice(1).join('__') },
+        message,
+        callIdentity(qualified, args)
+      )
+      return
+    }
+    const resolution = resolveToolName(
+      qualified,
+      available.length === 0 && allAvailable.length === 0 ? [qualified] : available
+    )
     const [rawServer, ...rawRest] = qualified.split('__')
     if (!resolution.name) {
       this.failCall(
@@ -2056,6 +2188,9 @@ export class Agent {
     // A Stop declines the open approval; that is not the user's decision, so it is
     // not recorded as one.
     if (signal?.aborted) {
+      if (typeof decision !== 'boolean' && decision.filePreviewId) {
+        this.mcp.discardFilePreview(decision.filePreviewId)
+      }
       this.skipCall(call, messages)
       return
     }
@@ -2083,11 +2218,26 @@ export class Agent {
 
     let resultText: string
     let resultImages: { data: string; mimeType: string }[] = []
+    let resultFileChange: { path: string; diff: string; undoToken?: string; warning?: string } | undefined
     let ok = true
     try {
-      const result = await this.mcp.callTool(target, args, { signal })
+      const filePreviewId = typeof decision === 'boolean' ? undefined : decision.filePreviewId
+      const result = await this.mcp.callTool(target, args, {
+        signal,
+        ...(filePreviewId ? { previewId: filePreviewId } : {})
+      })
       resultText = result.text
       resultImages = result.images
+      const mutationWarning = this.mcp.fileMutationWarning?.(target)
+      resultFileChange =
+        result.fileChange ??
+        (mutationWarning
+          ? {
+              path: typeof args.path === 'string' ? args.path : target,
+              diff: '',
+              warning: mutationWarning
+            }
+          : undefined)
     } catch (err) {
       ok = false
       resultText = signal?.aborted
@@ -2096,7 +2246,14 @@ export class Agent {
     }
     // Stop pressed while the call ran: it was cancelled, and the turn ends.
     if (signal?.aborted) {
-      emit({ type: 'tool_result', server: serverId, tool: toolLabel, ok: false, preview: resultText.slice(0, 280) })
+      emit({
+        type: 'tool_result',
+        server: serverId,
+        tool: toolLabel,
+        ok: false,
+        preview: resultText.slice(0, 280),
+        ...(resultFileChange ? { fileChange: resultFileChange } : {})
+      })
       messages.push({ role: 'tool', tool_call_id: call.id, content: resultText })
       return
     }
@@ -2158,7 +2315,8 @@ export class Agent {
       server: serverId,
       tool: toolLabel,
       ok,
-      preview: resultText.slice(0, 280)
+      preview: resultText.slice(0, 280),
+      ...(resultFileChange ? { fileChange: resultFileChange } : {})
     })
 
     // What the model reads next to the result: a hint for a failure, and a note

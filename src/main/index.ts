@@ -58,6 +58,7 @@ import {
   writeSettings
 } from './config'
 import { BusyIndicator } from './busy'
+import { hasJsonFile, writeAtomically } from './json-file'
 import { DEV_DESKTOP_ID, registerDevDesktopEntry } from './linux-desktop'
 import { LemonadeClient } from './lemonade/client'
 import { ServerLogStream } from './lemonade/logs'
@@ -138,7 +139,11 @@ function resolveConfigDir(): string {
     for (const name of readdirSync(bundledConfigDir)) {
       const dest = join(userConfigDir, name)
       // Seed each default only once; never clobber the user's own edits.
-      if (!existsSync(dest)) copyFileSync(join(bundledConfigDir, name), dest)
+      if (name === 'settings.json') {
+        if (!hasJsonFile(dest)) writeAtomically(dest, readFileSync(join(bundledConfigDir, name), 'utf8'))
+      } else if (!existsSync(dest)) {
+        copyFileSync(join(bundledConfigDir, name), dest)
+      }
     }
     return userConfigBase
   } catch {
@@ -177,7 +182,7 @@ const lemonade = new LemonadeClient(
   config.maxCompletionTokens,
   config.enableThinking
 )
-const mcp = new McpManager()
+const mcp = new McpManager(notifyServersChanged)
 // How long the model may stay silent, and one tool call may run, before each is
 // given up on (0 waits for as long as the server does).
 lemonade.setStallTimeoutSeconds(config.stallTimeoutSeconds)
@@ -267,6 +272,8 @@ let mainWindow: BrowserWindow | null = null
 // Guards the periodic MCP reconnect sweep (see whenReady) so a slow attempt
 // can't overlap with the next tick.
 let serverSweepInFlight = false
+let serverSweep: ReturnType<typeof setInterval> | undefined
+let quitState: 'running' | 'closing' | 'closed' = 'running'
 
 // Resolve the app icon for the window. In a packaged build resources/ ship as
 // extraResources under process.resourcesPath (they are NOT inside app.asar, so
@@ -421,6 +428,7 @@ function createWindow(): void {
     if (mainWindow === window) {
       stopLogFeeds()
       mainWindow = null
+      abortOrphanedTurn('the window closed')
     }
   })
 
@@ -444,14 +452,6 @@ function createWindow(): void {
       abortOrphanedTurn('the window reloaded')
     }
   })
-
-  // Window controls driven by the renderer's custom top bar.
-  ipcMain.on('window:minimize', () => window.minimize())
-  ipcMain.on('window:toggle-maximize', () => {
-    if (window.isMaximized()) window.unmaximize()
-    else window.maximize()
-  })
-  ipcMain.on('window:close', () => window.close())
 
   // electron-vite injects the dev server URL in development; load the built
   // HTML in production.
@@ -479,9 +479,22 @@ function createWindow(): void {
 
 // --- IPC: renderer <-> agent -------------------------------------------------
 
+// Keep one set of handlers, even when macOS closes and recreates the window.
+ipcMain.on('window:minimize', () => mainWindow?.minimize())
+ipcMain.on('window:toggle-maximize', () => {
+  if (!mainWindow) return
+  if (mainWindow.isMaximized()) mainWindow.unmaximize()
+  else mainWindow.maximize()
+})
+ipcMain.on('window:close', () => mainWindow?.close())
+
 ipcMain.handle('agent:list-tools', () => mcp.getTools())
 
 // --- Pantry: browse the Market and manage configured tools -------------------
+
+function notifyServersChanged(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('servers:changed')
+}
 
 // Snapshot of every configured server merged with its live connection state.
 function serverStates(): McpServerState[] {
@@ -590,8 +603,8 @@ function prepareServers(servers: McpServerConfig[]): McpServerConfig[] {
 // Reconnect only the enabled servers from the current on-disk config. Called
 // after any change so tool availability tracks the user's choices live.
 async function reloadServers(): Promise<void> {
+  if (quitState !== 'running') throw new Error('Cannot reconnect tools while the app is quitting')
   const all = readServers(appPath)
-  await mcp.closeAll()
   await mcp.connectAll(prepareServers(all.filter((s) => s.enabled)))
 }
 
@@ -746,8 +759,9 @@ ipcMain.handle('history:suggest-title', async (_event, messages: ChatMessage[]) 
 
 ipcMain.handle('agent:get-speak', () => speakEnabled)
 ipcMain.handle('agent:set-speak', (_event, enabled: boolean) => {
-  speakEnabled = Boolean(enabled)
-  writeSettings(appPath, { speak: speakEnabled })
+  const speak = Boolean(enabled)
+  writeSettings(appPath, { speak })
+  speakEnabled = speak
   return speakEnabled
 })
 
@@ -1009,8 +1023,8 @@ ipcMain.handle('agent:set-max-completion-tokens', async (_event, tokens: number)
 // the other UI choices, so it survives restarts.
 ipcMain.handle('agent:get-thinking', () => lemonade.thinkingEnabled)
 ipcMain.handle('agent:set-thinking', (_event, enabled: boolean) => {
+  writeSettings(appPath, { enableThinking: Boolean(enabled) })
   lemonade.setEnableThinking(enabled)
-  writeSettings(appPath, { enableThinking: lemonade.thinkingEnabled })
   return lemonade.thinkingEnabled
 })
 
@@ -1061,6 +1075,8 @@ ipcMain.handle('agent:delete-model', async (_event, id: string) => {
 ipcMain.on('agent:approve', (_event, id: string, decision: ApprovalDecision) => {
   pendingApprovals.answer(id, decision)
 })
+
+ipcMain.handle('agent:undo-file-change', (_event, token: string) => mcp.undoFileChange(token))
 
 // Set the permission mode. The renderer sends the user's persisted choice on
 // startup and again whenever they change it in the Permissions menu.
@@ -1160,6 +1176,10 @@ function describeEvent(e: AgentEvent): string {
       return `pitcher_proposal_request name=${e.draft.name} trigger=${e.draft.trigger.type}`
     case 'assistant_text':
       return `assistant_text len=${e.text.trim().length}`
+    case 'assistant_text_delta':
+      return `assistant_text_delta len=${e.text.length}`
+    case 'assistant_text_reset':
+      return 'assistant_text_reset'
     case 'reasoning':
       return `reasoning len=${e.text.trim().length}`
     case 'reasoning_delta':
@@ -1269,10 +1289,25 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
   const approve: ApproveFn = async ({ server, tool, qualified, args }) => {
     const call = { server, qualified }
     if (!config.requireApproval || toolGrants.allows(sessionId, permissionMode, call)) return true
+    const filePreview = await mcp.previewFileMutation(qualified, args)
     const id = randomUUID()
     const answer = pendingApprovals.ask(id, sessionId)
-    send({ type: 'tool_approval_request', id, server, tool, args })
-    return toolGrants.decide(sessionId, await answer, call)
+    const mutationWarning = filePreview ? undefined : mcp.fileMutationWarning(qualified)
+    send({
+      type: 'tool_approval_request',
+      id,
+      server,
+      tool,
+      args,
+      ...(filePreview ? { filePreview } : {}),
+      ...(mutationWarning ? { mutationWarning } : {})
+    })
+    const allowed = toolGrants.decide(sessionId, await answer, call)
+    if (!allowed && filePreview) mcp.discardFilePreview(filePreview.id)
+    return {
+      allowed,
+      ...(allowed && filePreview ? { filePreviewId: filePreview.id } : {})
+    }
   }
 
   // Step-limit callback: prompt the renderer when the agent runs out of its
@@ -1800,7 +1835,9 @@ if (!gotSingleInstanceLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    // A second launch was attempted; surface the existing window instead.
+    if (quitState !== 'running') return
+    // Surface the existing window, or reopen it if the app is still running.
+    if (!mainWindow && app.isReady()) createWindow()
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.show()
@@ -1810,6 +1847,7 @@ if (!gotSingleInstanceLock) {
 }
 
 app.whenReady().then(async () => {
+  if (quitState !== 'running') return
   // Turn on file logging first (when LOG_LEVEL=debug or settings.json's
   // "logLevel":"debug"), so MCP connection traces and errors below are captured
   // to a shareable log file. Best-effort; a non-writable path just skips it.
@@ -1844,9 +1882,14 @@ app.whenReady().then(async () => {
   // the gateway stuck on "can't reach this server" until they toggled it. This
   // also keeps the connect's retry/backoff off the window's critical path so a
   // genuinely-offline server never delays the UI appearing.
-  createWindow()
+  if (!mainWindow) createWindow()
+  app.on('activate', () => {
+    if (!mainWindow && quitState === 'running') createWindow()
+  })
 
   await mcp.connectAll(prepareServers(config.servers))
+  if (quitState !== 'running') return
+  notifyServersChanged()
 
   // Background reconnect sweep. The Lemonade Gateway MCP entry depends on the
   // Lemonade server, which a user may start AFTER the app. The server-status
@@ -1856,18 +1899,15 @@ app.whenReady().then(async () => {
   // Periodically retry any enabled-but-disconnected server so the gateway heals
   // the same way the status pill does, and notify the renderer when something
   // newly connects so the Pantry and the agent's tool list refresh live.
-  setInterval(() => {
+  serverSweep = setInterval(() => {
     if (serverSweepInFlight) return
     serverSweepInFlight = true
     void (async () => {
       try {
         const enabled = prepareServers(readServers(appPath).filter((s) => s.enabled))
-        const changed = await mcp.connectMissing(enabled)
-        if (changed && mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('servers:changed')
-        }
-      } catch {
-        // Best-effort; the next tick tries again.
+        if (await mcp.connectMissing(enabled)) notifyServersChanged()
+      } catch (err) {
+        console.warn('[mcp] reconnect sweep failed:', err)
       } finally {
         serverSweepInFlight = false
       }
@@ -1888,20 +1928,24 @@ app.whenReady().then(async () => {
     .ensureModelLoaded(config.contextSize)
     .then(() => console.log(`[config] active chat model on server: ${lemonade.activeModel}`))
     .catch((err) => console.error('[config] ensureModelLoaded failed:', err))
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
 })
 
-app.on('window-all-closed', async () => {
-  await mcp.closeAll()
+app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-app.on('before-quit', async () => {
+app.on('before-quit', (event) => {
+  if (quitState === 'closed') return
+  event.preventDefault()
+  if (quitState === 'closing') return
+  quitState = 'closing'
+  clearInterval(serverSweep)
+  abortOrphanedTurn('the app is quitting')
   scheduler.stop()
   serverLogs.stop()
   monitor.stop()
-  await mcp.closeAll()
+  void mcp.closeAll().finally(() => {
+    quitState = 'closed'
+    app.quit()
+  })
 })

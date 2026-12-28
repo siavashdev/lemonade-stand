@@ -17,6 +17,11 @@ files:
 extraResources:
   - from: config
     to: config
+    filter:
+      - '**/*'
+      - '!settings.local.json'
+      - '!settings*.json.bak'
+      - '!settings*.tmp'
   - from: resources
     to: resources
     # The uv binaries are bundled separately below (-> <resources>/bin); don't

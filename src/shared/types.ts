@@ -327,14 +327,21 @@ export type PermissionMode = 'manual' | 'ask-per-tool' | 'allow-all'
  * processes can persist/round-trip it. */
 export type TranscriptEntry =
   | { kind: 'user'; text: string; attachments?: MessageAttachment[]; recipes?: string[] }
-  | { kind: 'assistant'; text: string }
+  | { kind: 'assistant'; text: string; streaming?: boolean }
   // The model's chain-of-thought, shown as a live-streaming block that collapses
   // to a one-line summary once the turn moves on. Kept in the visual transcript
   // (so it persists/restores) but not in model history. `streaming` is transient
   // UI state , true only while the thought is still being written; it is absent
   // (falsy) on persisted/restored entries, which always render collapsed.
   | { kind: 'reasoning'; text: string; streaming?: boolean }
-  | { kind: 'tool'; label: string; detail: string; ok?: boolean }
+  | {
+      kind: 'tool'
+      label: string
+      detail: string
+      ok?: boolean
+      undoToken?: string
+      fileDiff?: string
+    }
   | { kind: 'plan'; steps: PlanStep[] }
   | { kind: 'napkin'; napkin: Napkin }
   | { kind: 'warning'; text: string }
@@ -350,6 +357,7 @@ export interface SessionSummary {
   updatedAt: number
   /** Number of model-facing messages, for a rough size hint in the list. */
   messageCount: number
+  storageStatus?: 'recovered' | 'unreadable'
 }
 
 /** A fully persisted conversation: both what the model sees (`history`) and what
@@ -468,6 +476,10 @@ export type InfluenceMode = 'step' | 'interrupt' | 'followup'
 /** Streamed events the main process pushes to the renderer during a turn. */
 export type AgentEvent =
   | { type: 'assistant_text'; text: string }
+  // User-facing answer text as it arrives. It stays out of history until the
+  // model call returns successfully and is replaced by the authoritative reply.
+  | { type: 'assistant_text_delta'; text: string }
+  | { type: 'assistant_text_reset' }
   // A chunk of the model's chain-of-thought as it streams, surfaced for a live
   // "thinking" preview. Purely for display , never fed back into history.
   | { type: 'reasoning_delta'; text: string }
@@ -476,7 +488,14 @@ export type AgentEvent =
   // model-facing history (would bloat the context window) and never spoken by TTS.
   | { type: 'reasoning'; text: string }
   | { type: 'tool_call'; server: string; tool: string; args: unknown }
-  | { type: 'tool_result'; server: string; tool: string; ok: boolean; preview: string }
+  | {
+      type: 'tool_result'
+      server: string
+      tool: string
+      ok: boolean
+      preview: string
+      fileChange?: { path: string; diff: string; undoToken?: string; warning?: string }
+    }
   // The model created or revised its working plan via the built-in `update_plan`
   // tool. `steps` is the full, current checklist the renderer should display.
   | { type: 'plan_updated'; steps: PlanStep[] }
@@ -501,7 +520,15 @@ export type AgentEvent =
   // to either grant another budget or stop.
   | { type: 'step_limit_request'; id: string; steps: number }
   // Main is blocked awaiting a decision; renderer must call respondApproval(id, ...).
-  | { type: 'tool_approval_request'; id: string; server: string; tool: string; args: unknown }
+  | {
+      type: 'tool_approval_request'
+      id: string
+      server: string
+      tool: string
+      args: unknown
+      filePreview?: { id: string; path: string; diff: string; warning?: string }
+      mutationWarning?: string
+    }
   // Synthesized speech for an assistant turn (base64-encoded audio bytes).
   | { type: 'audio'; format: string; base64: string }
   // Estimated request size relative to the model's context window. `overflow`
@@ -687,6 +714,8 @@ export interface RendererApi {
   onServersChanged(handler: () => void): () => void
   /** Answer a pending `tool_approval_request`. */
   respondApproval(id: string, decision: ApprovalDecision): void
+  /** Undo a supported filesystem write/edit made during this app session. */
+  undoFileChange(token: string): Promise<void>
   /** Set the permission mode. In 'allow-all' every tool call is approved, and the
    * agent keeps going past its step limit, without prompting. The renderer owns
    * the persisted choice and re-sends it on startup. */

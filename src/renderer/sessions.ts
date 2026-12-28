@@ -31,6 +31,8 @@ export interface PendingApproval {
   server: string
   tool: string
   args: unknown
+  filePreview?: { id: string; path: string; diff: string; warning?: string }
+  mutationWarning?: string
 }
 
 /** A message the user sent while the agent was mid-turn. It sits in the composer's
@@ -80,6 +82,7 @@ export interface SessionRuntime {
   unseen: boolean
   /** Bumped whenever the saved content (transcript, history, title) changes. */
   revision: number
+  saveError?: string
 }
 
 export interface SessionsState {
@@ -179,7 +182,11 @@ export function toStoredSession(s: SessionRuntime, model?: string): StoredSessio
     messageCount: countMessages(s.history),
     model,
     history: s.history,
-    entries: settleReasoning(s.entries)
+    entries: settleReasoning(s.entries.filter((entry) => entry.kind !== 'assistant' || !entry.streaming)).map((entry) => {
+      if (entry.kind !== 'tool' || !entry.undoToken) return entry
+      const { undoToken: _undoToken, ...stored } = entry
+      return stored
+    })
   }
 }
 
@@ -222,7 +229,7 @@ function addEntry(s: SessionRuntime, entry: TranscriptEntry): SessionRuntime {
 function endTurn(s: SessionRuntime, onScreen: boolean, keepReplies: boolean): SessionRuntime {
   return restoreQueued({
     ...s,
-    entries: settleReasoning(s.entries),
+    entries: settleReasoning(s.entries.filter((e) => e.kind !== 'assistant' || !e.streaming)),
     history: keepReplies ? [...s.history, ...s.collected] : s.history,
     collected: [],
     busy: false,
@@ -240,10 +247,32 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
     case 'assistant_text':
       // An empty reply is never an answer: nothing is shown or kept for it.
       if (!event.text.trim()) return s
-      return {
-        ...addEntry(s, { kind: 'assistant', text: event.text }),
-        collected: [...s.collected, { role: 'assistant', content: event.text }]
+      {
+        const last = s.entries[s.entries.length - 1]
+        const entries = last?.kind === 'assistant' && last.streaming ? s.entries.slice(0, -1) : s.entries
+        return {
+          ...s,
+          entries: [...entries, { kind: 'assistant', text: event.text }],
+          collected: [...s.collected, { role: 'assistant', content: event.text }]
+        }
       }
+    case 'assistant_text_delta': {
+      if (!event.text) return s
+      const last = s.entries[s.entries.length - 1]
+      if (last?.kind === 'assistant' && last.streaming) {
+        return {
+          ...s,
+          entries: [...s.entries.slice(0, -1), { ...last, text: last.text + event.text }]
+        }
+      }
+      return addEntry(s, { kind: 'assistant', text: event.text, streaming: true })
+    }
+    case 'assistant_text_reset': {
+      const last = s.entries[s.entries.length - 1]
+      return last?.kind === 'assistant' && last.streaming
+        ? { ...s, entries: s.entries.slice(0, -1) }
+        : s
+    }
     case 'reasoning_delta': {
       // A chunk of live chain-of-thought. Append to the in-progress reasoning
       // block if one is still streaming; otherwise start a fresh one.
@@ -273,8 +302,12 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
       return addEntry(s, {
         kind: 'tool',
         label: `${event.server} ← ${event.tool}`,
-        detail: event.preview,
-        ok: event.ok
+        detail: event.fileChange?.warning
+          ? `${event.preview}\n${event.fileChange.warning}`
+          : event.preview,
+        ok: event.ok,
+        ...(event.fileChange?.undoToken ? { undoToken: event.fileChange.undoToken } : {}),
+        ...(event.fileChange?.diff ? { fileDiff: event.fileChange.diff } : {})
       })
     case 'plan_updated':
       // Drives the sticky plan bar above the composer; it updates in place as the
@@ -304,7 +337,14 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
         ...s,
         approvals: [
           ...s.approvals,
-          { id: event.id, server: event.server, tool: event.tool, args: event.args }
+          {
+            id: event.id,
+            server: event.server,
+            tool: event.tool,
+            args: event.args,
+            ...(event.filePreview ? { filePreview: event.filePreview } : {}),
+            ...(event.mutationWarning ? { mutationWarning: event.mutationWarning } : {})
+          }
         ]
       }
     case 'step_limit_request':

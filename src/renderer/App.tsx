@@ -537,6 +537,7 @@ export function App(): JSX.Element {
   // Saved conversations on disk, backing the History panel. The ones open in this
   // window (the store above) are the live truth for those sessions.
   const [sessions, setSessions] = useState<SessionSummary[]>([])
+  const [historyError, setHistoryError] = useState<string | null>(null)
   const [pitchers, setPitchers] = useState<Pitcher[]>([])
   // Saved recipes (SKILL.md-style procedures). The enabled ones are offered in
   // the composer's picker so the user can attach one to the next message.
@@ -592,9 +593,8 @@ export function App(): JSX.Element {
   // pitcher_started / pitcher_finished events. Backs the sticky "pouring…" bar
   // shown above the composer, each row with its own Stop button.
   const [runningPitchers, setRunningPitchers] = useState<string[]>([])
-  // The revision of each session last written to disk (see persist), so a session
-  // is saved only when something worth saving changed. A session loaded from disk
-  // is recorded as saved, so merely viewing an old chat doesn't bump its timestamp.
+  // The revision last sent to disk, so an unsuccessful autosave doesn't loop.
+  // A session loaded from disk already counts as saved.
   const savedRevisionRef = useRef<Record<string, number>>({})
   // The history length each session's title was last requested for, so a failed
   // suggestion is retried only once the conversation has moved on.
@@ -786,7 +786,9 @@ export function App(): JSX.Element {
 
   // Reload the saved-conversation list backing the history sidebar.
   function refreshSessions(): void {
-    window.api.listSessions().then(setSessions).catch(() => setSessions([]))
+    window.api.listSessions().then(setSessions).catch((err) => {
+      setHistoryError(`Could not list saved conversations: ${String(err)}`)
+    })
   }
 
   // Reload the configured Pitchers (scheduled tasks) backing the Pitchers panel.
@@ -819,8 +821,20 @@ export function App(): JSX.Element {
     savedRevisionRef.current[s.id] = s.revision
     window.api
       .saveSession(toStoredSession(s, context?.model))
-      .then(setSessions)
-      .catch(() => {})
+      .then((list) => {
+        setSessions(list)
+        if (savedRevisionRef.current[s.id] === s.revision) {
+          patchSession(s.id, (current) =>
+            current.saveError ? { ...current, saveError: undefined } : current
+          )
+        }
+      })
+      .catch((err) => {
+        console.error('[history] could not save conversation:', err)
+        if (savedRevisionRef.current[s.id] === s.revision) {
+          patchSession(s.id, (current) => ({ ...current, saveError: String(err) }))
+        }
+      })
   }
 
   // Start another conversation. The one on screen is left exactly as it is, still
@@ -845,6 +859,7 @@ export function App(): JSX.Element {
   // stays where it is, running if a turn is in flight.
   function openSession(id: string): void {
     const request = ++openRequestRef.current
+    setHistoryError(null)
     if (id === sessionId) {
       closePanel()
       return
@@ -859,28 +874,42 @@ export function App(): JSX.Element {
       .loadSession(id)
       .then((session) => {
         // Ignore a slow load once the user has chosen something else.
-        if (!session || request !== openRequestRef.current) return
+        if (request !== openRequestRef.current) return
+        if (!session) {
+          setHistoryError('Could not open the saved conversation. It may be damaged or missing.')
+          refreshSessions()
+          return
+        }
         savedRevisionRef.current[session.id] = 0
         dispatch({ type: 'open', session })
         closePanel()
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (request === openRequestRef.current) {
+          setHistoryError(`Could not open the conversation: ${String(err)}`)
+        }
+      })
   }
 
   // Delete a saved conversation. A session open here goes with it, and its turn is
   // stopped first so it can't keep working for a conversation that no longer
   // exists. If it's the one on screen, a fresh one takes its place.
   function removeSession(id: string): void {
+    setHistoryError(null)
     if (store.byId[id]?.busy) window.api.cancelMessage(id)
     delete savedRevisionRef.current[id]
     delete titleRequestedRef.current[id]
     dispatch({ type: 'remove', sessionId: id, fallbackId: crypto.randomUUID() })
-    window.api.deleteSession(id).then(setSessions).catch(() => {})
+    window.api.deleteSession(id).then(setSessions).catch((err) => {
+      setHistoryError(`Could not delete the conversation: ${String(err)}`)
+      refreshSessions()
+    })
   }
 
   // Wipe all saved conversations and reset to a fresh, empty session. Every
   // running turn is stopped, since the sessions they belong to are going away.
   function clearHistory(): void {
+    setHistoryError(null)
     for (const s of Object.values(store.byId)) {
       if (s.busy) window.api.cancelMessage(s.id)
     }
@@ -889,7 +918,10 @@ export function App(): JSX.Element {
     openRequestRef.current++
     dispatch({ type: 'reset', sessionId: crypto.randomUUID() })
     setPlanExpanded(false)
-    window.api.clearSessions().then(setSessions).catch(() => {})
+    window.api.clearSessions().then(setSessions).catch((err) => {
+      setHistoryError(`Could not clear History: ${String(err)}`)
+      refreshSessions()
+    })
   }
 
   useEffect(() => {
@@ -1239,10 +1271,15 @@ export function App(): JSX.Element {
   }
 
   async function toggleSpeak(): Promise<void> {
-    const next = await window.api.setSpeak(!speak)
-    setSpeak(next)
-    // Turning spoken replies off should also silence anything mid-playback.
-    if (!next) stopSpeaking()
+    const id = sessionId
+    try {
+      const next = await window.api.setSpeak(!speak)
+      setSpeak(next)
+      // Turning spoken replies off should also silence anything mid-playback.
+      if (!next) stopSpeaking()
+    } catch (err) {
+      addEntry({ kind: 'error', text: `Could not save the spoken-reply setting: ${String(err)}` }, id)
+    }
   }
 
   // Switch permission mode. Allow all makes the main process approve every tool
@@ -1499,15 +1536,7 @@ export function App(): JSX.Element {
     // A brand-new session is saved now rather than when its first turn settles, so
     // it is already in History (and can be switched back to) while it runs.
     if (savedRevisionRef.current[id] === undefined) {
-      window.api
-        .saveSession(
-          toStoredSession(
-            { ...active, history: nextHistory, entries: [...entries, userEntry] },
-            context?.model
-          )
-        )
-        .then(setSessions)
-        .catch(() => {})
+      persist({ ...active, history: nextHistory, entries: [...entries, userEntry] })
     }
 
     try {
@@ -1775,6 +1804,14 @@ export function App(): JSX.Element {
         {entries.map((entry, i) => (
           <Line key={i} entry={entry} onOpenNapkin={setNapkin} />
         ))}
+        {active.saveError && (
+          <div className="line warning" role="alert">
+            Could not save this conversation: {active.saveError}{' '}
+            <button className="continue-chip" disabled={busy} onClick={() => persist(active)}>
+              Retry save
+            </button>
+          </div>
+        )}
 
         {(busy || transcribing) && !reasoningActive && (
           <div className="thinking" aria-live="polite">
@@ -1795,6 +1832,14 @@ export function App(): JSX.Element {
             <div className="approval-head">
               Allow <span className="approval-tool">{p.server} → {p.tool}</span> to run?
             </div>
+            {p.filePreview && (
+              <details className="approval-file-preview" open>
+                <summary>Review changes to {p.filePreview.path}</summary>
+                <pre className="file-diff">{p.filePreview.diff}</pre>
+                {p.filePreview.warning && <div className="approval-hint">{p.filePreview.warning}</div>}
+              </details>
+            )}
+            {p.mutationWarning && <div className="approval-hint">{p.mutationWarning}</div>}
             <pre className="approval-args">{JSON.stringify(p.args, null, 2)}</pre>
             {permissionMode === 'ask-per-tool' && (
               <div className="approval-hint">
@@ -2304,7 +2349,9 @@ export function App(): JSX.Element {
             window.api
               .setThinking(!thinking)
               .then(setThinking)
-              .catch(() => {})
+              .catch((err) => {
+                addEntry({ kind: 'error', text: `Could not save the Thinking setting: ${String(err)}` }, sessionId)
+              })
           }}
           aria-pressed={thinking}
           title={
@@ -2421,6 +2468,7 @@ export function App(): JSX.Element {
       {activePanel === 'history' && (
         <History
           sessions={sessions}
+          error={historyError}
           activeId={sessionId}
           statusOf={(id) => (store.byId[id] ? sessionStatus(store.byId[id]) : 'idle')}
           onOpen={openSession}
@@ -3044,6 +3092,7 @@ const SESSION_STATUS_LABEL: Record<SessionStatus, string> = {
 
 function History({
   sessions,
+  error,
   activeId,
   statusOf,
   onOpen,
@@ -3052,6 +3101,7 @@ function History({
   onClose
 }: {
   sessions: SessionSummary[]
+  error: string | null
   activeId: string
   statusOf: (id: string) => SessionStatus
   onOpen: (id: string) => void
@@ -3118,6 +3168,7 @@ function History({
             ))}
         </div>
         <div className="history-list">
+          {error && <div className="line error" role="alert">{error}</div>}
           {sessions.length === 0 && (
             <div className="empty">No saved conversations yet. They'll appear here once you chat.</div>
           )}
@@ -3126,20 +3177,33 @@ function History({
           )}
           {filtered.map((s) => {
             const status = statusOf(s.id)
+            const unreadable = s.storageStatus === 'unreadable'
             return (
               <div
                 key={s.id}
                 className={`history-item ${s.id === activeId ? 'active' : ''}`}
               >
-                <button className="history-open" onClick={() => onOpen(s.id)} title="Open this conversation">
+                <button
+                  className="history-open"
+                  onClick={() => onOpen(s.id)}
+                  disabled={unreadable}
+                  title={unreadable ? `Could not read ${s.id}.json or its backup` : 'Open this conversation'}
+                >
                   <span className="history-title">{s.title || 'Untitled conversation'}</span>
                   <span className="history-meta">
-                    {status !== 'idle' && (
-                      <span className={`history-status ${status}`}>{SESSION_STATUS_LABEL[status]}</span>
+                    {unreadable ? `${s.id}.json` : (
+                      <>
+                        {s.storageStatus === 'recovered' && (
+                          <span className="history-status">Backup copy</span>
+                        )}
+                        {status !== 'idle' && (
+                          <span className={`history-status ${status}`}>{SESSION_STATUS_LABEL[status]}</span>
+                        )}
+                        {new Date(s.updatedAt).toLocaleString()} · {s.messageCount} message
+                        {s.messageCount === 1 ? '' : 's'}
+                        {s.id === activeId ? ' · current' : ''}
+                      </>
                     )}
-                    {new Date(s.updatedAt).toLocaleString()} · {s.messageCount} message
-                    {s.messageCount === 1 ? '' : 's'}
-                    {s.id === activeId ? ' · current' : ''}
                   </span>
                 </button>
                 <button
@@ -4664,6 +4728,46 @@ function ReasoningLine({
   )
 }
 
+function ToolLine({ entry }: { entry: Extract<Entry, { kind: 'tool' }> }): JSX.Element {
+  const [undoing, setUndoing] = useState(false)
+  const [undoStatus, setUndoStatus] = useState('')
+
+  const undo = async (): Promise<void> => {
+    if (!entry.undoToken || undoing) return
+    setUndoing(true)
+    setUndoStatus('')
+    try {
+      await window.api.undoFileChange(entry.undoToken)
+      setUndoStatus('Undone')
+    } catch (error) {
+      setUndoStatus(error instanceof Error ? error.message : String(error))
+    } finally {
+      setUndoing(false)
+    }
+  }
+
+  return (
+    <div className={`line tool ${entry.ok === false ? 'tool-err' : ''}`}>
+      <span className="tool-label">{entry.label}</span>
+      <span className="tool-detail">{entry.detail}</span>
+      {entry.fileDiff && (
+        <details className="tool-file-diff">
+          <summary>View file diff</summary>
+          <pre className="file-diff">{entry.fileDiff}</pre>
+        </details>
+      )}
+      {entry.undoToken && (
+        <div className="tool-undo">
+          <button type="button" disabled={undoing || undoStatus === 'Undone'} onClick={() => void undo()}>
+            {undoing ? 'Undoing…' : undoStatus === 'Undone' ? 'Undone' : 'Undo'}
+          </button>
+          {undoStatus && undoStatus !== 'Undone' && <span role="alert">{undoStatus}</span>}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Line({
   entry,
   onOpenNapkin
@@ -4672,12 +4776,7 @@ function Line({
   onOpenNapkin?: (napkin: Napkin) => void
 }): JSX.Element {
   if (entry.kind === 'tool') {
-    return (
-      <div className={`line tool ${entry.ok === false ? 'tool-err' : ''}`}>
-        <span className="tool-label">{entry.label}</span>
-        <span className="tool-detail">{entry.detail}</span>
-      </div>
-    )
+    return <ToolLine entry={entry} />
   }
   if (entry.kind === 'napkin') {
     const napkin = entry.napkin
@@ -4731,7 +4830,7 @@ function Line({
   return (
     <div className={`line ${entry.kind}`}>
       <span className="role">{entry.kind === 'user' ? 'You' : 'Agent'}</span>
-      <span className="bubble">
+      <div className={`bubble ${entry.kind === 'assistant' ? 'chat-markdown' : ''} ${entry.kind === 'assistant' && entry.streaming ? 'streaming' : ''}`}>
         {attachments && attachments.length > 0 && (
           <span className="bubble-attachments">
             {attachments.map((att, i) => (
@@ -4748,7 +4847,11 @@ function Line({
             ))}
           </span>
         )}
-        {entry.text}
+        {entry.kind === 'assistant' ? (
+          <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(marked.parse(entry.text) as string) }} />
+        ) : (
+          entry.text
+        )}
         {entry.kind === 'user' && entry.recipes && entry.recipes.length > 0 && (
           <span className="bubble-attachments recipe-bubble-chips">
             {entry.recipes.map((name, i) => (
@@ -4761,7 +4864,7 @@ function Line({
             ))}
           </span>
         )}
-      </span>
+      </div>
     </div>
   )
 }

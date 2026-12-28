@@ -18,6 +18,7 @@
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:eval": "cross-env LEMONADE_EVAL=1 vitest run test/agent-real-model.eval.test.ts",
     "test:optional": "cross-env RUN_UVX_TESTS=1 vitest run",
     "check-release": "node scripts/check-release.mjs",
     "audit": "npm audit --audit-level=high",

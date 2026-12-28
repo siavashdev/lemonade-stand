@@ -12,11 +12,9 @@ This guide covers how to run the automated tests locally. Tests run on
   (time, sqlite, git, fetch). They need the [`uv`](https://github.com/astral-sh/uv)
   toolchain and network access, so they're opt-in.
 
-> **What isn't tested:** the local LLM deciding *when* to call a tool. That needs
-> a running `lemond`, a model, and a GPU, and its output is non-deterministic,
-> so it's out of scope for automated tests. The tests exercise the tool
-> **plumbing** (`McpManager` → connect → `listTools` → `callTool`), which is the
-> code path every tool call travels regardless of the model.
+The default suite doesn't depend on a model. An opt-in local-model evaluation
+is also available for checking an observable tool-use scenario against a real
+downloaded model. It only accepts a loopback Lemonade endpoint.
 
 ## Prerequisites
 
@@ -61,6 +59,23 @@ save:
 ```powershell
 npm run test:watch
 ```
+
+### Real local-model evaluation (opt-in)
+
+Start Lemonade locally and make sure the selected model is downloaded. Set
+`LEMONADE_EVAL=1`, `LEMONADE_EVAL_BASE_URL` (for example
+`http://127.0.0.1:13305/api/v1`) and `LEMONADE_EVAL_MODEL`, then run:
+
+```powershell
+npm run test:eval
+```
+
+Before running it, set `LEMONADE_EVAL_BASE_URL` and `LEMONADE_EVAL_MODEL` in
+your shell. The test rejects non-loopback URLs, asks the model to discover and
+load a local multiply tool, and checks both that the tool ran and that the final
+answer matches its result. It is intentionally not part of CI because it
+requires a running local server and model and its exact response wording can
+vary.
 
 ## Optional (`uvx`-based) server tests
 
@@ -107,12 +122,14 @@ that's installed too.
 | [`test/permissions.test.ts`](../test/permissions.test.ts) | Core | Which tool calls run without a prompt (`src/main/agent/permissions.ts`): server and function grants per chat, server grants ignored in Manual permissions, nothing remembered from Allow once or Deny. |
 | [`test/sessions.test.ts`](../test/sessions.test.ts) | Core | The renderer's multi-session store (`src/renderer/sessions.ts`): an event for one session never changes another (for every event type), interleaved turns keep separate transcripts and histories, background sessions park prompts and are flagged until opened, per-session composer drafts, influence queues, what gets saved, and how a turn's end reason becomes a notice, the Continue state and a restored plan. |
 | [`test/agent-*.test.ts`](../test/) | Core | The agent loop (`src/main/agent/`) driven by a scripted stand-in for the model and the tool servers ([`test/helpers/scripted-agent.ts`](../test/helpers/scripted-agent.ts)), so no server or model is needed. `agent-incomplete-turns`: replies cut off by the reply cap (and raising it), a batch cut off after its first call (none of it runs), empty replies and tool-call requests without a call, looping and stalled replies. `agent-failure-policy`: the failure policy (a list job whose items all fail goes on; the same call failing again wraps up), error hints, argument repair and unknown tool names, bounded results, Stop during a tool call or an open prompt. `agent-guards`: `LoopGuard`, repeated calls, announcements. `agent-context`: result bounding and pruning (from 30% and 50% of the budget), history repair, `renderTranscript`, compaction and recipe pinning. `agent-turn-history`: the history, prompt and plan a turn leaves behind (inline images left out), early ends, and a turn whose setup fails. `agent-notes`: app notes, end notices, the plan pin, the default prompt and environment block. `agent-lemonade`: the loop against the real `LemonadeClient` over a streaming HTTP stand-in (a cut-off tool call or batch, an empty reply, a silent and a looping stream). Also `agent-influence`, `agent-recovery` and `agent-overflow-retry`. |
+| [`test/agent-tool-loading.test.ts`](../test/agent-tool-loading.test.ts) | Core | MCP schemas start hidden, discovery and loading add selected tools for the rest of the turn, and guessed-but-unloaded tools are not executed. |
+| [`test/agent-real-model.eval.test.ts`](../test/agent-real-model.eval.test.ts) | Opt-in | One observable tool-use evaluation against a real local Lemonade model; see [Real local-model evaluation](#real-local-model-evaluation-opt-in). |
 | [`test/run-deadline.test.ts`](../test/run-deadline.test.ts) | Core | The deadline of an unattended run (`src/main/agent/deadline.ts`) with fake timers: idle time, signs of life, a model call in flight, the ceiling shared by retries, and the `RunHooks` an agent run reports. |
 | [`test/tool-args.test.ts`](../test/tool-args.test.ts) | Core | Tool-argument repair against a tool's JSON schema (`src/main/agent/tool-args.ts`): type coercion, nested and union schemas, calls that can't be repaired, and matching a misspelled tool name to the real one. |
 | [`test/repetition.test.ts`](../test/repetition.test.ts) | Core | The repetition detector and the `RepetitionError` / `StallError` types behind the stream watchdog (`src/main/lemonade/repetition.ts`, `errors.ts`). |
 | [`test/mcp-calls.test.ts`](../test/mcp-calls.test.ts) | Core | `McpManager` tool lookup and `callTool` (`src/main/mcp/manager.ts`): the abort signal, the timeout setting and the "outcome is unknown" message. |
 | [`test/history-store.test.ts`](../test/history-store.test.ts) | Core | The saved-conversation list's message count (`src/main/history/store.ts`). |
-| [`test/mcp-filesystem.integration.test.ts`](../test/mcp-filesystem.integration.test.ts) | Core | Boots the real filesystem MCP server against a temp folder and drives `write_file` / `read_file` / `list_directory` through the app's `McpManager`, plus error handling. |
+| [`test/mcp-filesystem.integration.test.ts`](../test/mcp-filesystem.integration.test.ts) | Core | Boots the real filesystem MCP server against a temp folder and drives reads/writes through `McpManager`, including write/edit previews, existing-file undo, stale-preview protection and visible limits for actions the server cannot undo. |
 | [`test/mcp-word.integration.test.ts`](../test/mcp-word.integration.test.ts) | Core | Boots the catalog's real `word` entry (the bundled `markdown-to-word` package) through `McpManager`, converts Markdown to a `.docx` on disk, and checks the no-overwrite and `.docx`-only guardrails. A second suite launches it through the real Electron binary (`ELECTRON_RUN_AS_NODE`), the way the packaged app runs bundled npm servers. |
 | [`test/mcp-playwright.integration.test.ts`](../test/mcp-playwright.integration.test.ts) | Core | Boots the catalog's real `playwright` entry (the bundled `@playwright/mcp` package) through `McpManager` and checks its browser tools are listed, then launches it through the real Electron binary the way the packaged app does. No browser is launched. |
 | [`test/mcp-optional.integration.test.ts`](../test/mcp-optional.integration.test.ts) | Optional | Same integration approach for the `uvx` servers: time, sqlite, git, and fetch. Skipped unless `RUN_UVX_TESTS` is set. |

@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { resolve } from 'node:path'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -9,16 +9,64 @@ import {
   loadConfig,
   optionsForServer,
   readServers,
+  readSettings,
+  seedLocalOverrides,
   serverFromCatalog,
   pathForServer,
   withServerOptions,
-  withServerPath
+  withServerPath,
+  writeSettings
 } from '../src/main/config'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/main/agent/prompt'
 import type { CatalogEntry, McpServerConfig } from '@shared/types'
 
 // The repo root — config files (catalog.json / servers.json) live under it.
 const ROOT = resolve(__dirname, '..')
+
+describe('settings storage', () => {
+  let dir: string
+  let base: string
+  let local: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lemonade-settings-'))
+    mkdirSync(join(dir, 'config'))
+    base = join(dir, 'config', 'settings.json')
+    local = join(dir, 'config', 'settings.local.json')
+  })
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('recovers a missing local override before seeding and preserves its sibling settings on save', () => {
+    writeFileSync(base, '{"contextSize":8192,"enableThinking":true}')
+    writeFileSync(`${local}.bak`, '{"speak":true,"contextSize":16384}')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      seedLocalOverrides(dir)
+      expect(readSettings(dir)).toMatchObject({ speak: true, contextSize: 16384, enableThinking: true })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('using the settings backup'))
+      writeSettings(dir, { speak: false })
+      expect(readSettings(dir)).toMatchObject({ speak: false, contextSize: 16384, enableThinking: true })
+      expect(readFileSync(base, 'utf8')).toBe('{"contextSize":8192,"enableThinking":true}')
+      expect(readFileSync(`${local}.bak`, 'utf8')).toBe('{"speak":true,"contextSize":16384}')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('keeps the previous settings and refuses to overwrite an unrecoverable copy', () => {
+    writeSettings(dir, { contextSize: 16384 })
+    writeSettings(dir, { contextSize: 32768 })
+    writeFileSync(base, '[')
+    expect(readSettings(dir)).toMatchObject({ contextSize: 16384 })
+    rmSync(`${base}.bak`)
+
+    expect(() => writeSettings(dir, { speak: true })).toThrow(/Cannot replace unreadable file/)
+    expect(readFileSync(base, 'utf8')).toBe('[')
+  })
+})
 
 describe('catalog.json', () => {
   const catalog = loadCatalog(ROOT)

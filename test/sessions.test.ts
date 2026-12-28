@@ -51,6 +51,8 @@ function twoRunningSessions(): SessionsState {
 // forgotten here (the reducer's own switch is exhaustive for the same reason).
 const everyEvent: AgentEvent[] = [
   { type: 'assistant_text', text: 'hello' },
+  { type: 'assistant_text_delta', text: 'hel' },
+  { type: 'assistant_text_reset' },
   { type: 'reasoning_delta', text: 'hmm' },
   { type: 'reasoning', text: 'hmm, done' },
   { type: 'tool_call', server: 's', tool: 't', args: { x: 1 } },
@@ -306,6 +308,71 @@ describe('turn lifecycle', () => {
     expect(state.byId.a.history.map(text)).toEqual(['task A'])
     expect(state.byId.a.entries.at(-1)).toEqual({ kind: 'error', text: 'IPC failed' })
     expect(state.byId.b.busy).toBe(true)
+  })
+
+  it('streams transient answer chunks, replaces them on completion, and drops them on retry or failure', () => {
+    const streamed = run(
+      twoRunningSessions(),
+      emit('a', { type: 'assistant_text_delta', text: '**hel' }),
+      emit('a', { type: 'assistant_text_delta', text: 'lo**' })
+    )
+    expect(streamed.byId.a.entries.at(-1)).toEqual({
+      kind: 'assistant',
+      text: '**hello**',
+      streaming: true
+    })
+    expect(streamed.byId.a.collected).toEqual([])
+
+    const retried = run(
+      streamed,
+      emit('a', { type: 'assistant_text_reset' }),
+      emit('a', { type: 'assistant_text_delta', text: 'final' }),
+      emit('a', { type: 'assistant_text', text: 'final' })
+    )
+    expect(retried.byId.a.entries.slice(-1)).toEqual([{ kind: 'assistant', text: 'final' }])
+    expect(retried.byId.a.collected.map(text)).toEqual(['final'])
+
+    const failed = run(
+      twoRunningSessions(),
+      emit('a', { type: 'assistant_text_delta', text: 'unfinished' }),
+      { type: 'turn_failed', sessionId: 'a', message: 'IPC failed' }
+    )
+    expect(failed.byId.a.entries.some((entry) => entry.kind === 'assistant')).toBe(false)
+  })
+
+  it('does not save a partial streamed answer while a model call is still running', () => {
+    const state = run(
+      twoRunningSessions(),
+      emit('a', { type: 'assistant_text_delta', text: 'partial' })
+    )
+    expect(state.byId.a.entries.at(-1)).toMatchObject({ kind: 'assistant', streaming: true })
+    expect(toStoredSession(state.byId.a).entries.some((entry) => entry.kind === 'assistant')).toBe(false)
+  })
+
+  it('keeps file previews and undo actions transient to the running app session', () => {
+    const state = run(
+      twoRunningSessions(),
+      emit('a', {
+        type: 'tool_approval_request',
+        id: 'approval-1',
+        server: 'filesystem',
+        tool: 'write_file',
+        args: { path: '/tmp/a', content: 'new' },
+        filePreview: { id: 'preview-1', path: '/tmp/a', diff: '+new' }
+      }),
+      emit('a', {
+        type: 'tool_result',
+        server: 'filesystem',
+        tool: 'write_file',
+        ok: true,
+        preview: 'Wrote file',
+        fileChange: { path: '/tmp/a', diff: '+new', undoToken: 'undo-1' }
+      })
+    )
+
+    expect(state.byId.a.approvals[0].filePreview?.diff).toBe('+new')
+    expect(state.byId.a.entries.at(-1)).toMatchObject({ kind: 'tool', undoToken: 'undo-1' })
+    expect(toStoredSession(state.byId.a).entries.at(-1)).not.toHaveProperty('undoToken')
   })
 
   it('settles a reasoning block left streaming when the turn ends', () => {

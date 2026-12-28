@@ -1,8 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { ChatMessage, StoredSession } from '../src/shared/types'
-import { listSessions, writeSession } from '../src/main/history/store'
+import { clearSessions, deleteSession, listSessions, readSession, writeSession } from '../src/main/history/store'
+
+vi.mock('node:fs', { spy: true })
 
 // Each test gets its own folder under the gitignored temp/ directory.
 const SCRATCH = resolve(__dirname, '..', 'temp')
@@ -58,5 +61,51 @@ describe('saved conversation list', () => {
     writeRaw('bare.json', { id: 'bare', title: 'Bare', createdAt: 1, updatedAt: 1, history, entries: [] })
 
     expect(listSessions(dir)[0].messageCount).toBe(3)
+  })
+
+  it('keeps the last saved chat if the final replace fails', async () => {
+    const path = join(dir, 'conversations', 'chat.json')
+    writeSession(dir, stored(3))
+    const { renameSync } = await vi.importActual<typeof fs>('node:fs')
+    const rename = vi.mocked(fs.renameSync).mockImplementation((from, to) => {
+      if (to === path) throw new Error('simulated write failure')
+      renameSync(from, to)
+    })
+    try {
+      expect(() => writeSession(dir, { ...stored(3), title: 'New title' })).toThrow('simulated write failure')
+      expect(readSession(dir, 'chat')?.title).toBe('Chat')
+      expect(fs.readdirSync(join(dir, 'conversations')).sort()).toEqual(['chat.json', 'chat.json.bak'])
+    } finally {
+      rename.mockRestore()
+    }
+  })
+
+  it('opens a valid backup, keeps it when repairing, and lists a chat with no usable copy', () => {
+    writeSession(dir, stored(3))
+    writeSession(dir, { ...stored(3), title: 'Later' })
+    const path = join(dir, 'conversations', 'chat.json')
+    writeFileSync(path, '{')
+    writeRaw('bad.json', { id: 'bad' })
+
+    expect(listSessions(dir)).toMatchObject([
+      { id: 'chat', title: 'Chat', storageStatus: 'recovered' },
+      { id: 'bad', storageStatus: 'unreadable' }
+    ])
+    expect(readSession(dir, 'chat')).toMatchObject({ title: 'Chat', history })
+    writeSession(dir, { ...stored(3), title: 'Repaired' })
+    expect(readSession(dir, 'chat')?.title).toBe('Repaired')
+    rmSync(path)
+    expect(readSession(dir, 'chat')?.title).toBe('Chat')
+  })
+
+  it('deletes all copies, including backup-only chats, without leaving them in History', () => {
+    writeRaw('chat.json.bak', stored(3))
+    writeRaw('chat.json.71a644ce-dbd6-4ef2-a541-e9794ed2e16a.tmp', stored(3))
+    writeRaw('other.json.bak', { ...stored(3), id: 'other' })
+    writeRaw('unrelated.txt', {})
+
+    expect(deleteSession(dir, 'chat').map((s) => s.id)).toEqual(['other'])
+    expect(clearSessions(dir)).toEqual([])
+    expect(fs.readdirSync(join(dir, 'conversations'))).toEqual(['unrelated.txt'])
   })
 })

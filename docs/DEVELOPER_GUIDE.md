@@ -135,6 +135,23 @@ failed send) must capture the session id before awaiting and pass it back, never
   [`test/sessions.test.ts`](../test/sessions.test.ts) (an event for one session never changes
   another, for every event type).
 
+# Tool server and storage recovery
+
+- MCP connections belong to the app, not the window. Closing the macOS window
+  cancels orphaned interactive turns but leaves tool servers available. Quitting
+  stops the reconnect sweep and closes tool servers. An unexpected disconnect
+  removes only that client's tools and updates the Pantry; the five-second sweep
+  attempts a fresh connection. A lost connection or expired HTTP session never
+  causes the manager to replay the failed call.
+- Conversation files and app settings are written via a flushed temporary file
+  in the same directory and then renamed over the previous copy. One previous
+  valid copy is retained as `.bak`. History marks backup-only/recovered sessions
+  and unreadable files; deleting a conversation removes its backup too.
+  Settings recovery is reported in the app log. If neither settings copy can
+  be read, the app uses other settings or defaults and won't overwrite the
+  unreadable file. Repair or move the damaged file (and its backup, if also
+  damaged) before saving settings again.
+
 # Influencing a running turn
 
 The composer stays enabled while a turn runs. Messages sent then go through the

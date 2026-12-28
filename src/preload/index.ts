@@ -70,6 +70,10 @@ const api: RendererApi = {
     ipcRenderer.send('agent:approve', id, decision)
   },
 
+  undoFileChange(token: string): Promise<void> {
+    return ipcRenderer.invoke('agent:undo-file-change', token)
+  },
+
   setPermissionMode(mode: PermissionMode): void {
     ipcRenderer.send('agent:set-permission-mode', mode)
   },

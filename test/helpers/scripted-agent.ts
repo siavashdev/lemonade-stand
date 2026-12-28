@@ -61,6 +61,8 @@ export const WRITE = tool('srv__write', { path: { type: 'string' }, content: { t
 export interface HarnessOptions {
   steps: Step[]
   tools?: FakeTool[]
+  /** Existing loop tests exercise dispatch directly; set false to test lazy loading. */
+  preloadTools?: boolean
   callTool?: (
     name: string,
     args: Record<string, unknown>,
@@ -97,9 +99,10 @@ export function harness(options: HarnessOptions) {
       _onReasoning?: (delta: string) => void,
       chatOptions?: ChatRequest['options']
     ) => {
+      if (options.preloadTools !== false && offered.length > 0) offered.push(...tools)
       const request: ChatRequest = {
         messages: JSON.parse(JSON.stringify(messages)),
-        tools: offered,
+        tools: JSON.parse(JSON.stringify(offered)),
         options: chatOptions
       }
       requests.push(request)
@@ -151,6 +154,13 @@ export function harness(options: HarnessOptions) {
 
   const callTool: Mock = vi.fn(options.callTool ?? (async () => ({ text: 'ok', images: [] })))
   const mcp = {
+    getTools: () =>
+      tools.map((t) => ({
+        qualifiedName: t.function.name,
+        serverId: t.function.name.split('__')[0],
+        toolName: t.function.name.split('__').slice(1).join('__'),
+        description: t.function.description
+      })),
     getOpenAiTools: () => tools,
     getToolSchema: (name: string) => tools.find((t) => t.function.name === name)?.function.parameters,
     callTool

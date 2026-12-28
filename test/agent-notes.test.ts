@@ -145,7 +145,14 @@ describe('the default system prompt', () => {
   })
 
   it('still says how to use the napkin, the scheduler and the plan tool', () => {
-    for (const tool of ['update_plan', 'show_napkin', 'ask_napkin', 'create_pitcher']) {
+    for (const tool of [
+      'update_plan',
+      'show_napkin',
+      'ask_napkin',
+      'create_pitcher',
+      'discover_tools',
+      'load_tools'
+    ]) {
       expect(DEFAULT_SYSTEM_PROMPT).toContain(tool)
     }
   })

@@ -20,6 +20,13 @@ you're asked:
 The mode is remembered between conversations and restarts. What you allow on a
 card applies to that chat only and is forgotten when the app restarts.
 
+The agent starts with a small built-in tool set and discovers/loads connected
+MCP tool schemas only when a task needs them. Tools and their results stay local.
+Filesystem `write_file` and `edit_file` approval cards include a diff. Existing
+files can be undone from the transcript only while their contents still match
+the agent's change. If a server cannot safely restore a change (for example, it
+has no `delete_file` tool for a new file), the card or result says so.
+
 While the agent is working the chat box stays open, so you can change its
 direction mid-task. Type a message and press **Enter** to **influence** it: the agent
 picks it up after its current step and adjusts its plan. Press **Ctrl+Enter**
@@ -87,6 +94,10 @@ agent work with local documents and code.
 **Tools:** `read_file`, `read_multiple_files`, `write_file`, `edit_file`,
 `create_directory`, `list_directory`, `directory_tree`, `move_file`,
 `search_files`, `get_file_info`, `list_allowed_directories`
+
+After a successful supported write/edit, use **Undo** on its transcript entry to
+restore the prior contents. Undo refuses if the file changed afterward. Other
+filesystem operations are labeled when this build cannot preview or undo them.
 
 **Try these prompts:**
 
@@ -413,6 +424,13 @@ folder next to your settings, one folder per recipe.
 
 ## Troubleshooting
 
+- **History shows “Backup copy” or “Unreadable conversation”.** If the main
+  file can't be read, History opens the previous saved copy when available.
+  If neither copy can be opened, the entry stays listed and shows the filename
+  so you can locate it. A failed save offers **Retry save** in the conversation.
+- **A Pantry server disconnected.** Its tools are removed until it reconnects.
+  The app tries again automatically. If a tool lost its connection while making
+  a change, check whether the change happened before retrying it.
 - **The agent stopped before it finished.** The line under its last message says why
   (see [When the agent stops early](#when-the-agent-stops-early)); **Continue** picks up
   where it left off.

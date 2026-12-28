@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { SessionSummary, StoredSession } from '@shared/types'
+import { isJsonObject, readSavedJson, writeSavedJson } from '../json-file'
 
 // Saved conversations live one-file-per-session under `conversations/` inside
 // the app's writable config dir (the same per-user location servers.json and
@@ -23,6 +24,26 @@ function sessionPath(cwd: string, id: string): string {
   return join(historyDir(cwd), `${sanitizeId(id)}.json`)
 }
 
+function readSavedSession(cwd: string, id: string) {
+  return readSavedJson(sessionPath(cwd, id), (value): value is StoredSession =>
+    isJsonObject(value) &&
+    value.id === sanitizeId(id) &&
+    typeof value.title === 'string' &&
+    typeof value.createdAt === 'number' &&
+    typeof value.updatedAt === 'number' &&
+    Array.isArray(value.history) &&
+    (value.entries === undefined || Array.isArray(value.entries))
+  )
+}
+
+function sessionFiles(dir: string): { id: string; name: string }[] {
+  if (!existsSync(dir)) return []
+  return readdirSync(dir).flatMap((name) => {
+    const match = /^([a-zA-Z0-9_-]+)\.json(?:\.bak)?(?:\.[0-9a-f-]{36}\.tmp)?$/.exec(name)
+    return match ? [{ id: match[1], name }] : []
+  })
+}
+
 /** User and assistant messages only: a history also holds tool results and pinned
  * system notes. Kept in step with the count the renderer saves. */
 function countMessages(history: unknown): number {
@@ -42,20 +63,23 @@ function toSummary(s: StoredSession): SessionSummary {
   }
 }
 
-/** List saved conversations, newest first. Unreadable files are skipped rather
- * than aborting the whole listing. */
+/** List saved conversations, newest first, including copies that need recovery. */
 export function listSessions(cwd: string): SessionSummary[] {
-  const dir = historyDir(cwd)
-  if (!existsSync(dir)) return []
+  const ids = new Set(
+    sessionFiles(historyDir(cwd)).filter(({ name }) => !name.endsWith('.tmp')).map(({ id }) => id)
+  )
   const summaries: SessionSummary[] = []
-  for (const name of readdirSync(dir)) {
-    if (!name.endsWith('.json')) continue
-    try {
-      const raw = readFileSync(join(dir, name), 'utf8')
-      const parsed = JSON.parse(raw) as StoredSession
-      if (parsed && typeof parsed.id === 'string') summaries.push(toSummary(parsed))
-    } catch {
-      // Skip a corrupt or partially written file.
+  for (const id of ids) {
+    const saved = readSavedSession(cwd, id)
+    if (saved.status === 'ok') {
+      summaries.push(toSummary(saved.value))
+    } else if (saved.status === 'recovered') {
+      summaries.push({ ...toSummary(saved.value), storageStatus: 'recovered' })
+    } else if (saved.status === 'unreadable') {
+      summaries.push({
+        id, title: 'Unreadable conversation', createdAt: 0, updatedAt: 0, messageCount: 0,
+        storageStatus: 'unreadable'
+      })
     }
   }
   return summaries.sort((a, b) => b.updatedAt - a.updatedAt)
@@ -63,12 +87,11 @@ export function listSessions(cwd: string): SessionSummary[] {
 
 /** Read one full saved conversation, or null when it doesn't exist / is corrupt. */
 export function readSession(cwd: string, id: string): StoredSession | null {
-  try {
-    const raw = readFileSync(sessionPath(cwd, id), 'utf8')
-    return JSON.parse(raw) as StoredSession
-  } catch {
-    return null
+  const saved = readSavedSession(cwd, id)
+  if (saved.status === 'unreadable') {
+    console.warn(`[history] cannot read ${sessionPath(cwd, id)} (${saved.reason})`)
   }
+  return saved.status === 'ok' || saved.status === 'recovered' ? saved.value : null
 }
 
 /** Persist a conversation, normalizing its metadata (timestamps, message count)
@@ -82,23 +105,23 @@ export function writeSession(cwd: string, session: StoredSession): SessionSummar
     updatedAt: now,
     messageCount: countMessages(session.history)
   }
-  writeFileSync(
-    sessionPath(cwd, session.id),
-    JSON.stringify(normalized, null, 2) + '\n',
-    'utf8'
-  )
+  writeSavedJson(sessionPath(cwd, session.id), normalized, readSavedSession(cwd, session.id))
   return listSessions(cwd)
+}
+
+function removeSessionFiles(cwd: string, id?: string): void {
+  const dir = historyDir(cwd)
+  const files = sessionFiles(dir).filter((file) => id === undefined || file.id === id)
+  // Remove backups before primaries so a failed backup deletion can't make a
+  // conversation reappear as recovered. Also remove interrupted-write temp files.
+  files.sort((a, b) => Number(a.name.endsWith('.json')) - Number(b.name.endsWith('.json')))
+  for (const { name } of files) rmSync(join(dir, name), { force: true })
 }
 
 /** Delete a saved conversation. Missing file is a no-op. Returns the refreshed
  * session list. */
 export function deleteSession(cwd: string, id: string): SessionSummary[] {
-  const path = sessionPath(cwd, id)
-  try {
-    if (existsSync(path)) rmSync(path)
-  } catch {
-    // Ignore; the listing below will still reflect reality.
-  }
+  removeSessionFiles(cwd, sanitizeId(id))
   return listSessions(cwd)
 }
 
@@ -110,19 +133,8 @@ export function renameSession(cwd: string, id: string, title: string): SessionSu
   return writeSession(cwd, session)
 }
 
-/** Delete every saved conversation. Only removes this app's `*.json` session
- * files, so nothing else that might live in the directory is touched. Returns
- * the (now empty) session list. */
+/** Delete every saved conversation, including its backup and temporary copies. */
 export function clearSessions(cwd: string): SessionSummary[] {
-  const dir = historyDir(cwd)
-  if (!existsSync(dir)) return []
-  for (const name of readdirSync(dir)) {
-    if (!name.endsWith('.json')) continue
-    try {
-      rmSync(join(dir, name))
-    } catch {
-      // Ignore a file we couldn't remove; the listing reflects what remains.
-    }
-  }
+  removeSessionFiles(cwd)
   return listSessions(cwd)
 }
