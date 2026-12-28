@@ -24,10 +24,17 @@ saved across app restarts.
 
 Open **Help & preferences** from the main menu for shortcuts, chat text size,
 reduced motion, and the local data folder. Use **Ctrl/Command+Shift+N** for a new
-chat, **Ctrl/Command+Shift+F** to search History, **Escape** to stop, and **Up**
-in an empty composer to recall the last message. Send `/compact` to compact the
-chat or `/model` to open Models. Finished replies offer copy buttons and the
-final reply of a turn shows its timing and tool-use summary.
+chat, **Ctrl/Command+Shift+F** to focus History search, **Escape** to stop, and
+**Up** in an empty, idle composer to browse earlier messages in the current
+chat. With the caret at the end of a recalled message, press **Up** for older
+messages and **Down** for newer ones. Pressing **Down** past the latest message
+returns to the empty composer. Editing a recalled message exits history
+navigation. If your desktop reserves a shortcut, use the **New Session** or
+**History** button instead.
+
+Send `/compact` to compact the chat or `/model` to open Models. Finished replies
+offer copy buttons and the final reply of a turn shows its timing and tool-use
+summary.
 
 Set global instructions and instructions for the chosen Filesystem root in the
 same panel. The agent also reads a root `AGENTS.md` (up to 8 KB); only enable

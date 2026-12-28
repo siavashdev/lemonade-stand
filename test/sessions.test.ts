@@ -162,6 +162,48 @@ describe('session isolation', () => {
   })
 })
 
+describe('composer message recall', () => {
+  const older = { type: 'recall_message', sessionId: 'a', direction: 'older' } as const
+  const newer = { ...older, direction: 'newer' } as const
+
+  it('walks only text messages, stops at the oldest, and clears after the newest', () => {
+    const state = run(
+      initSessions('a'),
+      send('a', 'first prompt'),
+      emit('a', { type: 'assistant_text', text: 'reply' }),
+      emit('a', { type: 'done' }),
+      send('a', 'latest prompt\nwith a second line'),
+      emit('a', { type: 'done' }),
+      send('a', ''),
+      emit('a', { type: 'done' })
+    )
+    expect(reduceSessions(state, newer)).toBe(state)
+
+    const latest = reduceSessions(state, older)
+    expect(latest.byId.a.draft.input).toBe('latest prompt\nwith a second line')
+    const first = reduceSessions(latest, older)
+    expect(first.byId.a.draft.input).toBe('first prompt')
+    expect(reduceSessions(first, older)).toBe(first)
+    const forward = reduceSessions(first, newer)
+    expect(forward.byId.a.draft.input).toBe(latest.byId.a.draft.input)
+    expect(reduceSessions(forward, newer).byId.a.draft.input).toBe('')
+  })
+
+  it('keeps recall in its own chat and resets it when a message is sent', () => {
+    const state = run(twoRunningSessions(), emit('a', { type: 'done' }), emit('b', { type: 'done' }))
+    const recalled = run(state, { type: 'activate', sessionId: 'a' }, older)
+    expect(recalled.byId.a.draft.input).toBe('task A')
+    expect(recalled.byId.b.draft.input).toBe('')
+    const backOnA = run(recalled, { type: 'activate', sessionId: 'b' }, { type: 'activate', sessionId: 'a' })
+    expect(reduceSessions(backOnA, newer).byId.a.draft.input).toBe('')
+
+    const running = reduceSessions(backOnA, send('a', 'new prompt'))
+    expect(reduceSessions(running, older)).toBe(running)
+    const done = reduceSessions(running, emit('a', { type: 'done' }))
+    expect(reduceSessions(done, older).byId.a.draft.input).toBe('new prompt')
+  })
+})
+
 describe('background sessions', () => {
   it('flags a session that finishes while another is on screen, until it is opened', () => {
     const finished = reduceSessions(twoRunningSessions(), emit('a', { type: 'done' }))

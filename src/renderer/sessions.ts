@@ -58,6 +58,8 @@ export interface Draft {
   input: string
   attachments: MessageAttachment[]
   recipeIds: string[]
+  /** Position in the transcript while browsing earlier messages. */
+  recalledEntryIndex?: number
 }
 
 export interface SessionRuntime {
@@ -250,6 +252,7 @@ function restoreQueued(s: SessionRuntime, ids?: string[]): SessionRuntime {
     draft: {
       ...s.draft,
       input: text ? [text, s.draft.input.trim()].filter(Boolean).join('\n\n') : s.draft.input,
+      recalledEntryIndex: text ? undefined : s.draft.recalledEntryIndex,
       attachments: [...back.flatMap((q) => q.attachments ?? []), ...s.draft.attachments]
     }
   }
@@ -467,6 +470,7 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
 export type SessionsAction =
   /** An event from a session's running turn. Unknown sessions are ignored. */
   | { type: 'event'; sessionId: string; event: AgentEvent }
+  | { type: 'recall_message'; sessionId: string; direction: 'older' | 'newer' }
   /** The user sent a message: add it and start the turn. */
   | { type: 'turn_started'; sessionId: string; message: ChatMessage; entry: TranscriptEntry }
   /** The send itself failed (the turn never reported back). */
@@ -514,6 +518,30 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
       if (!s) return state
       return commit(state, applyEvent(s, action.event, action.sessionId === state.activeId))
     }
+    case 'recall_message': {
+      const s = state.byId[action.sessionId]
+      if (!s || s.busy) return state
+      const { input, recalledEntryIndex } = s.draft
+      const older = action.direction === 'older'
+      if (recalledEntryIndex === undefined && (input || !older)) return state
+
+      const step = older ? -1 : 1
+      for (let i = (recalledEntryIndex ?? s.entries.length) + step; i >= 0 && i < s.entries.length; i += step) {
+        const entry = s.entries[i]
+        if (entry.kind === 'user' && entry.text.trim()) {
+          return commit(state, {
+            ...s,
+            draft: { ...s.draft, input: entry.text, recalledEntryIndex: i }
+          })
+        }
+      }
+      // Going forward past the newest message returns to the empty composer.
+      if (older) return state
+      return commit(state, {
+        ...s,
+        draft: { ...s.draft, input: '', recalledEntryIndex: undefined }
+      })
+    }
     case 'turn_started': {
       const s = state.byId[action.sessionId]
       if (!s) return state
@@ -543,7 +571,7 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
       return commit(state, {
         ...s,
         queued: [...s.queued, action.item],
-        draft: { ...s.draft, input: '', attachments: [] }
+        draft: { ...s.draft, input: '', attachments: [], recalledEntryIndex: undefined }
       })
     }
     case 'influence_restored': {

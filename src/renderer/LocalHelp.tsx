@@ -34,7 +34,8 @@ const SHORTCUTS: [string, string[]][] = [
   ['New chat', [MOD_KEY, 'Shift', 'N']],
   ['Search History', [MOD_KEY, 'Shift', 'F']],
   ['Stop the active turn', ['Esc']],
-  ['Recall last message (empty composer)', ['↑']],
+  ['Recall older messages (start with an empty composer)', ['↑']],
+  ['Go to newer messages or clear recalled text', ['↓']],
   ['Free up context', ['/compact']],
   ['Open Models', ['/model']]
 ]

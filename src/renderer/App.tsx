@@ -467,6 +467,7 @@ export function App(): JSX.Element {
   // item dragged from disk also carries its absolute path so the agent's
   // filesystem tools can open it.
   const input = active.draft.input
+  const recalling = active.draft.recalledEntryIndex !== undefined
   const attachments = active.draft.attachments
   const attachedRecipeIds = active.draft.recipeIds
   // Change one session. Anything that runs after an `await` must pass the id of
@@ -478,7 +479,11 @@ export function App(): JSX.Element {
   const setInput = (value: string | ((prev: string) => string), id: string = sessionId): void =>
     patchSession(id, (s) => ({
       ...s,
-      draft: { ...s.draft, input: typeof value === 'function' ? value(s.draft.input) : value }
+      draft: {
+        ...s.draft,
+        input: typeof value === 'function' ? value(s.draft.input) : value,
+        recalledEntryIndex: undefined
+      }
     }))
   const setAttachments = (
     update: (prev: MessageAttachment[]) => MessageAttachment[],
@@ -686,6 +691,7 @@ export function App(): JSX.Element {
     activeIdRef.current = sessionId
   }, [sessionId])
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const historySearchRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   // Whether the transcript follows new output; off while the user reads further up.
   // The ref is what scrolling acts on; the state only shows the jump button.
@@ -1591,8 +1597,8 @@ export function App(): JSX.Element {
   }
 
   // The "/query" being typed, when it matches at least one enabled recipe. Not
-  // offered while the agent is busy, since typing then steers it instead.
-  const slashToken = busy ? null : findSlashToken(input, caret)
+  // offered when steering a busy agent or browsing earlier messages.
+  const slashToken = busy || recalling ? null : findSlashToken(input, caret)
   const slashMatches =
     slashToken && slashToken.start !== slashDismissedAt ? matchRecipes(recipes, slashToken.query) : []
   const slashOpen = slashToken !== null && slashMatches.length > 0
@@ -1715,22 +1721,33 @@ export function App(): JSX.Element {
     .filter(Boolean)
     .join(', ')
 
+  useEffect(() => {
+    function onChatShortcut(event: KeyboardEvent): void {
+      if (
+        event.defaultPrevented || event.isComposing || event.repeat ||
+        !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey
+      ) return
+      const key = event.key.toLowerCase()
+      if (key === 'n' || event.code === 'KeyN') {
+        event.preventDefault()
+        closePanel()
+        newSession()
+      } else if (key === 'f' || event.code === 'KeyF') {
+        event.preventDefault()
+        setActivePanel('history')
+        historySearchRef.current?.focus()
+      }
+    }
+    document.addEventListener('keydown', onChatShortcut)
+    return () => document.removeEventListener('keydown', onChatShortcut)
+  })
+
   return (
     <div
       className={`app chat-size-${textSize}`}
       onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing) return
-        if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey) {
-          const key = event.key.toLowerCase()
-          if (key === 'n') {
-            event.preventDefault()
-            closePanel()
-            newSession()
-          } else if (key === 'f') {
-            event.preventDefault()
-            setActivePanel('history')
-          }
-        } else if (event.key === 'Escape' && !activePanel && (busy || transcribing)) {
+        if (event.key === 'Escape' && !activePanel && (busy || transcribing)) {
           event.preventDefault()
           stop()
         }
@@ -2376,13 +2393,18 @@ export function App(): JSX.Element {
                 setSlashDismissedAt(slashToken.start)
                 return
               }
-              if (e.key === 'ArrowUp' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !input && !busy) {
-                const last = entries.findLast((entry) => entry.kind === 'user')
-                if (last?.kind === 'user' && last.text) {
-                  e.preventDefault()
-                  setInput(last.text)
-                }
-              }
+            }
+            if (
+              (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+              !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
+              !busy && !recording && !transcribing &&
+              (recalling
+                ? e.currentTarget.selectionStart === e.currentTarget.textLength
+                : !input && e.key === 'ArrowUp')
+            ) {
+              e.preventDefault()
+              dispatch({ type: 'recall_message', sessionId, direction: e.key === 'ArrowUp' ? 'older' : 'newer' })
+              return
             }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
@@ -2751,6 +2773,7 @@ export function App(): JSX.Element {
       )}
       {activePanel === 'history' && (
         <History
+          searchRef={historySearchRef}
           sessions={sessions}
           error={historyError}
           activeId={sessionId}
@@ -3404,6 +3427,7 @@ function PourMark({ status }: { status: keyof typeof POUR_MARKS }): JSX.Element 
 }
 
 function History({
+  searchRef,
   sessions,
   error,
   activeId,
@@ -3413,6 +3437,7 @@ function History({
   onClear,
   onClose
 }: {
+  searchRef: React.RefObject<HTMLInputElement | null>
   sessions: SessionSummary[]
   error: string | null
   activeId: string
@@ -3447,6 +3472,7 @@ function History({
         </header>
         <div className="history-search">
           <input
+            ref={searchRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
