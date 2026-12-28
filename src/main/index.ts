@@ -32,7 +32,6 @@ import type {
   McpServerState,
   Napkin,
   OptionValues,
-  PermissionMode,
   Pitcher,
   PitcherEvent,
   PitcherRunResult,
@@ -67,6 +66,7 @@ import { MAX_INSTRUCTION_LENGTH, readProjectNotes } from './agent/local-instruct
 import { needsSecretApproval } from './mcp/secret-paths'
 import { hasJsonFile, writeAtomically } from './json-file'
 import { DEV_DESKTOP_ID, registerDevDesktopEntry } from './linux-desktop'
+import { openFolderOnLinux } from './open-folder'
 import { LemonadeClient } from './lemonade/client'
 import { ServerLogStream } from './lemonade/logs'
 import { MonitorHub } from './lemonade/monitor'
@@ -82,7 +82,7 @@ import {
   type RunHooks
 } from './agent/loop'
 import { RunDeadline } from './agent/deadline'
-import { ToolGrants } from './agent/permissions'
+import { isPermissionMode, ToolGrants } from './agent/permissions'
 import { DEFAULT_SYSTEM_PROMPT, buildEnvironmentBlock } from './agent/prompt'
 import { PromptBroker, TurnRegistry } from './agent/turns'
 import { normalizeInfluenceMode } from './agent/influence'
@@ -255,12 +255,6 @@ debugLog(
 // server in "Ask once per tool" mode). Cleared on restart.
 const toolGrants = new ToolGrants()
 
-// The footer's Permissions menu. In 'allow-all', tool calls are approved and the
-// "keep going past the step limit?" prompt is answered yes, without prompting,
-// regardless of config.requireApproval. The renderer owns the persisted choice
-// and pushes it here on startup and whenever it changes.
-let permissionMode: PermissionMode = 'manual'
-
 // Prompts the agent loops are blocked on, each tagged with the session whose turn
 // is waiting (so cancelling one session never answers another's). The renderer
 // resolves them by id: 'agent:approve' (tool approval), 'agent:continue'
@@ -268,6 +262,8 @@ let permissionMode: PermissionMode = 'manual'
 // question) and 'agent:pitcher-proposal-result' (a create_pitcher proposal the
 // user reviews in a pre-filled editor). A cancelled prompt resolves as declined.
 const pendingApprovals = new PromptBroker<ApprovalDecision>('deny')
+// Explicit prompts are kept separate so switching to Allow all cannot answer them.
+const pendingExplicitApprovals = new PromptBroker<ApprovalDecision>('deny')
 const pendingLimits = new PromptBroker<boolean>(false)
 const pendingNapkinChoices = new PromptBroker<string>('')
 const pendingPitcherProposals = new PromptBroker<{ saved: boolean; name: string }>({
@@ -277,6 +273,7 @@ const pendingPitcherProposals = new PromptBroker<{ saved: boolean; name: string 
 const pendingPlanApprovals = new PromptBroker<RunMode | null>(null)
 const promptBrokers = [
   pendingApprovals,
+  pendingExplicitApprovals,
   pendingLimits,
   pendingNapkinChoices,
   pendingPitcherProposals,
@@ -641,8 +638,8 @@ async function reloadServers(): Promise<void> {
 ipcMain.handle('catalog:list', () => loadCatalog(appPath, bundledConfigPath))
 ipcMain.handle('servers:list', () => serverStates())
 
-// Playful "agent is working" phrases for the thinking indicator.
-ipcMain.handle('agent:thinking-phrases', () => loadThinkingPhrases(appPath))
+// "Agent is working" phrases for the thinking indicator.
+ipcMain.handle('agent:thinking-phrases', () => loadThinkingPhrases(appPath, bundledConfigPath))
 
 ipcMain.handle(
   'servers:configure',
@@ -1103,15 +1100,27 @@ ipcMain.handle('agent:delete-model', async (_event, id: string) => {
 // Renderer's answer to a tool_approval_request. Resolving the stored promise
 // unblocks the agent loop.
 ipcMain.on('agent:approve', (_event, id: string, decision: ApprovalDecision) => {
-  pendingApprovals.answer(id, decision)
+  if (!pendingApprovals.answer(id, decision)) pendingExplicitApprovals.answer(id, decision)
 })
 
 ipcMain.handle('agent:undo-file-change', (_event, token: string) => mcp.undoFileChange(token))
 
-// Set the permission mode. The renderer sends the user's persisted choice on
-// startup and again whenever they change it in the Permissions menu.
-ipcMain.on('agent:set-permission-mode', (_event, mode: PermissionMode) => {
-  permissionMode = mode
+ipcMain.on('agent:set-permission-mode', (event, sessionId: string, mode: unknown) => {
+  if (!isPermissionMode(mode)) {
+    console.warn('[agent] ignored an invalid permission mode')
+    return
+  }
+  const turn = turns.get(sessionId)
+  if (!turn || turn.abort.signal.aborted) return
+  turn.permissionMode = mode
+  if (mode === 'allow-all') {
+    const approvals = pendingApprovals.answerSession(sessionId, 'approve')
+    const limits = pendingLimits.answerSession(sessionId, true)
+    if (approvals || limits) {
+      const update: AgentEvent = { type: 'permission_prompts_answered' }
+      event.sender.send('agent:event', sessionId, update)
+    }
+  }
 })
 
 // Roots of every configured path-based stdio server (e.g. the Filesystem
@@ -1211,8 +1220,12 @@ ipcMain.handle('explorer:open-folder', async (_event, folderPath: string) => {
 
     const target = resolveExplorerTarget(rawPath)
     if (!existsSync(target)) throw new Error(`Path not found: ${target}`)
-    const openError = await shell.openPath(target)
-    if (openError) throw new Error(openError)
+    if (process.platform === 'linux') {
+      await openFolderOnLinux(target)
+    } else {
+      const openError = await shell.openPath(target)
+      if (openError) throw new Error(openError)
+    }
   } catch (err) {
     console.error('[explorer] failed to open folder:', err)
     throw err
@@ -1315,6 +1328,8 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
   if (typeof sessionId !== 'string' || !sessionId) {
     throw new Error('agent:send needs the id of the session the turn belongs to')
   }
+  const permissionMode = options ? options.permissionMode : 'manual'
+  if (!isPermissionMode(permissionMode)) throw new Error('agent:send received an invalid permission mode')
   const tag = sessionTag(sessionId)
   // Sessions run independently, so only a turn of *this* session can be stale. One
   // still registered here has lost its owner (the renderer only sends when the
@@ -1389,15 +1404,18 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
     if (root && await needsSecretApproval(root, args)) {
       if (turn.abort.signal.aborted) return false
       const id = randomUUID()
-      const answer = pendingApprovals.ask(id, sessionId)
+      const answer = pendingExplicitApprovals.ask(id, sessionId)
       send({ type: 'tool_approval_request', id, server, tool, args, explicit: true })
       return (await answer) === 'approve'
     }
-    if (!config.requireApproval || toolGrants.allows(sessionId, permissionMode, call)) return true
+    if (!config.requireApproval || toolGrants.allows(sessionId, turn.permissionMode, call)) return true
     const filePreview = await mcp.previewFileMutation(qualified, args)
     if (turn.abort.signal.aborted) {
       if (filePreview) mcp.discardFilePreview(filePreview.id)
       return false
+    }
+    if (turn.permissionMode === 'allow-all') {
+      return { allowed: true, ...(filePreview ? { filePreviewId: filePreview.id } : {}) }
     }
     const id = randomUUID()
     const answer = pendingApprovals.ask(id, sessionId)
@@ -1423,7 +1441,7 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
   // step budget and await the user's choice to keep going or stop. Allow all
   // keeps going without asking (the Stop button still halts the run).
   const onLimit: ContinueFn = (steps) => {
-    if (permissionMode === 'allow-all') return Promise.resolve(true)
+    if (turn.permissionMode === 'allow-all') return Promise.resolve(true)
     const id = randomUUID()
     const answer = pendingLimits.ask(id, sessionId)
     send({ type: 'step_limit_request', id, steps })
@@ -1457,7 +1475,7 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
     return answer
   }
 
-  const { turn } = turns.begin(sessionId)
+  const { turn } = turns.begin(sessionId, permissionMode)
   const releaseBusy = busy.begin()
   try {
     await agent.run(
@@ -1867,7 +1885,8 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
   try {
     writeSession(appPath, {
       id: sessionId,
-      title: `${stopped ? '⏹️' : failed ? '⚠️' : '🥤'} ${p.name}`,
+      title: p.name,
+      pourStatus: stopped ? 'stopped' : failed ? 'error' : 'ok',
       createdAt: now,
       updatedAt: now,
       messageCount: 2,

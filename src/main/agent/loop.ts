@@ -2606,7 +2606,7 @@ export class Agent {
         const napkin: Napkin = {
           title: `Files saved to ${folderPath.split(/[\\\\/]/).pop()}`,
           kind: 'markdown',
-          content: `📂 **Saved to:** ${folderPath}\n\nClick the folder icon in the napkin header to open this location in explorer.`,
+          content: `**Saved to:** ${folderPath}\n\nClick the folder icon in the napkin header to open this location in explorer.`,
           folderPath
         }
         emit({ type: 'napkin_show', napkin })

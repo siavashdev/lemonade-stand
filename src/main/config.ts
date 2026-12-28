@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type {
@@ -259,11 +260,13 @@ export function writeSettings(cwd: string, settings: AppSettings): void {
 
 // Fallback used when config/phrases.json is missing or malformed, so the
 // "agent is working" indicator always has something to say.
-const DEFAULT_PHRASES = ['Squeezing the lemons', 'Stirring the lemonade']
+const DEFAULT_PHRASES = ['Thinking it through', 'Planning the next step']
 
-/** Playful "agent is working" phrases shown while a turn is in flight. Reads
- * the VS Code-style `chat.agent.thinking.phrases` block from phrases.json. */
-export function loadThinkingPhrases(cwd: string): string[] {
+// SHA-256 of the phrase list shipped up to v1.0. Packaged builds copy
+// phrases.json once, so an upgrade still holds it unless the user edited it.
+const RETIRED_PHRASES_HASH = '608a479c687e61ab8e99acb4a6dbfae6818b4ea1e9e50259bb4ec02b0c5fa12a'
+
+function readPhrases(cwd: string): string[] {
   try {
     const raw = readFileSync(resolve(cwd, PHRASES_FILE), 'utf8')
     const parsed = JSON.parse(raw) as {
@@ -274,6 +277,15 @@ export function loadThinkingPhrases(cwd: string): string[] {
   } catch {
     return DEFAULT_PHRASES
   }
+}
+
+/** "Agent is working" phrases shown while a turn is in flight. Reads the VS
+ * Code-style `chat.agent.thinking.phrases` block from phrases.json, using the
+ * bundled list instead of an unedited copy of the retired one. */
+export function loadThinkingPhrases(cwd: string, bundled = cwd): string[] {
+  const phrases = readPhrases(cwd)
+  const hash = createHash('sha256').update(JSON.stringify(phrases)).digest('hex')
+  return hash === RETIRED_PHRASES_HASH ? readPhrases(bundled) : phrases
 }
 
 /** Read one server-config file's `servers` array; null when the file is absent. */

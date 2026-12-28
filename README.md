@@ -19,7 +19,9 @@
 </p>
 
 A desktop **MCP client / agent host** that drives local models served by
-[Lemonade](https://github.com/lemonade-sdk/lemonade) (`lemond`).
+[Lemonade](https://github.com/lemonade-sdk/lemonade) (`lemond`). Lemonade Stand
+is an independent project, not affiliated with or endorsed by the Lemonade
+project.
 
 - **Main process (Node)**: runs the agent tool-calling loop, connects to MCP
   servers (stdio + Streamable HTTP), and talks to `lemond`.

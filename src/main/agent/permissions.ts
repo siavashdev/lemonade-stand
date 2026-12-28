@@ -4,6 +4,10 @@
 
 import type { ApprovalDecision, PermissionMode } from '../../shared/types'
 
+export function isPermissionMode(mode: unknown): mode is PermissionMode {
+  return mode === 'manual' || mode === 'ask-per-tool' || mode === 'allow-all'
+}
+
 interface ToolRef {
   /** The Pantry server that provides the function. */
   server: string

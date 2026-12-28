@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
+import { XMarkIcon } from './icons'
 
 interface Props {
   onClose: () => void
@@ -10,12 +11,63 @@ interface Props {
   updateChecks: boolean
   setUpdateChecks: (enabled: boolean) => void
   releaseStatus: { update?: string; error?: string }
+  onOpenModels: () => void
+  onOpenPantry: () => void
+}
+
+const TABS = [
+  ['start', 'Start'],
+  ['preferences', 'Preferences'],
+  ['instructions', 'Instructions'],
+  ['data', 'Data & updates']
+] as const
+
+const TEXT_SIZES = [
+  [16, 'Default'],
+  [18, 'Large'],
+  [20, 'Extra large']
+] as const
+
+const MOD_KEY = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'
+
+const SHORTCUTS: [string, string[]][] = [
+  ['New chat', [MOD_KEY, 'Shift', 'N']],
+  ['Search History', [MOD_KEY, 'Shift', 'F']],
+  ['Stop the active turn', ['Esc']],
+  ['Recall last message (empty composer)', ['↑']],
+  ['Free up context', ['/compact']],
+  ['Open Models', ['/model']]
+]
+
+function Switch(props: {
+  label: string
+  hint: string
+  checked: boolean
+  onChange: (checked: boolean) => void
+}): JSX.Element {
+  return (
+    <label className="help-row">
+      <span>
+        {props.label}
+        <small>{props.hint}</small>
+      </span>
+      <input
+        type="checkbox"
+        role="switch"
+        className="switch"
+        checked={props.checked}
+        onChange={(e) => props.onChange(e.target.checked)}
+      />
+    </label>
+  )
 }
 
 export function LocalHelp(props: Props): JSX.Element {
+  const [tab, setTab] = useState<(typeof TABS)[number][0]>('start')
   const [folder, setFolder] = useState('')
   const [instructions, setInstructions] = useState<Awaited<ReturnType<typeof window.api.getInstructions>>>()
   const [status, setStatus] = useState('')
+  const [releaseError, setReleaseError] = useState('')
   const [saving, setSaving] = useState(false)
   useEffect(() => {
     let active = true
@@ -42,58 +94,156 @@ export function LocalHelp(props: Props): JSX.Element {
   }
   return (
     <div className="pantry-overlay" onClick={props.onClose}>
-      <aside className="pantry local-help" role="dialog" aria-modal="true" aria-label="Help and preferences" onClick={(e) => e.stopPropagation()}>
+      <aside className="pantry" role="dialog" aria-modal="true" aria-label="Help and preferences" onClick={(e) => e.stopPropagation()}>
         <header className="pantry-head">
           <h2>Help &amp; preferences</h2>
-          <button className="pantry-close" onClick={props.onClose} aria-label="Close" autoFocus>×</button>
+          <button className="pantry-close" onClick={props.onClose} aria-label="Close" autoFocus><XMarkIcon /></button>
         </header>
-        <div className="local-help-body">
-          <section>
-            <h3>Getting started</h3>
-            <ol>
-              <li>Connect to Lemonade and choose a downloaded chat model in Models.</li>
-              <li>Enable tools in the Pantry. For file tasks, choose a folder the agent may access.</li>
-              <li>Try a starter prompt. Review approval cards before letting a tool make changes.</li>
-            </ol>
-            <p>Use Ctrl or Command + Shift + N for a new chat, + Shift + F for History search, and Escape to stop an active turn. Up Arrow recalls your last message from an empty composer. Type <code>/compact</code> to free context or <code>/model</code> to open Models.</p>
-          </section>
-          <section>
-            <h3>Display</h3>
-            <label>Chat text size{' '}
-              <select value={props.textSize} onChange={(e) => props.setTextSize(Number(e.target.value))}>
-                <option value={16}>Default</option><option value={18}>Large</option><option value={20}>Extra large</option>
-              </select>
-            </label>
-            <label><input type="checkbox" checked={props.reducedMotion} onChange={(e) => props.setReducedMotion(e.target.checked)} /> Reduce motion (also follows your system setting)</label>
-          </section>
-          <section>
-            <h3>Agent instructions</h3>
-            {instructions && (
-              <>
-                <label>Global instructions<textarea rows={4} maxLength={8000} disabled={saving} value={instructions.global}
-                  onChange={(e) => setInstructions({ ...instructions, global: e.target.value })} /></label>
-                {instructions.root ? (
-                  <label>Project instructions for <code>{instructions.root}</code><textarea rows={4} maxLength={8000} disabled={saving} value={instructions.project}
-                    onChange={(e) => setInstructions({ ...instructions, project: e.target.value })} /></label>
-                ) : <p>Enable Filesystem and choose a folder to add project instructions.</p>}
-                <p>The agent also reads an <code>AGENTS.md</code> at the project's root, if present. Only use folders you trust.</p>
-                <button className="continue-chip" disabled={saving} onClick={() => void save()}>Save instructions</button>
-              </>
-            )}
-            {status && <p role="status">{status}</p>}
-          </section>
-          <section>
-            <h3>Where your data lives</h3>
-            <p>Chats, preferences, and recipes are stored on this computer. Filesystem tools use the folder you choose in the Pantry.</p>
-            {folder && <p>App data folder: <code>{folder}</code></p>}
-          </section>
-          <section>
-            <h3>Updates</h3>
-            <label><input type="checkbox" checked={props.updateChecks} onChange={(e) => props.setUpdateChecks(e.target.checked)} /> Check GitHub for a new version on startup (off by default; sends no chat or project data)</label>
-            {props.releaseStatus.error && <p role="status">Could not check for updates: {props.releaseStatus.error}</p>}
-            {props.releaseStatus.update && <p role="status">Version {props.releaseStatus.update} is available.</p>}
-            <button className="continue-chip" onClick={() => void window.api.openReleases().catch((error) => setStatus(String(error)))}>Open release page</button>
-          </section>
+        <div className="models-tabs" role="tablist" aria-label="Help and preferences sections">
+          {TABS.map(([id, label]) => (
+            <button
+              key={id}
+              className={`models-tab ${tab === id ? 'on' : ''}`}
+              role="tab"
+              aria-selected={tab === id}
+              onClick={() => setTab(id)}
+            >
+              {label}
+              {id === 'data' && props.releaseStatus.update && ' •'}
+            </button>
+          ))}
+        </div>
+        <div className="help-body" role="tabpanel">
+          {tab === 'start' && (
+            <>
+              <h3 className="pantry-section">Getting started</h3>
+              <ol className="help-card help-steps">
+                <li className="help-row">
+                  <span>
+                    Choose a model
+                    <small>Connect to Lemonade and pick a downloaded chat model.</small>
+                  </span>
+                  <button className="help-btn" onClick={props.onOpenModels}>Models</button>
+                </li>
+                <li className="help-row">
+                  <span>
+                    Enable tools
+                    <small>For file tasks, choose a folder the agent may access.</small>
+                  </span>
+                  <button className="help-btn" onClick={props.onOpenPantry}>Pantry</button>
+                </li>
+                <li className="help-row">
+                  <span>
+                    Try a task
+                    <small>Review approval cards before a tool makes changes.</small>
+                  </span>
+                </li>
+              </ol>
+              <h3 className="pantry-section">Shortcuts</h3>
+              <div className="help-card">
+                {SHORTCUTS.map(([name, keys]) => (
+                  <div className="help-row" key={name}>
+                    <span>{name}</span>
+                    <span className="help-keys">
+                      {keys.map((key) => <kbd key={key}>{key}</kbd>)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+          {tab === 'preferences' && (
+            <>
+              <h3 className="pantry-section">Display</h3>
+              <div className="help-card">
+                <div className="help-row">
+                  <span>Chat text size</span>
+                  <span className="help-seg" role="group" aria-label="Chat text size">
+                    {TEXT_SIZES.map(([size, label]) => (
+                      <button
+                        key={size}
+                        className={props.textSize === size ? 'on' : ''}
+                        aria-pressed={props.textSize === size}
+                        onClick={() => props.setTextSize(size)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </span>
+                </div>
+                <Switch
+                  label="Reduce motion"
+                  hint="Also follows your system setting."
+                  checked={props.reducedMotion}
+                  onChange={props.setReducedMotion}
+                />
+              </div>
+            </>
+          )}
+          {tab === 'instructions' && (
+            <>
+              <h3 className="pantry-section">Agent instructions</h3>
+              {instructions && (
+                <>
+                  <label className="help-field">
+                    Global
+                    <small>Applies to every chat.</small>
+                    <textarea rows={6} maxLength={8000} disabled={saving} value={instructions.global}
+                      placeholder="For example: keep answers short and use metric units."
+                      onChange={(e) => setInstructions({ ...instructions, global: e.target.value })} />
+                  </label>
+                  {instructions.root ? (
+                    <label className="help-field">
+                      This project
+                      <small><code>{instructions.root}</code></small>
+                      <textarea rows={6} maxLength={8000} disabled={saving} value={instructions.project}
+                        placeholder="For example: run the tests before saying you're done."
+                        onChange={(e) => setInstructions({ ...instructions, project: e.target.value })} />
+                    </label>
+                  ) : <p className="help-note">Enable Filesystem and choose a folder to add project instructions.</p>}
+                  <div className="help-save">
+                    <p className="help-note">The agent also reads an <code>AGENTS.md</code> at the project&apos;s root, if present. Only use folders you trust.</p>
+                    <button className="help-btn primary" disabled={saving} onClick={() => void save()}>Save</button>
+                  </div>
+                </>
+              )}
+              {status && <p className="help-note" role="status">{status}</p>}
+            </>
+          )}
+          {tab === 'data' && (
+            <>
+              <h3 className="pantry-section">Updates</h3>
+              <div className="help-card">
+                <Switch
+                  label="Check for new versions on startup"
+                  hint="Asks GitHub only. Sends no chat or project data."
+                  checked={props.updateChecks}
+                  onChange={props.setUpdateChecks}
+                />
+                <div className="help-row">
+                  <span>
+                    Release notes and downloads
+                    {props.releaseStatus.update && <small role="status">Version {props.releaseStatus.update} is available.</small>}
+                    {props.releaseStatus.error && <small role="status">Could not check for updates: {props.releaseStatus.error}</small>}
+                    {releaseError && <small role="status">{releaseError}</small>}
+                  </span>
+                  <button className="help-btn" onClick={() => void window.api.openReleases().catch((error) => setReleaseError(String(error)))}>
+                    Open release page
+                  </button>
+                </div>
+              </div>
+              <h3 className="pantry-section">Your data</h3>
+              <div className="help-card">
+                <div className="help-row">
+                  <span>
+                    Stored on this computer
+                    <small>Chats, preferences and recipes. Filesystem tools use the folder you choose in the Pantry.</small>
+                    {folder && <small><code>{folder}</code></small>}
+                  </span>
+                </div>
+              </div>
+            </>
+          )}
         </div>
       </aside>
     </div>

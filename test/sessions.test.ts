@@ -75,6 +75,7 @@ const everyEvent: AgentEvent[] = [
   { type: 'context_usage', breakdown: { usedTokens: 1 } as unknown as ContextBreakdown },
   { type: 'tool_approval_request', id: 'ap', server: 's', tool: 't', args: {} },
   { type: 'step_limit_request', id: 'sl', steps: 20 },
+  { type: 'permission_prompts_answered' },
   { type: 'context_warning', estimatedTokens: 9, contextSize: 10, reserve: 1, overflow: false },
   { type: 'history_compacted', messages: [{ role: 'user', content: 'summary' }] },
   { type: 'history_sync', messages: [{ role: 'user', content: 'synced' }] },
@@ -207,17 +208,22 @@ describe('background sessions', () => {
     expect(sessionStatus(state.byId.a)).toBe('unseen')
   })
 
-  it('answers the approvals and step limits of every session when permissions open up', () => {
+  it("clears only that chat's ordinary approval and step-limit prompts when permissions open up", () => {
+    const approval = { type: 'tool_approval_request', id: 'ap1', server: 's', tool: 't', args: {} } as const
+    const limit = { type: 'step_limit_request', id: 'sl1', steps: 5 } as const
     const state = run(
       twoRunningSessions(),
-      emit('a', { type: 'tool_approval_request', id: 'ap1', server: 's', tool: 't', args: {} }),
-      emit('b', { type: 'step_limit_request', id: 'sl1', steps: 5 }),
-      { type: 'prompts_answered' }
+      emit('a', approval),
+      emit('a', limit),
+      emit('a', { ...approval, id: 'secret', explicit: true }),
+      emit('b', { ...approval, id: 'ap2' }),
+      emit('b', { ...limit, id: 'sl2' })
     )
+    const answered = reduceSessions(state, emit('a', { type: 'permission_prompts_answered' }))
 
-    expect(state.byId.a.approvals).toEqual([])
-    expect(state.byId.b.stepLimit).toBeNull()
-    expect(state.byId.a.busy && state.byId.b.busy).toBe(true)
+    expect(answered.byId.a.approvals.map((p) => p.id)).toEqual(['secret'])
+    expect(answered.byId.a.stepLimit).toBeNull()
+    expect(answered.byId.b).toBe(state.byId.b)
   })
 })
 
@@ -283,16 +289,6 @@ describe('influence', () => {
 })
 
 describe('turn lifecycle', () => {
-  it('never clears explicit secret prompts when switching to Allow all', () => {
-    const state = run(
-      twoRunningSessions(),
-      emit('a', { type: 'tool_approval_request', id: 'secret', server: 'filesystem', tool: 'read_file', args: {}, explicit: true }),
-      emit('a', { type: 'tool_approval_request', id: 'normal', server: 'filesystem', tool: 'read_file', args: {} }),
-      { type: 'prompts_answered' }
-    )
-    expect(state.byId.a.approvals.map((approval) => approval.id)).toEqual(['secret'])
-  })
-
   it('stores statistics on the latest completed reply of that turn only', () => {
     const stats = { durationMs: 1200, steps: 1, toolCalls: 2, modelRetries: 3, toolFailures: 0, compactions: 0 }
     const state = run(
@@ -572,6 +568,11 @@ describe('a reopened chat', () => {
     expect(saved).toMatchObject({ mode: 'plan', plan: { steps, status: 'paused' } })
   })
 
+  it('keeps marking a Pitcher run when it is saved again', () => {
+    expect(toStoredSession(open(stored({ pourStatus: 'error' })))).toHaveProperty('pourStatus', 'error')
+    expect(toStoredSession(open(stored({})))).not.toHaveProperty('pourStatus')
+  })
+
   it('reads the plan an older version pinned, but not one that was discarded', () => {
     expect(open(stored({}))).toMatchObject({ mode: 'check-in', plan: { steps, status: 'paused' } })
     expect(open(stored({ plan: null })).plan).toBeNull()
@@ -579,6 +580,24 @@ describe('a reopened chat', () => {
 })
 
 describe('switching sessions', () => {
+  it('starts fresh in Manual without changing the existing chat or persisting its mode', () => {
+    const state = run(
+      initSessions('a'),
+      { type: 'update', sessionId: 'a', update: (s) => ({ ...s, permissionMode: 'allow-all' }) },
+      { type: 'create', sessionId: 'b' }
+    )
+    expect(state.byId.b.permissionMode).toBe('manual')
+
+    const saved = toStoredSession(state.byId.a)
+    const switched = reduceSessions(state, { type: 'open', session: saved })
+    expect(switched.byId[switched.activeId].permissionMode).toBe('allow-all')
+    expect(saved).not.toHaveProperty('permissionMode')
+
+    const restarted = initSessions('c')
+    expect(restarted.byId.c.permissionMode).toBe('manual')
+    expect(reduceSessions(restarted, { type: 'open', session: saved }).byId.a.permissionMode).toBe('manual')
+  })
+
   it('creating or opening a session does not stop or reset the others', () => {
     const state = twoRunningSessions()
     const stored: StoredSession = {

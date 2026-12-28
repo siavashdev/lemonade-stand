@@ -85,6 +85,7 @@ export interface SavedPlan {
 /** What a turn is sent with, besides the messages. */
 export interface TurnOptions {
   mode: AgentMode
+  permissionMode: PermissionMode
   plan: SavedPlan | null
 }
 
@@ -389,6 +390,8 @@ export interface SessionSummary {
   /** Number of model-facing messages, for a rough size hint in the list. */
   messageCount: number
   storageStatus?: 'recovered' | 'unreadable'
+  /** Set on a conversation saved by a Pitcher run: how the pour ended. */
+  pourStatus?: 'ok' | 'error' | 'stopped'
 }
 
 /** A fully persisted conversation: both what the model sees (`history`) and what
@@ -559,6 +562,8 @@ export type AgentEvent =
   // awaiting the user's choice; the renderer must call respondStepLimit(id, ...)
   // to either grant another budget or stop.
   | { type: 'step_limit_request'; id: string; steps: number }
+  // Switching to Allow all answered this turn's ordinary approval and limit prompts.
+  | { type: 'permission_prompts_answered' }
   // Main is blocked awaiting a decision; renderer must call respondApproval(id, ...).
   | {
       type: 'tool_approval_request'
@@ -764,10 +769,8 @@ export interface RendererApi {
   respondApproval(id: string, decision: ApprovalDecision): void
   /** Undo a supported filesystem write/edit made during this app session. */
   undoFileChange(token: string): Promise<void>
-  /** Set the permission mode. In 'allow-all' every tool call is approved, and the
-   * agent keeps going past its step limit, without prompting. The renderer owns
-   * the persisted choice and re-sends it on startup. */
-  setPermissionMode(mode: PermissionMode): void
+  /** Change a running turn's permission mode without affecting other chats. */
+  setPermissionMode(sessionId: string, mode: PermissionMode): void
   /** Answer a pending `step_limit_request`: true to let the agent keep going
    * for another budget, false to stop it. */
   respondStepLimit(id: string, cont: boolean): void

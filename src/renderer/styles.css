@@ -1188,6 +1188,29 @@ body {
   text-overflow: ellipsis;
 }
 
+.statusbar-compact {
+  display: none;
+}
+
+/* Compact footer for smaller windows, so it stays on one row: drop the words
+   an icon or dot already conveys, and swap in the shortened model name (the
+   button's tooltip has it in full). */
+@media (max-width: 1279px) {
+  .statusbar,
+  .statusbar .statusbar-right {
+    gap: 6px;
+  }
+
+  .statusbar-optional,
+  .statusbar .monitor-spark {
+    display: none;
+  }
+
+  .statusbar-compact {
+    display: inline;
+  }
+}
+
 .statusbar-item,
 .permissions-control,
 .statusbar-right {
@@ -1509,9 +1532,18 @@ body {
 .empty {
   color: var(--muted);
   margin: auto;
-  max-width: 420px;
+  width: 100%;
+  max-width: 620px;
   text-align: center;
   line-height: 1.5;
+}
+
+.empty h1 {
+  margin: 0 0 22px;
+  color: var(--text);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .empty code {
@@ -1565,8 +1597,7 @@ body {
 .chat-size-20 .transcript .bubble,
 .chat-size-20 .composer textarea { font-size: 20px; }
 
-.reply-footer,
-.starter-tasks {
+.reply-footer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1576,11 +1607,261 @@ body {
   font-size: 12px;
 }
 
-.local-help-body { overflow: auto; padding: 0 20px 20px; }
-.local-help-body section { margin-bottom: 20px; }
-.local-help-body label { display: block; margin: 8px 0; }
-.local-help-body textarea { display: block; width: 100%; margin-top: 4px; }
-.local-help-body code { overflow-wrap: anywhere; }
+.starter-tasks {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.starter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.starter-chip svg {
+  font-size: 16px;
+  color: var(--muted);
+}
+
+.starter-chip:hover {
+  border-color: var(--accent);
+}
+
+.starter-chip:hover svg {
+  color: var(--accent);
+}
+
+.starter-chip:focus-visible {
+  outline: 2px solid var(--accent-glow);
+  outline-offset: 2px;
+}
+
+/* Help & preferences panel: tabbed, with settings grouped into cards. */
+.help-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 16px 18px;
+}
+
+.help-body .pantry-section {
+  margin: 16px 0 7px;
+  font-weight: 500;
+}
+
+.help-card {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.help-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 13px;
+}
+
+.help-row + .help-row {
+  border-top: 1px solid var(--border);
+}
+
+.help-row > span:first-child {
+  min-width: 0;
+}
+
+.help-body small {
+  display: block;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.help-body code {
+  overflow-wrap: anywhere;
+}
+
+.help-steps {
+  counter-reset: step;
+}
+
+.help-steps li::before {
+  counter-increment: step;
+  content: counter(step);
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--accent);
+  border-radius: 50%;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.help-steps li > span {
+  flex: 1;
+}
+
+.help-keys {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+}
+
+.help-keys kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+
+.help-btn {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 5px 12px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.help-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.help-btn.primary {
+  background: var(--accent-fill);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+
+.help-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.help-seg {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px;
+}
+
+.help-seg button {
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.help-seg button.on {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.switch {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--border);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  transition: left 0.15s ease;
+}
+
+.switch:checked {
+  background: var(--accent);
+}
+
+.switch:checked::after {
+  left: 17px;
+}
+
+.help-btn:focus-visible,
+.help-seg button:focus-visible,
+.switch:focus-visible {
+  outline: 2px solid var(--accent-glow);
+  outline-offset: 2px;
+}
+
+.help-field {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.help-field textarea {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  resize: vertical;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.help-field textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.help-save {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.help-note {
+  color: var(--muted);
+  font-size: 11.5px;
+}
 
 :root[data-reduce-motion] *, :root[data-reduce-motion] *::before, :root[data-reduce-motion] *::after {
   animation-duration: 0.001ms !important;
@@ -1589,7 +1870,7 @@ body {
   scroll-behavior: auto !important;
 }
 
-:root[data-reduce-motion] .thinking-lemon { animation: none !important; }
+:root[data-reduce-motion] .thinking-mark * { animation: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -1598,7 +1879,7 @@ body {
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
-  .thinking-lemon { animation: none !important; }
+  .thinking-mark * { animation: none !important; }
 }
 
 .chat-markdown p:first-child,
@@ -2027,6 +2308,9 @@ body {
 
 /* On the tinted bar the quiet pill would read as disabled. */
 .plan-bar-actions .continue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text);
   border-color: var(--muted);
 }
@@ -2236,30 +2520,74 @@ body {
   font-size: 13px;
 }
 
-/* The lemon squeezes once, then holds still for the rest of the cycle so the
-   phrase stays readable. When the animation ends the renderer swaps in the next
-   phrase and remounts the lemon, restarting this in sync with the text. */
-.thinking-lemon {
-  display: inline-block;
-  font-size: 16px;
-  line-height: 1;
-  transform-origin: center;
-  animation: thinking-squeeze 1.5s ease-in-out 1;
+/* The L and then the S draw themselves under the awning, hold, and fade. When
+   the fade ends the renderer swaps in the next phrase and remounts the mark,
+   restarting this in sync with the text. */
+.thinking-mark {
+  flex: none;
+  width: 18px;
+  height: 16px;
 }
 
-@keyframes thinking-squeeze {
+.thinking-mark path {
+  stroke: var(--text);
+}
+
+.thinking-mark .monogram-awning {
+  stroke: var(--accent);
+}
+
+.thinking-mark .monogram-letters {
+  animation: monogram-fade 2.2s ease-in-out both;
+}
+
+/* A dash as long as the path: without the animation the letters show whole. */
+.thinking-mark .monogram-letters path {
+  stroke-dasharray: 100 200;
+}
+
+.thinking-mark .monogram-l {
+  animation: monogram-draw-l 2.2s ease-in-out both;
+}
+
+.thinking-mark .monogram-s {
+  animation: monogram-draw-s 2.2s ease-in-out both;
+}
+
+@keyframes monogram-fade {
+  0%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes monogram-draw-l {
   0% {
-    transform: scale(1, 1);
-  }
-  12% {
-    transform: scale(1.18, 0.72);
-  }
-  20% {
-    transform: scale(0.9, 1.1);
+    stroke-dashoffset: 100;
   }
   30%,
   100% {
-    transform: scale(1, 1);
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Hidden until the L is done, so its round cap doesn't show as a stray dot. */
+@keyframes monogram-draw-s {
+  0%,
+  28% {
+    stroke-dashoffset: 100;
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  65%,
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
   }
 }
 
@@ -2334,6 +2662,9 @@ body {
 }
 
 .approval-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: none;
   border-radius: 6px;
   padding: 6px 12px;
@@ -2434,14 +2765,10 @@ body {
 .composer button.send-btn.influence-btn {
   width: 36px;
   height: 36px;
-  font-size: 16px;
+  font-size: 18px;
 }
 
-.composer button.send-btn.influence-btn .send-lemon {
-  font-size: 16px;
-}
-
-/* Hold the influence lemon to reveal "Queue until done". */
+/* Hold the influence button to reveal "Queue until done". */
 .influence-wrap {
   position: relative;
   display: inline-flex;
@@ -2610,7 +2937,8 @@ body {
   border-radius: 999px;
   background: var(--send-bg);
   border: 1px solid color-mix(in srgb, var(--accent-ink) 55%, transparent);
-  font-size: 20px;
+  color: var(--text);
+  font-size: 22px;
   line-height: 1;
   display: flex;
   align-items: center;
@@ -2628,7 +2956,7 @@ body {
   transform: scale(0.94);
 }
 
-/* While the agent is working (or audio is being transcribed) the send lemon
+/* While the agent is working (or audio is being transcribed) the send button
    becomes a stop button so the user can halt and start a fresh request. A
    spinning accent arc rings the button to signal "working", while the stop
    glyph stays at full strength so it clearly reads as enabled and clickable. */
@@ -2668,49 +2996,13 @@ body {
   }
 }
 
-.send-lemon {
-  display: inline-block;
-  font-size: 22px;
-  line-height: 1;
-}
-
-/* While waiting for a reply the lemon stays visible but greyed out and
-   animated (spin + squeeze) instead of disappearing. */
-.send-lemon.waiting {
-  opacity: 0.45;
-  filter: grayscale(0.7);
-  transform-origin: center;
-  animation:
-    send-lemon-spin 1.4s linear infinite,
-    send-lemon-squeeze 0.9s ease-in-out infinite;
-}
-
-@keyframes send-lemon-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes send-lemon-squeeze {
-  0%,
-  100% {
-    transform: scale(1, 1);
-  }
-  45% {
-    transform: scale(1.18, 0.72);
-  }
-  60% {
-    transform: scale(0.9, 1.1);
-  }
-}
-
 .composer button:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
 /* Microphone / dictation button , sits between the textarea and the send
-   lemon. Circular to match the send button, but understated until active. */
+   button. Circular to match it, but understated until active. */
 .composer button.mic-btn {
   flex: 0 0 auto;
   width: 33px;
@@ -2825,6 +3117,41 @@ body {
 
 .pantry-close:hover {
   border-color: #e05a5a;
+  color: #e05a5a;
+}
+
+/* Outline icons standing in for text glyphs: sit on the text's baseline, and
+   centre in icon-only buttons. */
+.context-size svg,
+.badge svg,
+.filter-chip svg,
+.napkin-copy svg,
+.jump-latest svg,
+.statusbar-tag svg,
+.card-link svg {
+  vertical-align: -0.125em;
+}
+
+.pantry-close,
+.loaded-pop-x,
+.context-editor-close,
+.attachment-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.context-max-icon,
+.plan-bar-caret {
+  display: inline-flex;
+}
+
+.pour-mark {
+  display: inline-block;
+  margin-right: 6px;
+}
+
+.pour-mark.error {
   color: #e05a5a;
 }
 
@@ -3086,6 +3413,7 @@ body {
   border-bottom: 2px solid transparent;
   color: var(--muted);
   padding: 10px 0 8px;
+  font-family: inherit;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;

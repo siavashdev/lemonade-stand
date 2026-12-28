@@ -7,6 +7,7 @@ import {
   defaultOptions,
   loadCatalog,
   loadConfig,
+  loadThinkingPhrases,
   optionsForServer,
   readServers,
   readSettings,
@@ -234,6 +235,38 @@ describe('loadCatalog merge (bundled vs. per-user copy)', () => {
     ])
     const emptyBundle = mkdtempSync(join(tmpdir(), 'lemonade-empty-'))
     expect(loadCatalog(userDir, emptyBundle).map((e) => e.id)).toEqual(['sqlite'])
+  })
+})
+
+describe('thinking phrases', () => {
+  let dir: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lemonade-phrases-'))
+    mkdirSync(join(dir, 'config'))
+  })
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  function save(phrases: string[]): void {
+    writeFileSync(
+      join(dir, 'config', 'phrases.json'),
+      JSON.stringify({ 'chat.agent.thinking.phrases': { phrases } }, null, 2)
+    )
+  }
+
+  const retired: string[] = JSON.parse(readFileSync(join(ROOT, 'test', 'phrases-v1.0.json'), 'utf8'))
+
+  it('replaces an unedited v1.0 copy with the bundled list, but keeps an edited one', () => {
+    save(retired)
+    expect(loadThinkingPhrases(dir, ROOT)).toEqual(loadThinkingPhrases(ROOT))
+    expect(loadThinkingPhrases(dir, ROOT)).not.toContain(retired[0])
+
+    const edited = [...retired, 'My own phrase']
+    save(edited)
+    expect(loadThinkingPhrases(dir, ROOT)).toEqual(edited)
   })
 })
 

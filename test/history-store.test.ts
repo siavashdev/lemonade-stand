@@ -63,6 +63,21 @@ describe('saved conversation list', () => {
     expect(listSessions(dir)[0].messageCount).toBe(3)
   })
 
+  it('turns the emoji an older Pitcher run put in its title into a status', () => {
+    writeRaw('pour.json', { ...stored(2), id: 'pour', title: '⚠️ Morning report' })
+
+    expect(readSession(dir, 'pour')).toMatchObject({ title: 'Morning report', pourStatus: 'error' })
+    expect(listSessions(dir)[0]).toMatchObject({ title: 'Morning report', pourStatus: 'error' })
+  })
+
+  it('leaves the emoji on a chat whose first message the user started with it', () => {
+    const typed: ChatMessage[] = [{ role: 'user', content: '⚠️ Build failed' }]
+    writeRaw('typed.json', { ...stored(1), id: 'typed', title: '⚠️ Build failed', history: typed })
+
+    expect(readSession(dir, 'typed')?.title).toBe('⚠️ Build failed')
+    expect(readSession(dir, 'typed')).not.toHaveProperty('pourStatus')
+  })
+
   it('keeps the last saved chat if the final replace fails', async () => {
     const path = join(dir, 'conversations', 'chat.json')
     writeSession(dir, stored(3))

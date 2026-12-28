@@ -1,3 +1,4 @@
+import type { PermissionMode } from '@shared/types'
 import { InfluenceChannel } from './influence'
 
 /** One interactive agent turn in flight. */
@@ -5,6 +6,7 @@ export interface Turn {
   readonly sessionId: string
   readonly abort: AbortController
   readonly influence: InfluenceChannel
+  permissionMode: PermissionMode
 }
 
 /**
@@ -28,13 +30,17 @@ export class TurnRegistry {
    * lost its owner (the renderer only sends when the session is idle), so it is
    * aborted and replaced. Other sessions' turns are never touched.
    */
-  begin(sessionId: string): { turn: Turn; replaced: boolean } {
+  begin(
+    sessionId: string,
+    permissionMode: PermissionMode = 'manual'
+  ): { turn: Turn; replaced: boolean } {
     const stale = this.turns.get(sessionId)
     stale?.abort.abort()
     const turn: Turn = {
       sessionId,
       abort: new AbortController(),
-      influence: new InfluenceChannel()
+      influence: new InfluenceChannel(),
+      permissionMode
     }
     this.turns.set(sessionId, turn)
     return { turn, replaced: stale !== undefined }
@@ -97,22 +103,27 @@ export class PromptBroker<T> {
     return true
   }
 
+  /** Answer one session's prompts. Returns how many were open. */
+  answerSession(sessionId: string, answer: T): number {
+    return this.settle((prompt) => prompt.sessionId === sessionId, answer)
+  }
+
   /** Decline one session's prompts. Returns how many were open. */
   cancel(sessionId: string): number {
-    return this.settle((prompt) => prompt.sessionId === sessionId)
+    return this.answerSession(sessionId, this.declined)
   }
 
   /** Decline every prompt. Returns how many were open. */
   cancelAll(): number {
-    return this.settle(() => true)
+    return this.settle(() => true, this.declined)
   }
 
-  private settle(matches: (prompt: OpenPrompt<T>) => boolean): number {
+  private settle(matches: (prompt: OpenPrompt<T>) => boolean, answer: T): number {
     let count = 0
     for (const [id, prompt] of [...this.open]) {
       if (!matches(prompt)) continue
       this.open.delete(id)
-      prompt.resolve(this.declined)
+      prompt.resolve(answer)
       count++
     }
     return count

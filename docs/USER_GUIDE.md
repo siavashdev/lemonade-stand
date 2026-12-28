@@ -17,8 +17,10 @@ you're asked:
   keeps going past its step limit instead of asking whether to continue (the
   Stop button still halts it).
 
-The mode is remembered between conversations and restarts. What you allow on a
-card applies to that chat only and is forgotten when the app restarts.
+Each new chat starts in **Manual permissions**, including the chat opened at
+startup. Changing modes affects only the current chat, not other chats running
+in the background. The mode and any approvals you granted for a chat are not
+saved across app restarts.
 
 Open **Help & preferences** from the main menu for shortcuts, chat text size,
 reduced motion, and the local data folder. Use **Ctrl/Command+Shift+N** for a new
@@ -44,9 +46,9 @@ While the agent is working the chat box stays open, so you can change its
 direction mid-task. Type a message and press **Enter** to **influence** it: the agent
 picks it up after its current step and replies; what happens next depends on the
 chat's [mode](#agent-modes). Press **Ctrl+Enter**
-(⌘+Enter on macOS) or click ⚡ to **interrupt now**: the reply being written is
+(⌘+Enter on macOS) or click the lightning-bolt button to **interrupt now**: the reply being written is
 cut short and thrown away, and the agent takes your message right
-away. Press **Alt+Enter**, or hold the 🍋 button and choose **Queue until done**,
+away. Press **Alt+Enter**, or hold the send (arrow) button and choose **Queue until done**,
 to hold the message until the agent has completely finished (its final answer is
 written and every plan step is done); it then carries on with your message as a
 follow-up, in the same conversation. Your message shows as *Queued* (or *After
@@ -372,7 +374,7 @@ or 30% of the window height, whichever is smaller. Longer messages scroll inside
 box; deleting text or sending the message shrinks it again.
 
 Each conversation is its own **session**, and sessions run independently. Start a task,
-then click **＋ New Session** (or open another one from **History**) while it is still
+then click **New Session** (or open another one from **History**) while it is still
 working: the first session keeps going in the background, and nothing it does (progress,
 retries, tool calls, its plan or Napkin) shows up in the session you are looking at.
 
@@ -422,8 +424,8 @@ Open **Recipes** in the top bar to manage them:
   which splits pasted text into the name, description and instructions.
 - **Import…** to load one or more `.md` files. A file without a header still
   works: its first heading becomes the name and its first paragraph the description.
-- **Export** (download icon) saves a recipe as a `SKILL.md`-style file, **⏸/⏵**
-  turns it off or on without deleting it, and the trash icon deletes it.
+- **Export** (download icon) saves a recipe as a `SKILL.md`-style file, the **pause/play**
+  button turns it off or on without deleting it, and the trash icon deletes it.
 
 How the agent uses them. A recipe is **never used unless you name it**; the agent
 does not see your recipe library and won't pick one on its own:

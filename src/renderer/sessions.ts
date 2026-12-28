@@ -18,6 +18,7 @@ import type {
   MessageAttachment,
   Napkin,
   NapkinChoice,
+  PermissionMode,
   PitcherProposal,
   SavedPlan,
   StoredSession,
@@ -64,6 +65,8 @@ export interface SessionRuntime {
   /** The model-suggested title. Empty until one arrives; the saved file then
    * falls back to the start of the first message. */
   title: string
+  /** Kept so continuing a Pitcher run's chat doesn't lose its outcome. */
+  pourStatus?: StoredSession['pourStatus']
   createdAt: number
   /** The visual transcript. */
   entries: TranscriptEntry[]
@@ -79,6 +82,8 @@ export interface SessionRuntime {
   endReason: DoneReason | null
   /** How far the agent goes on its own in this chat. */
   mode: AgentMode
+  /** Tool approval mode for this live chat; not saved to History. */
+  permissionMode: PermissionMode
   plan: SavedPlan | null
   /** Plan first: the model asked to carry out the plan and waits for the answer. */
   planApproval: { id: string; plan: SavedPlan } | null
@@ -117,6 +122,7 @@ export function createRuntime(id: string, createdAt: number = Date.now()): Sessi
     collected: [],
     endReason: null,
     mode: 'check-in',
+    permissionMode: 'manual',
     plan: null,
     planApproval: null,
     napkin: null,
@@ -137,6 +143,7 @@ export function runtimeFromStored(session: StoredSession): SessionRuntime {
   return {
     ...createRuntime(session.id, session.createdAt),
     title: session.title,
+    pourStatus: session.pourStatus,
     entries: settleReasoning(session.entries ?? []),
     history: session.history ?? [],
     mode: normalizeAgentMode(session.mode),
@@ -206,6 +213,7 @@ export function toStoredSession(s: SessionRuntime, model?: string): StoredSessio
     createdAt: s.createdAt,
     updatedAt: Date.now(),
     messageCount: countMessages(s.history),
+    ...(s.pourStatus ? { pourStatus: s.pourStatus } : {}),
     model,
     history: s.history,
     mode: s.mode,
@@ -393,6 +401,8 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
       }
     case 'step_limit_request':
       return { ...s, stepLimit: { id: event.id, steps: event.steps } }
+    case 'permission_prompts_answered':
+      return { ...s, approvals: s.approvals.filter((approval) => approval.explicit), stepLimit: null }
     case 'context_warning': {
       const usable = event.contextSize - event.reserve
       const text = event.overflow
@@ -481,8 +491,6 @@ export type SessionsAction =
   | { type: 'update'; sessionId: string; update: (s: SessionRuntime) => SessionRuntime }
   /** The same small change to every session. */
   | { type: 'update_all'; update: (s: SessionRuntime) => SessionRuntime }
-  /** Answer the approvals and step-limit prompts of every session. */
-  | { type: 'prompts_answered' }
 
 /** Store `next`, bumping its revision when the saved content changed. */
 function commit(state: SessionsState, next: SessionRuntime): SessionsState {
@@ -584,15 +592,6 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
     case 'update_all': {
       let next = state
       for (const s of Object.values(state.byId)) next = commit(next, action.update(s))
-      return next
-    }
-    case 'prompts_answered': {
-      let next = state
-      for (const s of Object.values(state.byId)) {
-        if (s.approvals.length > 0 || s.stepLimit) {
-          next = commit(next, { ...s, approvals: s.approvals.filter((approval) => approval.explicit), stepLimit: null })
-        }
-      }
       return next
     }
   }

@@ -85,7 +85,7 @@ the system prompt, no `use_recipe` tool), so recipes cost nothing until chosen.
 # Sessions run independently
 
 Several chat sessions can have a turn in flight at once (start a task, open **History** or
-click **＋ New Session**, start another), and none of them touches another. Two things make
+click **New Session**, start another), and none of them touches another. Two things make
 that hold, and both have to stay true for it to keep working:
 
 - **Every turn is tagged with its session id.** `sendMessage`, `cancelMessage` and
@@ -109,8 +109,7 @@ failed send) must capture the session id before awaiting and pass it back, never
 
 - **Main process.** [`TurnRegistry`](../src/main/agent/turns.ts) maps session id to the
   turn's `AbortController` and `InfluenceChannel`. `agent:send` replaces only a stale turn
-  of the same session. The four prompt kinds (tool approval, step limit, `ask_napkin`,
-  `create_pitcher` proposal) live in `PromptBroker`s that remember which session asked, so
+  of the same session. Prompts live in `PromptBroker`s that remember which session asked, so
   `cancelSession(id)` declines only that session's prompts while `cancelAllTurns()` (reload,
   crash, force stop) declines everything. The Pitcher scheduler waits while any turn runs.
   Pitcher pours are not forwarded on `agent:event`: a pour's `done` would otherwise be taken
@@ -126,14 +125,17 @@ failed send) must capture the session id before awaiting and pass it back, never
   prompts when it ends.
 - **Spoken replies** (`audio` events) play only when their session is the one on screen
   (`activeIdRef`).
+- **Permissions.** `SessionRuntime` starts in Manual; its mode is sent with each turn
+  and changes during the turn are sent by session id. Choosing Allow all resolves only
+  that turn's ordinary tool approvals and step-limit prompt. Explicit approvals still
+  require a response. Neither the mode nor grants are saved to History
+  ([`ToolGrants`](../src/main/agent/permissions.ts), in memory only).
 - **What is still shared.** The Lemonade server runs the model with one slot by default
   (`--parallel 1`), so concurrent sessions take turns at the model, and MCP servers are
-  single instances (one Playwright browser, one `memory` graph). The permission mode is
-  app-wide, but what the user allows on a card belongs to one chat
-  ([`ToolGrants`](../src/main/agent/permissions.ts), in memory only).
-- Tests: [`test/turns.test.ts`](../test/turns.test.ts) (per-session cancel, prompts) and
-  [`test/sessions.test.ts`](../test/sessions.test.ts) (an event for one session never changes
-  another, for every event type).
+  single instances (one Playwright browser, one `memory` graph).
+- Tests: [`test/turns.test.ts`](../test/turns.test.ts) (per-session cancel and prompt answers)
+  and [`test/sessions.test.ts`](../test/sessions.test.ts) (per-session events, permission
+  defaults, and what gets saved).
 
 # Tool server and storage recovery
 
@@ -179,7 +181,7 @@ be influenced).
   the influence. When no completion is in flight (a tool is running, or a prompt is
   open) it degrades to a normal influence. A real Stop aborts the run signal and ends
   the turn as before.
-- **After done (Alt+Enter, or hold 🍋 → "Queue until done").** `InfluenceMode` is
+- **After done (Alt+Enter, or hold the send button → "Queue until done").** `InfluenceMode` is
   `'step' | 'interrupt' | 'followup'`. A follow-up goes into a separate list in the
   channel, so `hasPending()` and the unfinished-plan nudge ignore it. When the model
   gives a final answer (and the plan nudge has not fired), `Agent.run` shows the

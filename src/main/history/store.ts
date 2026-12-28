@@ -24,8 +24,25 @@ function sessionPath(cwd: string, id: string): string {
   return join(historyDir(cwd), `${sanitizeId(id)}.json`)
 }
 
+// Older versions marked a Pitcher run by starting its title with an emoji.
+const LEGACY_POUR_MARKS = [
+  ['🥤 ', 'ok'],
+  ['⚠️ ', 'error'],
+  ['⏹️ ', 'stopped']
+] as const
+
+function upgradePourTitle(session: StoredSession): StoredSession {
+  const legacy = LEGACY_POUR_MARKS.find(([mark]) => session.title.startsWith(mark))
+  if (!legacy) return session
+  // A chat is titled from its first message, which may start with the same emoji.
+  const typed = session.history.find((m) => m.role === 'user')?.content
+  if (typeof typed === 'string' && typed.trim().startsWith(session.title)) return session
+  const [mark, pourStatus] = legacy
+  return { ...session, title: session.title.slice(mark.length), pourStatus }
+}
+
 function readSavedSession(cwd: string, id: string) {
-  return readSavedJson(sessionPath(cwd, id), (value): value is StoredSession =>
+  const saved = readSavedJson(sessionPath(cwd, id), (value): value is StoredSession =>
     isJsonObject(value) &&
     value.id === sanitizeId(id) &&
     typeof value.title === 'string' &&
@@ -34,6 +51,9 @@ function readSavedSession(cwd: string, id: string) {
     Array.isArray(value.history) &&
     (value.entries === undefined || Array.isArray(value.entries))
   )
+  return saved.status === 'ok' || saved.status === 'recovered'
+    ? { ...saved, value: upgradePourTitle(saved.value) }
+    : saved
 }
 
 function sessionFiles(dir: string): { id: string; name: string }[] {
@@ -59,7 +79,8 @@ function toSummary(s: StoredSession): SessionSummary {
     title: s.title,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
-    messageCount: Number.isFinite(s.messageCount) ? s.messageCount : countMessages(s.history)
+    messageCount: Number.isFinite(s.messageCount) ? s.messageCount : countMessages(s.history),
+    ...(s.pourStatus ? { pourStatus: s.pourStatus } : {})
   }
 }
 

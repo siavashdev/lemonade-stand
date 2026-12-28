@@ -16,11 +16,13 @@ describe('TurnRegistry', () => {
 
   it('starting a turn never disturbs another session', () => {
     const turns = new TurnRegistry()
-    const a = turns.begin('a').turn
+    const a = turns.begin('a', 'allow-all').turn
 
     const started = turns.begin('b')
 
     expect(started.replaced).toBe(false)
+    expect(started.turn.permissionMode).toBe('manual')
+    expect(a.permissionMode).toBe('allow-all')
     expect(a.abort.signal.aborted).toBe(false)
     expect(turns.active).toBe(2)
   })
@@ -94,6 +96,18 @@ describe('PromptBroker', () => {
     expect(broker.size).toBe(1)
     expect(broker.answer('p2', true)).toBe(true)
     await expect(fromB).resolves.toBe(true)
+  })
+
+  it("auto-answers only the chosen session's open prompts", async () => {
+    const broker = new PromptBroker<string>('deny')
+    const fromA = broker.ask('p1', 'a')
+    const fromB = broker.ask('p2', 'b')
+
+    expect(broker.answerSession('a', 'approve')).toBe(1)
+
+    await expect(fromA).resolves.toBe('approve')
+    expect(broker.answer('p2', 'deny')).toBe(true)
+    await expect(fromB).resolves.toBe('deny')
   })
 
   it('cancelAll declines every session', async () => {

@@ -81,8 +81,8 @@ const api: RendererApi = {
     return ipcRenderer.invoke('agent:undo-file-change', token)
   },
 
-  setPermissionMode(mode: PermissionMode): void {
-    ipcRenderer.send('agent:set-permission-mode', mode)
+  setPermissionMode(sessionId: string, mode: PermissionMode): void {
+    ipcRenderer.send('agent:set-permission-mode', sessionId, mode)
   },
 
   respondStepLimit(id: string, cont: boolean): void {
