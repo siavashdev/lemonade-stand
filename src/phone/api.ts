@@ -2,17 +2,38 @@ import type { SessionCommand, SessionCommandResult, SessionSnapshot } from '@sha
 import type { RemoteStatus } from '@shared/remote'
 import type { Recipe } from '@shared/types'
 
+/** status 0: the request never reached the computer. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+    this.name = ''
+  }
+}
+
+let unreachable = (): void => {}
+export function onUnreachable(listener: () => void): void {
+  unreachable = listener
+}
+
 async function response(path: string, options?: RequestInit): Promise<Response> {
-  const res = await fetch(path, options)
+  let res: Response
+  try {
+    res = await fetch(path, options)
+  } catch (error) {
+    // A timeout says nothing about the network: the computer may just be busy.
+    if (!(error instanceof DOMException)) unreachable()
+    throw new ApiError('That didn’t reach your computer.', 0)
+  }
   if (!res.ok) {
     const body = await res.json().catch(() => ({})) as { error?: string }
-    throw new Error(body.error ?? `Request failed (${res.status}).`)
+    throw new ApiError(body.error ?? `Request failed (${res.status}).`, res.status)
   }
   return res
 }
 
 export async function get<T>(path: string): Promise<T> {
-  return await (await response(path)).json() as T
+  // A sleeping computer never answers. Writes are not timed: compaction can take minutes.
+  return await (await response(path, { signal: AbortSignal.timeout(10_000) })).json() as T
 }
 
 export async function post<T>(path: string, body: object = {}): Promise<T> {

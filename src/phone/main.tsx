@@ -9,9 +9,13 @@ import { Chat } from './Chat'
 import { TopBar } from './chrome'
 import { applyTheme } from './theme'
 import { MonogramIcon } from '../renderer/icons'
+import { BrandLogo } from '../ui/logo'
+import { ApiError, snapshot } from './api'
 import { PhoneKindTabs, PhoneSetupSteps, WhyCertificate, type PhoneKind } from '../ui/phone-setup'
 
 interface Setup { certificate: string; profile: string }
+
+const PAIRED = 'phonePaired'
 
 async function post(path: string, body: object): Promise<Record<string, unknown>> {
   const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -87,17 +91,51 @@ function Setup(): JSX.Element {
   </section>
 }
 
-function Shell({ children }: { children: ReactNode }): JSX.Element {
-  return <main className="phone-app"><TopBar />{children}</main>
+function Shell({ children, offline }: { children: ReactNode; offline?: boolean }): JSX.Element {
+  return <main className="phone-app"><TopBar offline={offline} />{children}</main>
+}
+
+function Unreachable({ retry }: { retry: () => void }): JSX.Element {
+  return <section className="phone-unreachable">
+    <BrandLogo />
+    <h1>Can’t reach your computer</h1>
+    <p>{localStorage.getItem(PAIRED) ? 'This phone is still paired. Check that:' : 'Check that:'}</p>
+    <ul className="help-card">
+      <li className="help-row">You’re on the same Wi-Fi, with VPN off</li>
+      <li className="help-row">The computer is awake</li>
+      <li className="help-row">Lemonade Stand is open with Phone access on</li>
+    </ul>
+    <button type="button" className="phone-button" onClick={retry}>Try again</button>
+    <p>Retrying automatically…</p>
+  </section>
 }
 
 function Home(): JSX.Element {
-  const [paired, setPaired] = useState<boolean | null>(null)
+  const [state, setState] = useState<'checking' | 'paired' | 'unpaired' | 'unreachable'>('checking')
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
-    void fetch('/api/status').then((r) => r.json()).then((v) => setPaired(v.paired === true)).catch(() => setPaired(false))
-  }, [])
-  if (paired === null) return <Shell><p className="phone-loading"><MonogramIcon className="thinking-mark" />Connecting…</p></Shell>
-  if (!paired) return <Shell><Pair /></Shell>
+    let live = true
+    let retry: ReturnType<typeof setTimeout> | undefined
+    void snapshot().then(() => {
+      if (!live) return
+      localStorage.setItem(PAIRED, 'true')
+      setState('paired')
+    }).catch((error) => {
+      if (!live) return
+      // Only the computer saying so means unpaired; anything else is a connection problem.
+      if (error instanceof ApiError && error.status === 401) {
+        localStorage.removeItem(PAIRED)
+        setState('unpaired')
+      } else {
+        setState('unreachable')
+        retry = setTimeout(() => setAttempt((n) => n + 1), 3000)
+      }
+    })
+    return () => { live = false; clearTimeout(retry) }
+  }, [attempt])
+  if (state === 'checking') return <Shell><p className="phone-loading"><MonogramIcon className="thinking-mark" />Connecting…</p></Shell>
+  if (state === 'unreachable') return <Shell offline><Unreachable retry={() => setAttempt((n) => n + 1)} /></Shell>
+  if (state === 'unpaired') return <Shell><Pair /></Shell>
   // Chat fills the screen with its own header.
   return <Chat />
 }

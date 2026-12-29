@@ -182,13 +182,23 @@ so a prompt answer or saved chat cannot race a renderer's stale copy.
   `multicast-dns` still announces the computer's name as a convenience. Network changes
   pause access until confirmed; the allowed router is saved, so this also holds after a
   relaunch. `RemoteController` runs lifecycle changes one at a time.
-- **Protocol.** `/api/sessions` returns a snapshot; `/api/events` is resumable SSE.
+- **Protocol.** `/api/sessions` returns a snapshot; `/api/events` is resumable SSE with a
+  `ping` event every 15 seconds. The phone is read only while the stream is down or silent
+  for 35 seconds, and after any request that does not reach the computer; each reconnect
+  starts from a fresh snapshot.
   Sequence numbers start at the launch time, so a cursor from an earlier run gets a new
   snapshot. A queued message goes back only to the composer that typed it
   (`actionForClient`).
   `/api/sessions/command` accepts only an explicit allowlist. The phone cannot delete
   chats, change Pantry/settings, grant whole servers, approve secret paths, or select
   Allow all. A send or influence to an Allow all chat first tightens it to Ask once.
+- **Models.** `ModelControl` (`src/main/remote/models.ts`) lets the phone list the
+  catalogue and load or unload a downloaded model: never while a chat, compaction or Pitcher
+  runs, one change at a time (desktop changes count too), and phone messages are refused
+  meanwhile. The request returns at once and the phone polls, so a long load survives a
+  locked phone; the desktop refreshes on `models:changed`. Downloads are Lemonade's own
+  server-side jobs (start, pause, resume by pulling again, cancel), allowed at any time; the
+  desktop already polls them.
 - **Alerts.** The web app uses its own banners and optional browser notifications; no
   Web Push, relay, Apple push service, or Google push service. The service worker caches
   only the shell, never `/api` or chat data. A locked phone or closed app cannot be

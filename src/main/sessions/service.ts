@@ -1,5 +1,5 @@
 import type {
-  AgentEvent, ChatMessage, ContextBreakdown, InfluenceMode, Recipe,
+  AgentEvent, ChatMessage, ContextBreakdown, InfluenceMode, PermissionMode, Recipe,
   SessionSummary, StoredSession, TurnOptions
 } from '@shared/types'
 import {
@@ -62,7 +62,15 @@ export class SessionService {
   private readonly replay: SessionBroadcast[] = []
   private historyError?: string
 
-  constructor(private readonly deps: SessionDependencies) {}
+  constructor(private readonly deps: SessionDependencies, private readonly initialPermissionModeLock: PermissionMode | null = null) {}
+
+  setPermissionModeLock(mode: PermissionMode | null, persist: (mode: PermissionMode | null) => void): void {
+    if (!this.state) throw new Error('Connect the session client first')
+    if ((this.state.permissionModeLock ?? null) === mode) return
+    if (this.active > 0) throw new Error('Stop or finish all running chats before changing the permission lock.')
+    persist(mode)
+    this.dispatch({ type: 'permission_mode_lock', mode })
+  }
 
   subscribe(listener: (update: SessionBroadcast) => void): () => void {
     this.listeners.add(listener)
@@ -71,6 +79,11 @@ export class SessionService {
 
   get active(): number {
     return this.state ? Object.values(this.state.byId).filter((s) => s.busy).length : 0
+  }
+
+  /** Anything using the model: running turns, and chats being compacted. */
+  get working(): boolean {
+    return this.active > 0 || this.compacting.size > 0
   }
 
   hasClient(id: string): boolean {
@@ -91,7 +104,7 @@ export class SessionService {
 
   connect(clientId: string, initialId: string): SessionSnapshot {
     if (!validId(initialId)) throw new Error('Invalid session id')
-    if (!this.state) this.state = initSessions(initialId)
+    if (!this.state) this.state = initSessions(initialId, this.initialPermissionModeLock)
     const old = this.clients.get(clientId)
     const client = old ?? {
       activeId: this.state.activeId, connected: true, seen: {}, returned: {}
@@ -114,6 +127,7 @@ export class SessionService {
     const client = this.clients.get(clientId)!
     return {
       clientId, sequence: this.sequence, activeId: client.activeId,
+      permissionModeLock: this.state.permissionModeLock,
       sessions: Object.values(this.state.byId).map((s) => ({
         ...s,
         draft: { input: '', attachments: [], recipeIds: [] },
@@ -171,11 +185,21 @@ export class SessionService {
     return this.state?.byId[id]
   }
 
-  async command(clientId: string, command: SessionCommand): Promise<SessionCommandResult> {
+  async command(clientId: string, command: SessionCommand, source: 'desktop' | 'phone' = 'desktop'): Promise<SessionCommandResult> {
     if (!this.state) throw new Error('Connect the session client first')
     const client = this.clients.get(clientId)
     if (!client) throw new Error('Unknown session client')
     if (!command || !validId(command.sessionId)) throw new Error('Invalid session id')
+    if (source === 'phone' && (command.type === 'send' || command.type === 'influence')) {
+      if (this.state.permissionModeLock === 'allow-all') {
+        return { ok: false, message: 'Allow all is locked on the computer. Send messages from the computer or change the lock there.' }
+      }
+      const s = this.runtime(command.sessionId)
+      if (s?.permissionMode === 'allow-all') {
+        this.dispatch({ type: 'patch', sessionId: s.id, patch: { permissionMode: 'ask-per-tool' } }, clientId)
+        if (s.busy) this.deps.permission(s.id, 'ask-per-tool')
+      }
+    }
     switch (command.type) {
       case 'create':
         if (!this.runtime(command.sessionId)) this.dispatch({ type: 'create', sessionId: command.sessionId, activate: false }, clientId)
@@ -262,6 +286,9 @@ export class SessionService {
         if (!patch || typeof patch !== 'object') return { ok: false, message: 'Invalid session change.' }
         if (patch.permissionMode !== undefined && !isPermissionMode(patch.permissionMode)) {
           return { ok: false, message: 'Invalid permission mode.' }
+        }
+        if (patch.permissionMode !== undefined && this.state.permissionModeLock) {
+          return { ok: false, message: 'Permission mode is locked in Developer Settings on the computer.' }
         }
         if (patch.mode !== undefined && patch.mode !== 'check-in' && patch.mode !== 'plan' && patch.mode !== 'hands-free') {
           return { ok: false, message: 'Invalid agent mode.' }

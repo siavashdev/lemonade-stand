@@ -221,6 +221,7 @@ type Panel =
   | 'monitor'
   | 'remote'
   | 'help'
+  | 'developer'
 
 const EXAMPLE_TASKS = [
   { Icon: LightBulbIcon, label: 'Explain a topic', prompt: 'Explain a topic in plain language' },
@@ -733,9 +734,9 @@ export function App(): JSX.Element {
   // running if a turn is in flight: sessions never stop or clear each other.
   function newSession(): void {
     openRequestRef.current++
-    // Reuse a blank session (including its draft), but start in Manual.
+    // Reuse a blank session (including its draft), with the default permissions.
     if (entries.length === 0 && history.length === 0 && !busy) {
-      if (permissionMode !== 'manual') {
+      if (!store.permissionModeLock && permissionMode !== 'manual') {
         void command({ type: 'patch', sessionId, patch: { permissionMode: 'manual' } })
       }
       requestAnimationFrame(() => inputRef.current?.focus())
@@ -869,7 +870,7 @@ export function App(): JSX.Element {
     window.api.connectSessions(initialSessionId.current).then((snapshot) => {
       clientId.current = snapshot.clientId
       sessionSequence.current = snapshot.sequence
-      dispatch({ type: 'snapshot', activeId: snapshot.activeId, sessions: snapshot.sessions })
+      dispatch({ type: 'snapshot', activeId: snapshot.activeId, sessions: snapshot.sessions, permissionModeLock: snapshot.permissionModeLock })
       setSessions(snapshot.history)
       if (snapshot.historyError) setHistoryError(snapshot.historyError)
       for (const [sessionId, items] of Object.entries(snapshot.returned)) {
@@ -1102,6 +1103,13 @@ export function App(): JSX.Element {
     })
   }, [])
 
+  // A paired phone loaded or unloaded a model.
+  useEffect(() => {
+    return window.api.onModelsChanged(() => {
+      refreshContext()
+      refreshModels()
+    })
+  }, [])
 
   // Persistent listener for synthesized speech. TTS is fire-and-forget in the
   // main process, so the 'audio' event often arrives *after* the turn's 'done'.
@@ -1486,7 +1494,12 @@ export function App(): JSX.Element {
         !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey
       ) return
       const key = event.key.toLowerCase()
-      if (key === 'n' || event.code === 'KeyN') {
+      if (key === 'y' || event.code === 'KeyY') {
+        event.preventDefault()
+        setActivePanel('developer')
+      } else if (activePanel === 'developer') {
+        return
+      } else if (key === 'n' || event.code === 'KeyN') {
         event.preventDefault()
         closePanel()
         newSession()
@@ -2271,32 +2284,34 @@ export function App(): JSX.Element {
             className={`permissions-toggle ${permission.tone}`}
             onClick={() => togglePanel('permissions')}
             aria-expanded={activePanel === 'permissions'}
-            aria-haspopup="menu"
-            title={`${permission.name}: ${permission.description}`}
+            aria-haspopup={store.permissionModeLock ? undefined : 'menu'}
+            title={store.permissionModeLock ? `${permission.name} (locked in Developer Settings)` : `${permission.name}: ${permission.description}`}
           >
             <permission.Icon />
-            <span className="statusbar-optional">{permission.name}</span>
+            <span className="statusbar-optional">{permission.name}{store.permissionModeLock ? ' (locked)' : ''}</span>
             <span className="statusbar-compact">{permission.shortName}</span>
             <ChevronUpIcon />
           </button>
           {activePanel === 'permissions' && (
-            <div className="permissions-pop" role="menu" aria-label="Permissions">
+            <div className="permissions-pop" role={store.permissionModeLock ? 'group' : 'menu'} aria-label="Permissions">
               <div className="permissions-pop-head">Permissions</div>
-              {PERMISSION_MODES.map(({ mode, name, description, tone, Icon }) => (
-                <button
-                  key={mode}
-                  className={`permissions-option ${tone} ${mode === permissionMode ? 'active' : ''}`}
-                  role="menuitemradio"
-                  aria-checked={mode === permissionMode}
-                  onClick={() => choosePermissionMode(mode)}
-                >
-                  <Icon />
-                  <span className="permissions-option-text">
-                    <span className="permissions-option-name">{name}</span>
-                    <span className="permissions-option-desc">{description}</span>
-                  </span>
-                </button>
-              ))}
+              {store.permissionModeLock
+                ? <div className="permissions-option-desc developer-lock-note">Locked in Developer Settings (Ctrl/Command+Shift+Y).</div>
+                : PERMISSION_MODES.map(({ mode, name, description, tone, Icon }) => (
+                  <button
+                    key={mode}
+                    className={`permissions-option ${tone} ${mode === permissionMode ? 'active' : ''}`}
+                    role="menuitemradio"
+                    aria-checked={mode === permissionMode}
+                    onClick={() => choosePermissionMode(mode)}
+                  >
+                    <Icon />
+                    <span className="permissions-option-text">
+                      <span className="permissions-option-name">{name}</span>
+                      <span className="permissions-option-desc">{description}</span>
+                    </span>
+                  </button>
+                ))}
             </div>
           )}
         </div>
@@ -2418,6 +2433,7 @@ export function App(): JSX.Element {
             </button>
             {activePanel === 'connection' && (
               <ConnectionEditor
+                offline={serverStatus === 'offline'}
                 busy={connectionBusy}
                 error={connectionError}
                 onApply={applyConnection}
@@ -2520,6 +2536,9 @@ export function App(): JSX.Element {
         />
       )}
       {activePanel === 'remote' && <RemoteAccess onClose={closePanel} />}
+      {activePanel === 'developer' && (
+        <DeveloperSettings permissionModeLock={store.permissionModeLock ?? null} onClose={closePanel} />
+      )}
       {activePanel === 'help' && (
         <LocalHelp
           onClose={closePanel}
@@ -2625,12 +2644,84 @@ export function App(): JSX.Element {
 // server without touching env files. Prefilled with the currently active base
 // URL / key, which it fetches on mount. Saving persists the choice in main and
 // re-probes the server so the status pill updates immediately.
+function DeveloperSettings({
+  permissionModeLock,
+  onClose
+}: {
+  permissionModeLock: PermissionMode | null
+  onClose: () => void
+}): JSX.Element {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [selection, setSelection] = useState<PermissionMode | ''>()
+  const mode = selection ?? permissionModeLock ?? ''
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const panel = dialog.current
+    panel?.showModal()
+    return () => panel?.close()
+  }, [])
+
+  async function apply(): Promise<void> {
+    setSaving(true)
+    setError(null)
+    try {
+      await window.api.setPermissionModeLock(mode || null)
+      onClose()
+    } catch (error) {
+      setError(String(error))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <dialog ref={dialog} className="developer-settings" aria-labelledby="developer-settings-title"
+      onCancel={(event) => { event.preventDefault(); if (!saving) onClose() }}>
+      <header className="pantry-head">
+        <h2 id="developer-settings-title">Developer Settings</h2>
+        <button className="pantry-close" onClick={onClose} disabled={saving} aria-label="Close" title="Close">
+          <XMarkIcon />
+        </button>
+      </header>
+      <div className="developer-settings-body">
+        <p className="developer-warning"><strong>Warning:</strong> These settings can bypass approval prompts and persist after restart. Leave them unchanged unless you understand the risks.</p>
+        <label htmlFor="developer-permission-mode"><strong>Lock permission mode across chats</strong></label>
+        <select id="developer-permission-mode" value={mode} disabled={saving} onChange={(event) => {
+          const value = event.target.value
+          const option = PERMISSION_MODES.find((option) => option.mode === value)
+          if (value === '') setSelection('')
+          else if (option) setSelection(option.mode)
+          else setError('Invalid permission mode.')
+        }}>
+          <option value="">Off (use per-chat permissions)</option>
+          {PERMISSION_MODES.map(({ mode, name }) => <option key={mode} value={mode}>{name}</option>)}
+        </select>
+        <p className="context-editor-note">
+          Changing this requires all chats to be idle. Turning it off returns open chats to Manual permissions.
+        </p>
+        {mode === 'allow-all' && <p className="developer-warning">
+          Allow all skips normal tool approvals and keep-going prompts, but secret files still require approval.
+          Paired phones cannot send messages or steer chats while it is locked.
+        </p>}
+        {error && <p className="line error" role="alert">{error}</p>}
+        <button className="context-apply" onClick={() => void apply()} disabled={saving || mode === (permissionModeLock ?? '')}>
+          {saving ? 'Applying…' : 'Apply'}
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
 function ConnectionEditor({
+  offline,
   busy,
   error,
   onApply,
   onClose
 }: {
+  offline: boolean
   busy: boolean
   error: string | null
   onApply: (baseUrl: string, apiKey: string) => void
@@ -2661,6 +2752,22 @@ function ConnectionEditor({
           <XMarkIcon />
         </button>
       </div>
+      {offline && (
+        <div className="server-setup">
+          <strong>Server offline? Set up Lemonade Server</strong>
+          <ol>
+            <li>Download Lemonade Server and install it (or run it with Docker).</li>
+            <li>Start it. It listens on port <code>13305</code> by default.</li>
+            <li>
+              This status turns online by itself. If the server uses another address or an API
+              key, enter it below.
+            </li>
+          </ol>
+          <button className="context-apply" onClick={() => void window.api.openLemonadeDownload()}>
+            Download Lemonade Server
+          </button>
+        </div>
+      )}
       <p className="context-editor-note">
         Point the app at your running <code>lemonade-server</code>. Use the OpenAI-compatible
         base URL, including the <code>/api/v1</code> prefix. Default port is <code>13305</code>.
@@ -4197,6 +4304,7 @@ function Models({
   }
 
   useEffect(refresh, [])
+  useEffect(() => window.api.onModelsChanged(refresh), [])
 
   // When a tracked download completes (or is cleared from the server), refresh
   // the model list so its card reflects the new on-disk state.

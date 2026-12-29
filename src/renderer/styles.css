@@ -3671,6 +3671,38 @@ button.server-status:hover {
   border-color: var(--accent);
 }
 
+.server-connection .context-editor {
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+
+.server-connection .context-editor > .context-editor-note {
+  line-height: 1.5;
+}
+
+.server-setup {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+}
+
+.server-setup ol {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.server-setup code {
+  color: var(--text);
+}
+
 .conn-label {
   display: flex;
   flex-direction: column;
@@ -5369,6 +5401,38 @@ button.server-status:hover {
 .remote-fingerprint code { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
 .remote-error { color: var(--err-text); }
 .remote-warning { color: var(--warn-text); }
+
+.developer-settings {
+  width: min(460px, 92vw);
+  max-height: 90vh;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.developer-settings::backdrop { background: rgba(0, 0, 0, 0.5); }
+
+.developer-settings-body {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+
+.developer-settings-body p { margin: 0; }
+.developer-settings-body button { justify-self: start; }
+.developer-warning { color: var(--warn-text); }
+.developer-lock-note { padding: 8px 10px; }
+
+.developer-settings-body select {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
 .remote-pair { display: grid; gap: 12px; padding: 13px; }
 .remote-pair p { margin: 0; text-align: center; }
 .remote-actions { display: flex; gap: 8px; }

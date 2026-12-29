@@ -728,6 +728,7 @@ export interface AppLogsSnapshot {
 export interface RendererApi {
   connectSessions(initialId: string): Promise<SessionSnapshot>
   sessionCommand(command: SessionCommand): Promise<SessionCommandResult>
+  setPermissionModeLock(mode: PermissionMode | null): Promise<void>
   onSessionBroadcast(handler: (update: SessionBroadcast) => void): () => void
   getRemoteState(): Promise<RemoteState>
   remoteCommand(command: RemoteCommand): Promise<RemoteState>
@@ -738,6 +739,7 @@ export interface RendererApi {
   getDataFolder(): Promise<string>
   checkForRelease(): Promise<string | null>
   openReleases(): Promise<void>
+  openLemonadeDownload(): Promise<void>
   /** Verbose diagnostic logging flag (LOG_LEVEL=debug), for renderer-side
    * console tracing. Read synchronously at startup. */
   debug: boolean
@@ -755,6 +757,8 @@ export interface RendererApi {
    * so the UI can refresh server states and the agent's tool list. Returns an
    * unsubscribe function. */
   onServersChanged(handler: () => void): () => void
+  /** Fires when a paired phone has loaded or unloaded a model. */
+  onModelsChanged(handler: () => void): () => void
   /** Undo a supported filesystem write/edit made during this app session. */
   undoFileChange(token: string): Promise<void>
   /** Toggle spoken replies (TTS). Returns the effective state. */

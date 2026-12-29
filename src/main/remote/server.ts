@@ -5,10 +5,11 @@ import { createServer as createHttpsServer } from 'node:https'
 import { extname, isAbsolute, relative, resolve } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import type { SessionBroadcast, SessionCommand } from '@shared/session-protocol'
-import type { RemotePitchers, RemoteStatus } from '@shared/remote'
+import type { RemotePitchers, RemoteStatus, ModelAction, DownloadAction } from '@shared/remote'
 import type { ForceStopResult, Recipe } from '@shared/types'
 import type { SessionService } from '../sessions/service'
 import { isPrivateIPv4, type ServerCertificate } from './certificates'
+import type { ModelControl } from './models'
 import { normalizeAddress, sameSubnet, type LanInterface } from './network'
 import { PairingManager } from './pairing'
 import * as x509 from '@peculiar/x509'
@@ -37,6 +38,7 @@ export interface RemoteServerOptions {
   cancelPitcher?: (id: string) => void
   undo?: (token: string) => Promise<void>
   transcribe?: (audio: string, mime: string, signal: AbortSignal) => Promise<string>
+  models?: Pick<ModelControl, 'state' | 'start' | 'download' | 'changing'>
   log: (error: unknown) => void
 }
 
@@ -142,6 +144,21 @@ export class RemoteServer {
           this.options.cancelPitcher(pitcher[1])
           return this.json(res, 200, { ok: true })
         }
+        if (url.pathname === '/api/models' && req.method === 'GET') {
+          if (!this.options.models) return this.error(res, 503, 'Models are unavailable.')
+          return this.json(res, 200, await this.options.models.state())
+        }
+        const change = /^\/api\/models\/(load|unload|download|pause|cancel)$/.exec(url.pathname)
+        if (change && req.method === 'POST') {
+          if (!req.headers.origin) return this.error(res, 403, 'An origin is required.')
+          if (!this.options.models) return this.error(res, 503, 'Models are unavailable.')
+          const body = await this.body(req)
+          if (typeof body.id !== 'string' || !body.id) return this.error(res, 400, 'Choose a model.')
+          const action = change[1] as ModelAction | DownloadAction
+          return this.json(res, 200, action === 'load' || action === 'unload'
+            ? await this.options.models.start(action, body.id)
+            : await this.options.models.download(action, body.id))
+        }
         if (url.pathname === '/api/undo' && req.method === 'POST') {
           if (!req.headers.origin) return this.error(res, 403, 'An origin is required.')
           const body = await this.body(req)
@@ -174,9 +191,9 @@ export class RemoteServer {
           if (!req.headers.origin) return this.error(res, 403, 'An origin is required.')
           const body = await this.body(req)
           const command = body as SessionCommand
-          const denied = await this.commandDenied(device.id, command)
+          const denied = this.commandDenied(device.id, command)
           if (denied) return this.error(res, 403, denied)
-          return this.json(res, 200, await this.options.sessions.command(device.id, command))
+          return this.json(res, 200, await this.options.sessions.command(device.id, command, 'phone'))
         }
         if (url.pathname === '/api/events' && req.method === 'GET') {
           // A reconnect reuses the original URL, so the header is the newer cursor.
@@ -259,10 +276,11 @@ export class RemoteServer {
     this.json(res, 200, { status: result.status })
   }
 
-  private async commandDenied(deviceId: string, command: SessionCommand): Promise<string | undefined> {
+  private commandDenied(deviceId: string, command: SessionCommand): string | undefined {
     if (!command || typeof command !== 'object' || !('type' in command)) return 'Invalid command.'
     const allowed = new Set(['create', 'select', 'open', 'send', 'influence', 'cancel', 'patch', 'answer', 'compact', 'breakdown', 'retry_save', 'rename', 'claim_returned'])
     if (!allowed.has(command.type)) return 'This action is only available on the computer.'
+    if (command.type === 'send' && this.options.models?.changing) return 'A model is still loading. Send once it is ready.'
     const session = this.options.sessions.snapshot(deviceId).sessions.find((s) => s.id === command.sessionId)
     if (command.type === 'patch') {
       if (command.patch?.permissionMode === 'allow-all') return 'Allow all is only available on the computer.'
@@ -274,10 +292,6 @@ export class RemoteServer {
         if (session?.approvals.find((p) => p.id === command.id)?.explicit && command.decision !== 'deny') return 'This path needs approval on the computer. You can deny it here.'
       }
       if (command.kind === 'pitcher' && command.result?.saved) return 'Saving a scheduled task is only available on the computer.'
-    }
-    if ((command.type === 'send' || command.type === 'influence') && session?.permissionMode === 'allow-all') {
-      const changed = await this.options.sessions.command(deviceId, { type: 'patch', sessionId: session.id, patch: { permissionMode: 'ask-per-tool' } })
-      if (!changed.ok) return changed.message ?? 'Could not change the permission mode.'
     }
     return undefined
   }
@@ -308,7 +322,8 @@ export class RemoteServer {
     const streams = this.streams.get(deviceId) ?? new Set<ServerResponse>()
     streams.add(res)
     this.streams.set(deviceId, streams)
-    const heartbeat = setInterval(() => res.write(': ping\n\n'), 15_000)
+    // A real event, unlike an SSE comment, lets the phone notice when the pings stop.
+    const heartbeat = setInterval(() => res.write('event: ping\ndata: {}\n\n'), 15_000)
     res.on('close', () => {
       clearInterval(heartbeat)
       streams.delete(res)

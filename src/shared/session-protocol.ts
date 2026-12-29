@@ -41,6 +41,7 @@ export interface SessionSnapshot {
   sequence: number
   activeId: string
   sessions: SessionRuntime[]
+  permissionModeLock?: PermissionMode | null
   history: SessionSummary[]
   historyError?: string
   returned: Record<string, QueuedInfluence[]>

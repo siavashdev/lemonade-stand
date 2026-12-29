@@ -112,6 +112,7 @@ export interface SessionsState {
   /** The session on screen. */
   activeId: string
   byId: Record<string, SessionRuntime>
+  permissionModeLock?: PermissionMode | null
 }
 
 export interface SessionPatch {
@@ -172,8 +173,12 @@ function storedPlan(session: StoredSession): SavedPlan | null {
   return steps ? { steps, status: 'paused' } : null
 }
 
-export function initSessions(id: string): SessionsState {
-  return { activeId: id, byId: { [id]: createRuntime(id) } }
+function withDefaultPermissions(s: SessionRuntime, lock?: PermissionMode | null): SessionRuntime {
+  return { ...s, permissionMode: lock ?? 'manual' }
+}
+
+export function initSessions(id: string, permissionModeLock?: PermissionMode | null): SessionsState {
+  return { activeId: id, byId: { [id]: withDefaultPermissions(createRuntime(id), permissionModeLock) }, permissionModeLock }
 }
 
 /** True when the session holds a question the agent is blocked on. */
@@ -534,6 +539,7 @@ export type SharedSessionAction =
   /** The model suggested a title (kept only if the session has none yet). */
   | { type: 'title'; sessionId: string; title: string; force?: boolean }
   | { type: 'patch'; sessionId: string; patch: SessionPatch }
+  | { type: 'permission_mode_lock'; mode: PermissionMode | null }
   | { type: 'add_entry'; sessionId: string; entry: TranscriptEntry }
   | { type: 'prompt_answered'; sessionId: string; kind: 'approval' | 'limit' | 'plan' | 'napkin' | 'pitcher'; id: string; choice?: string; mode?: RunMode | null }
   | { type: 'compacted'; sessionId: string; history: ChatMessage[]; note?: string }
@@ -541,7 +547,7 @@ export type SharedSessionAction =
 
 export type SessionsAction =
   | SharedSessionAction
-  | { type: 'snapshot'; activeId: string; sessions: SessionRuntime[] }
+  | { type: 'snapshot'; activeId: string; sessions: SessionRuntime[]; permissionModeLock?: PermissionMode | null }
   | { type: 'recall_message'; sessionId: string; direction: 'older' | 'newer' }
   /** Put a session on screen. */
   | { type: 'activate'; sessionId: string }
@@ -570,6 +576,7 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
     case 'snapshot':
       return {
         activeId: action.activeId,
+        permissionModeLock: action.permissionModeLock,
         byId: Object.fromEntries(action.sessions.map((s) => [s.id, {
           ...s,
           draft: state.byId[s.id]?.draft ?? s.draft,
@@ -658,14 +665,19 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
           : reduceSessions(state, { type: 'activate', sessionId: action.sessionId })
       }
       return {
+        ...state,
         activeId: action.activate === false ? state.activeId : action.sessionId,
-        byId: { ...state.byId, [action.sessionId]: createRuntime(action.sessionId) }
+        byId: { ...state.byId, [action.sessionId]: withDefaultPermissions(createRuntime(action.sessionId), state.permissionModeLock) }
       }
     case 'open': {
       const { id } = action.session
       if (state.byId[id]) return action.activate === false ? state
         : reduceSessions(state, { type: 'activate', sessionId: id })
-      return { activeId: action.activate === false ? state.activeId : id, byId: { ...state.byId, [id]: runtimeFromStored(action.session) } }
+      return {
+        ...state,
+        activeId: action.activate === false ? state.activeId : id,
+        byId: { ...state.byId, [id]: withDefaultPermissions(runtimeFromStored(action.session), state.permissionModeLock) }
+      }
     }
     case 'remove': {
       if (!state.byId[action.sessionId]) return state
@@ -673,12 +685,19 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
       delete byId[action.sessionId]
       if (state.activeId !== action.sessionId) return { ...state, byId }
       return {
+        ...state,
         activeId: action.fallbackId,
-        byId: { ...byId, [action.fallbackId]: createRuntime(action.fallbackId) }
+        byId: { ...byId, [action.fallbackId]: withDefaultPermissions(createRuntime(action.fallbackId), state.permissionModeLock) }
       }
     }
     case 'reset':
-      return initSessions(action.sessionId)
+      return initSessions(action.sessionId, state.permissionModeLock)
+    case 'permission_mode_lock':
+      return {
+        ...state,
+        permissionModeLock: action.mode,
+        byId: Object.fromEntries(Object.values(state.byId).map((s) => [s.id, withDefaultPermissions(s, action.mode)]))
+      }
     case 'title': {
       const s = state.byId[action.sessionId]
       if (!s || (s.title && !action.force) || !action.title) return state

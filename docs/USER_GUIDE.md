@@ -17,10 +17,19 @@ you're asked:
   keeps going past its step limit instead of asking whether to continue (the
   Stop button still halts it).
 
-Each new chat starts in **Manual permissions**, including the chat opened at
+By default, each new chat starts in **Manual permissions**, including the chat opened at
 startup. Changing modes affects only the current chat, not other chats running
 in the background. The mode and any approvals you granted for a chat are not
 saved across app restarts.
+
+**Developer Settings** are hidden from the menu. Press **Ctrl+Shift+Y** (Windows/Linux)
+or **Command+Shift+Y** (macOS) to open them. With all chats idle, you can lock one
+permission mode for all open, new, and reopened chats. The lock persists after
+restart. To restore per-chat permissions, select **Off** and apply; open chats
+return to **Manual permissions**. Use **Allow all** only if you understand the
+risk of skipping normal approval prompts. Secret-file approvals still apply.
+When **Allow all** is locked, paired phones can still read chats but cannot
+send messages or steer turns.
 
 Open **Help & preferences** from the main menu for shortcuts, chat text size,
 reduced motion, and the local data folder. Use **Ctrl/Command+Shift+N** for a new
@@ -442,19 +451,33 @@ up your phone**.
 3. Add the page to the phone's Home Screen. On iPhone, do this after pairing so the
    sign-in cookie is copied into the installed web app.
 
-The phone app opens on a new chat. It uses the desktop's colours and icons, and follows the
-phone's light or dark setting; the sun/moon button or **Status → Theme** overrides it.
+The phone app opens on a new chat; the round **+** button in the bottom bar starts another
+from anywhere. It uses the desktop's colours and icons, and follows the phone's light or
+dark setting unless you choose one under **Settings → Theme**.
 
 The phone can open and create chats, send and steer messages, approve ordinary tool
 calls (including **Always in this chat**), answer questions, and see plans and status.
 It can also attach photos, dictate, compact, rename, undo a file change, and list/run/stop
-Pitchers. Whole-server grants, secret-file approvals, **Allow all**, Pantry changes, and
-deleting chats stay on the computer. A phone can deny a computer-only request so it
+Pitchers.
+
+Tap the model name above the message box (or **Status → Model**) to see downloaded models,
+switch to one or unload it. It asks first, because the computer uses the same model. Changes
+wait while a chat or Pitcher is running, and messages can't be sent until a load finishes.
+The same screen downloads models to the computer (sizes shown first), with progress, pause,
+resume and cancel; downloads carry on if you close the phone app.
+
+Whole-server grants, secret-file approvals, **Allow all**, Pantry changes, deleting models
+and deleting chats stay on the computer. A phone can deny a computer-only request so it
 does not leave the agent waiting.
 
 Phone access keeps the computer awake by default. Closing the window hides it in the
-tray while access is on; use **Quit Lemonade Stand** in the menu to stop it. If the
-computer sleeps, loses the network, or the app quits, the phone shows it is offline.
+tray while access is on; use **Quit Lemonade Stand** in the menu to stop it.
+
+If the phone cannot reach the computer (another network, computer asleep, app closed), the
+app turns **read only** until it reconnects, which it does on its own. You can still read
+and copy what is already on the phone and type a draft; sending, approvals, new chats and
+Pitchers are greyed out. A silent drop is noticed within about 40 seconds.
+
 On a different network (or when the app cannot tell it is the same router after a
 restart), access waits until you press **Use the current network**.
 
@@ -545,6 +568,10 @@ folder next to your settings, one folder per recipe.
 
 ## Troubleshooting
 
+- **"Server offline" in the status bar.** Lemonade Stand needs a Lemonade Server
+  to talk to. Click **Server offline** and use **Download Lemonade Server** if you
+  don't have it yet. Install and start it, and the status turns online by itself.
+  If it runs at another address or needs an API key, enter those in the same popup.
 - **History shows “Backup copy” or “Unreadable conversation”.** If the main
   file can't be read, History opens the previous saved copy when available.
   If neither copy can be opened, the entry stays listed and shows the filename

@@ -37,6 +37,7 @@ interface Options {
   cancelPitcher?: (id: string) => void
   undo?: (token: string) => Promise<void>
   transcribe?: (audio: string, mime: string, signal: AbortSignal) => Promise<string>
+  models?: RemoteServerOptions['models']
   network?: { choose: typeof chooseInterface; list: typeof lanInterfaces; gateway: typeof gatewayFingerprint }
   ports?: { https: number; setup: number }
   server?: (options: RemoteServerOptions) => Pick<RemoteServer, 'start' | 'stop' | 'startSetup' | 'stopSetup' | 'revoke'>
@@ -224,7 +225,7 @@ export class RemoteController {
         pairing: this.pairing, sessions: this.options.sessions, iface, log: this.options.log,
         onPairingChange: () => this.emit(), status: this.options.status, recipes: this.options.recipes, forceStop: this.options.forceStop,
         pitchers: this.options.pitchers, runPitcher: this.options.runPitcher, cancelPitcher: this.options.cancelPitcher,
-        undo: this.options.undo, transcribe: this.options.transcribe
+        undo: this.options.undo, transcribe: this.options.transcribe, models: this.options.models
       }
       this.server = this.options.server?.(serverOptions) ?? new RemoteServer(serverOptions)
       await this.server.start()

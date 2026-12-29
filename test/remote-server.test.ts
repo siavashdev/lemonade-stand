@@ -180,6 +180,50 @@ describe('LAN HTTPS server', () => {
     expect((await call(server.port, '/api/sessions/command', { ...opts, method: 'POST', body: { type: 'answer', sessionId: 'a', kind: 'approval', id: 'secret', decision: 'deny' } })).status).toBe(200)
   })
 
+  it('does not let a paired phone send or steer a chat locked to Allow all', async () => {
+    const { server, pairing, cert, sessions } = await harness()
+    const { cookie } = paired(pairing)
+    const origin = `https://127.0.0.1:${server.port}`
+    const opts = { secure: true, ca: cert.ca, hostname: cert.hostname, headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' } }
+    const post = (body: object) => call(server.port, '/api/sessions/command', { ...opts, method: 'POST', body })
+    sessions.setPermissionModeLock('allow-all', () => {})
+
+    const send = { type: 'send', sessionId: 'a', input: { text: 'hello' } } as const
+    expect(json((await post(send)).body)).toMatchObject({ ok: false, message: expect.stringContaining('locked') })
+    expect(sessions.snapshot('desktop').sessions[0].busy).toBe(false)
+    expect(await sessions.command('desktop', send)).toEqual({ ok: true })
+    expect(json((await post({ type: 'influence', sessionId: 'a', item: { id: 'i', text: 'steer', mode: 'step' } })).body))
+      .toMatchObject({ ok: false, message: expect.stringContaining('locked') })
+    expect(sessions.snapshot('desktop').sessions[0]).toMatchObject({ permissionMode: 'allow-all', queued: [] })
+  })
+
+  it('offers models only to a paired phone, and holds messages while one loads', async () => {
+    const calls: string[] = []
+    let changing = false
+    const { server, pairing, cert } = await harness(true, {
+      models: {
+        get changing() { return changing },
+        state: async () => ({ models: [], downloads: [], busy: false }),
+        download: async (action, id) => { calls.push(`${action}:${id}`); return { ok: true } },
+        start: async (action, id) => { calls.push(`${action}:${id}`); changing = true; return { ok: true } }
+      }
+    })
+    const origin = `https://127.0.0.1:${server.port}`
+    const anonymous = { secure: true, ca: cert.ca, hostname: cert.hostname, headers: { Origin: origin, 'Content-Type': 'application/json' } }
+    expect((await call(server.port, '/api/models', anonymous)).status).toBe(401)
+    expect((await call(server.port, '/api/models/load', { ...anonymous, method: 'POST', body: { id: 'm' } })).status).toBe(401)
+    const { cookie } = paired(pairing)
+    const opts = { ...anonymous, headers: { ...anonymous.headers, Cookie: cookie } }
+    expect((await call(server.port, '/api/models', opts)).status).toBe(200)
+    expect((await call(server.port, '/api/models/delete', { ...opts, method: 'POST', body: { id: 'm' } })).status).toBe(404)
+    for (const action of ['download', 'pause', 'cancel']) await call(server.port, `/api/models/${action}`, { ...opts, method: 'POST', body: { id: 'm' } })
+    await call(server.port, '/api/models/load', { ...opts, method: 'POST', body: { id: 'm' } })
+    expect(calls).toEqual(['download:m', 'pause:m', 'cancel:m', 'load:m'])
+    const send = await call(server.port, '/api/sessions/command', { ...opts, method: 'POST', body: { type: 'send', sessionId: 'a', input: { text: 'hello' } } })
+    expect(send.status).toBe(403)
+    expect(send.body).toContain('still loading')
+  })
+
   it('exposes only the phone-safe Pitcher, undo and voice actions', async () => {
     const calls: string[] = []
     const { server, pairing, cert } = await harness(true, {

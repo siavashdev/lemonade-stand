@@ -92,6 +92,7 @@ import { normalizeAgentMode, normalizeSavedPlan } from '@shared/plan-pin'
 import type { SessionCommand } from '@shared/session-protocol'
 import { SessionService } from './sessions/service'
 import { RemoteController } from './remote/controller'
+import { ModelControl } from './remote/models'
 import { RemoteFiles } from './remote/store'
 import type { RemoteCommand } from '@shared/remote'
 import { PitcherScheduler } from './pitcher/scheduler'
@@ -321,7 +322,7 @@ const sessionService = new SessionService({
   permission: (sessionId, mode) => setPermissionMode(sessionId, mode),
   answer: answerPrompt,
   log: (error) => console.error('[sessions]', error)
-})
+}, config.permissionModeLock)
 
 sessionService.subscribe((update) => {
   for (const window of BrowserWindow.getAllWindows()) {
@@ -337,6 +338,11 @@ ipcMain.handle('sessions:connect', (event, initialId: string) => {
 })
 ipcMain.handle('sessions:command', (event, command: SessionCommand) =>
   sessionService.command(String(event.sender.id), command))
+ipcMain.handle('developer:set-permission-mode-lock', (event, mode: unknown) => {
+  if (event.sender !== mainWindow?.webContents) throw new Error('Developer Settings are only available in the main window.')
+  if (mode !== null && !isPermissionMode(mode)) throw new Error('Invalid permission mode lock.')
+  sessionService.setPermissionModeLock(mode, (permissionModeLock) => writeSettings(appPath, { permissionModeLock }))
+})
 
 // The main window, captured in createWindow(). Headless Pitcher pours use it to
 // report their status to an open UI (pitcher:event) and to raise desktop
@@ -345,6 +351,24 @@ let mainWindow: BrowserWindow | null = null
 let remoteTray: Tray | undefined
 let wakeId: number | undefined
 let quitRequested = false
+
+// Model changes asked for by the phone, with the same effects as the desktop's.
+const modelControl = new ModelControl({
+  list: () => lemonade.listModels(),
+  load: async (id) => {
+    const result = await lemonade.loadModel(id)
+    if (result.ok) writeSettings(appPath, { model: lemonade.activeModel })
+    return result
+  },
+  unload: (id) => lemonade.unloadModel(id),
+  downloads: () => lemonade.listDownloads(),
+  download: (id) => lemonade.startDownload(id),
+  controlDownload: (jobId, action) => lemonade.controlDownload(jobId, action),
+  working: () => sessionService.working || turns.active > 0 || runningPours.size > 0,
+  changed: () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('models:changed')
+  }
+})
 
 const remoteController = new RemoteController({
   files: new RemoteFiles(join(app.getPath('userData'), 'remote')),
@@ -393,12 +417,14 @@ const remoteController = new RemoteController({
   runPitcher: async (id) => {
     const p = readPitchers(appPath).find((item) => item.id === id)
     if (!p) return { ok: false, error: 'Pitcher not found.' }
+    if (modelControl.changing) return { ok: false, error: 'A model is still loading.' }
     void pourPitcher(p).catch((error) => console.error('[pitcher] remote pour failed:', error))
     return { ok: true }
   },
   cancelPitcher: (id) => { cancelledPours.add(id); runningPours.get(id)?.abort() },
   undo: (token) => mcp.undoFileChange(token),
   transcribe: (audio, mime, signal) => lemonade.transcribe(audio, mime, config.stt.model, signal),
+  models: modelControl,
   wake: (enabled) => {
     if (enabled && wakeId === undefined) wakeId = powerSaveBlocker.start('prevent-app-suspension')
     if (!enabled && wakeId !== undefined) {
@@ -1194,7 +1220,7 @@ ipcMain.handle('agent:compact', (_event, messages: ChatMessage[]) =>
 // the chosen size so it survives restarts (dev: config/settings.local.json;
 // packaged: the per-user settings.json). Only save when the reload succeeded.
 ipcMain.handle('agent:set-context', async (_event, ctxSize: number) => {
-  const info = await lemonade.setContextSize(ctxSize)
+  const info = await modelControl.track(() => lemonade.setContextSize(ctxSize))
   if (!info.error) writeSettings(appPath, { contextSize: info.contextSize })
   return info
 })
@@ -1225,7 +1251,7 @@ ipcMain.handle('agent:list-models', () => lemonade.listModels())
 // refreshed model list so the UI reflects the new loaded/active state. The
 // choice is persisted so the same model is active again after a restart.
 ipcMain.handle('agent:load-model', async (_event, id: string, ctxSize?: number) => {
-  const result = await lemonade.loadModel(id, ctxSize)
+  const result = await modelControl.track(() => lemonade.loadModel(id, ctxSize))
   if (!result.ok) throw new Error(result.error ?? 'Failed to load model')
   writeSettings(appPath, { model: lemonade.activeModel })
   return lemonade.listModels()
@@ -1235,7 +1261,7 @@ ipcMain.handle('agent:load-model', async (_event, id: string, ctxSize?: number) 
 // refreshed model list so the UI reflects the freed slot. Does not change the
 // app's active chat model.
 ipcMain.handle('agent:unload-model', async (_event, id: string) => {
-  const result = await lemonade.unloadModel(id)
+  const result = await modelControl.track(() => lemonade.unloadModel(id))
   if (!result.ok) throw new Error(result.error ?? 'Failed to unload model')
   return lemonade.listModels()
 })
@@ -1346,6 +1372,7 @@ ipcMain.handle('app:release-check', async () => {
   return difference && difference > 0 ? latest : null
 })
 ipcMain.handle('app:open-releases', () => shell.openExternal('https://github.com/siavashhub/lemonade-stand/releases'))
+ipcMain.handle('app:open-lemonade-download', () => shell.openExternal('https://lemonade-server.ai/#getting-started'))
 
 // Resolve a possibly-relative folder path to an absolute, existing location.
 // Absolute paths are used as-is; relative paths are tried against each
@@ -2049,8 +2076,9 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
 const scheduler = new PitcherScheduler(
   appPath,
   (p) => pourPitcher(p).then(() => undefined),
-  // "busy" = an interactive agent turn is in flight; never pour over the user.
-  () => sessionService.active > 0 || turns.active > 0
+  // "busy" = an interactive agent turn is in flight, or the model is being
+  // swapped; never pour over the user.
+  () => sessionService.active > 0 || turns.active > 0 || modelControl.changing
 )
 
 ipcMain.handle('pitcher:list', () => readPitchers(appPath))

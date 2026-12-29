@@ -1,5 +1,5 @@
 import type { SessionCommand } from './session-protocol'
-import type { DownloadJob, Pitcher } from './types'
+import type { DownloadJob, ModelInfo, Pitcher } from './types'
 
 export interface RemoteDevice {
   id: string
@@ -68,3 +68,18 @@ export interface RemoteStatus {
 }
 
 export interface RemotePitchers { pitchers: Pitcher[]; runningIds: string[] }
+
+export type ModelAction = 'load' | 'unload'
+
+export type DownloadAction = 'download' | 'pause' | 'cancel'
+
+export interface RemoteModels {
+  /** The server's whole catalogue; deleting stays on the computer. */
+  models: Omit<ModelInfo, 'systemPrompt' | 'components'>[]
+  /** Downloads under way, paused or failed. */
+  downloads: DownloadJob[]
+  /** A chat or Pitcher is running, so the model can't be changed yet. */
+  busy: boolean
+  changing?: { id: string; action: ModelAction }
+  error?: string
+}

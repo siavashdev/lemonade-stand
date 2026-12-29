@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentEvent, ChatMessage, ContextBreakdown, StoredSession, TurnOptions } from '../src/shared/types'
+import type { AgentEvent, ChatMessage, ContextBreakdown, PermissionMode, StoredSession, TurnOptions } from '../src/shared/types'
 import type { SessionBroadcast } from '../src/shared/session-protocol'
 import { buildSessionTurn } from '../src/shared/session-protocol'
 import { SessionService, type SessionDependencies } from '../src/main/sessions/service'
 import { actionForClient, initSessions, reduceSessions } from '../src/shared/sessions'
 
-function harness() {
+function harness(initialPermissionModeLock?: PermissionMode) {
   const stored = new Map<string, StoredSession>()
   const history: SessionDependencies['history'] = {
     list: () => [...stored.values()].map(({ id, title, createdAt, updatedAt, messageCount }) => ({ id, title, createdAt, updatedAt, messageCount })),
@@ -40,7 +40,7 @@ function harness() {
     answer: vi.fn(() => true),
     log: vi.fn()
   } satisfies SessionDependencies
-  const service = new SessionService(deps)
+  const service = new SessionService(deps, initialPermissionModeLock)
   const updates: SessionBroadcast[] = []
   service.subscribe((update) => updates.push(update))
   service.connect('desktop', 'a')
@@ -100,6 +100,36 @@ describe('main-process session service', () => {
     const phone = reduceSessions(initSessions('a'), { type: 'update', sessionId: 'a', update: (s) => ({ ...s, draft: { ...s.draft, input: 'phone draft' } }) })
     const after = reduceSessions(phone, { type: 'turn_started', sessionId: 'a', message: { role: 'user', content: 'desktop' }, entry: { kind: 'user', text: 'desktop' }, clearDraft: false })
     expect(after.byId.a.draft.input).toBe('phone draft')
+  })
+
+  it('locks existing, new and reopened chats while leaving saved chat permissions transient', async () => {
+    const { service, stored, running, updates } = harness('ask-per-tool')
+    const persist = vi.fn()
+    expect(service.snapshot('desktop').sessions[0].permissionMode).toBe('ask-per-tool')
+    await send(service)
+    expect(running.get('a')?.options.permissionMode).toBe('ask-per-tool')
+    expect(() => service.setPermissionModeLock('allow-all', persist)).toThrow(/running chats/)
+    expect(persist).not.toHaveBeenCalled()
+    running.get('a')?.emit({ type: 'done', reason: 'final' })
+    expect(stored.get('a')).not.toHaveProperty('permissionMode')
+    expect(await service.command('desktop', { type: 'patch', sessionId: 'a', patch: { permissionMode: 'manual' } }))
+      .toMatchObject({ ok: false, message: expect.stringContaining('locked') })
+
+    const saved = stored.get('a')!
+    stored.set('past', { ...saved, id: 'past' })
+    await service.command('desktop', { type: 'create', sessionId: 'b' })
+    expect(() => service.setPermissionModeLock('allow-all', () => { throw new Error('disk full') })).toThrow('disk full')
+    expect(service.snapshot('desktop').permissionModeLock).toBe('ask-per-tool')
+    service.setPermissionModeLock('allow-all', persist)
+    expect(persist).toHaveBeenCalledWith('allow-all')
+    expect(updates.at(-1)?.action).toEqual({ type: 'permission_mode_lock', mode: 'allow-all' })
+    await service.command('desktop', { type: 'open', sessionId: 'past' })
+    expect(service.snapshot('desktop').sessions.map((s) => s.permissionMode)).toEqual(['allow-all', 'allow-all', 'allow-all'])
+
+    service.setPermissionModeLock(null, persist)
+    expect(persist).toHaveBeenLastCalledWith(null)
+    expect(service.snapshot('desktop').sessions.map((s) => s.permissionMode)).toEqual(['manual', 'manual', 'manual'])
+    expect(await service.command('desktop', { type: 'patch', sessionId: 'b', patch: { permissionMode: 'ask-per-tool' } })).toEqual({ ok: true })
   })
 
   it('answers a prompt once, then sends the resolution to the other client', async () => {

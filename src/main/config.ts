@@ -6,8 +6,10 @@ import type {
   CatalogOption,
   McpServerConfig,
   OptionValues,
+  PermissionMode,
   Pitcher
 } from '@shared/types'
+import { isPermissionMode } from '@shared/session-protocol'
 import { DEFAULT_SYSTEM_PROMPT } from './agent/prompt'
 import { hasJsonFile, isJsonObject, readSavedJson, writeSavedJson } from './json-file'
 
@@ -78,6 +80,7 @@ export interface AppConfig {
   systemPrompt: string
   /** Prompt the user before every MCP tool call (default true). */
   requireApproval: boolean
+  permissionModeLock: PermissionMode | null
   /** Fraction (0-1) of the usable context budget at which older messages are
    * auto-summarized to reclaim room. 0 disables auto-compaction. */
   compactThreshold: number
@@ -121,6 +124,9 @@ export function loadConfig(cwd: string = process.cwd()): AppConfig {
   // saved choice, then env default, then the built-in default.
   const saved = readSettings(cwd)
   const toolResultMaxChars = envNumber('AGENT_TOOL_RESULT_MAX_CHARS')
+  if (saved.permissionModeLock != null && !isPermissionMode(saved.permissionModeLock)) {
+    console.warn('[config] ignoring an invalid permission mode lock')
+  }
 
   return {
     // 13305 is Lemonade Server's default port (its OpenAI-compatible routes live
@@ -147,6 +153,7 @@ export function loadConfig(cwd: string = process.cwd()): AppConfig {
       saved.enableThinking ?? (process.env.LEMONADE_ENABLE_THINKING ?? 'true') !== 'false',
     systemPrompt: process.env.AGENT_SYSTEM_PROMPT ?? DEFAULT_SYSTEM_PROMPT,
     requireApproval: (process.env.AGENT_REQUIRE_APPROVAL ?? 'true') !== 'false',
+    permissionModeLock: isPermissionMode(saved.permissionModeLock) ? saved.permissionModeLock : null,
     compactThreshold: clampFraction(
       Number(process.env.AGENT_COMPACT_THRESHOLD ?? '0.85'),
       0.85
@@ -191,6 +198,7 @@ const PITCHERS_LOCAL_FILE = 'config/pitchers.local.json'
 
 /** User-chosen state that must survive restarts (e.g. the active chat model). */
 export interface AppSettings {
+  permissionModeLock?: PermissionMode | null
   globalInstructions?: string
   projectInstructions?: Record<string, string>
   /** The model the user last loaded as the agent's chat model, if any. */
@@ -228,10 +236,12 @@ function readSettingsFile(cwd: string, file: string): AppSettings | null {
   const saved = readSavedJson(path, isJsonObject)
   if (saved.status === 'recovered') {
     console.warn(`[config] using the settings backup for ${path} (${saved.reason})`)
+    // An older copy could re-enable a permission override the user turned off.
+    return { ...saved.value, permissionModeLock: null }
   } else if (saved.status === 'unreadable') {
     console.error(`[config] cannot read ${path} (${saved.reason}); using other settings or defaults`)
   }
-  return saved.status === 'ok' || saved.status === 'recovered' ? saved.value : null
+  return saved.status === 'ok' ? saved.value : null
 }
 
 /** Read persisted UI/app settings, with the gitignored local override
@@ -255,7 +265,11 @@ export function writeSettings(cwd: string, settings: AppSettings): void {
   const path = resolve(cwd, target)
   const saved = readSavedJson(path, isJsonObject)
   const existing = saved.status === 'ok' || saved.status === 'recovered' ? saved.value : {}
-  writeSavedJson(path, { ...existing, ...settings }, saved)
+  writeSavedJson(path, {
+    ...existing,
+    ...(saved.status === 'recovered' ? { permissionModeLock: null } : {}),
+    ...settings
+  }, saved)
 }
 
 // Fallback used when config/phrases.json is missing or malformed, so the

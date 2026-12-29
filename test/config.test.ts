@@ -68,6 +68,28 @@ describe('settings storage', () => {
     expect(() => writeSettings(dir, { speak: true })).toThrow(/Cannot replace unreadable file/)
     expect(readFileSync(base, 'utf8')).toBe('[')
   })
+
+  it('loads and clears the permission lock without restoring it from a stale backup', () => {
+    writeSettings(dir, { permissionModeLock: 'allow-all', contextSize: 8192 })
+    expect(loadConfig(dir).permissionModeLock).toBe('allow-all')
+    writeSettings(dir, { permissionModeLock: null })
+    expect(loadConfig(dir).permissionModeLock).toBeNull()
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      writeFileSync(base, '[')
+      expect(loadConfig(dir).permissionModeLock).toBeNull()
+      writeSettings(dir, { speak: true })
+      expect(loadConfig(dir).permissionModeLock).toBeNull()
+      expect(readSettings(dir)).toMatchObject({ contextSize: 8192, speak: true })
+
+      writeFileSync(base, '{"permissionModeLock":"unknown"}')
+      expect(loadConfig(dir).permissionModeLock).toBeNull()
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('invalid permission mode lock'))
+    } finally {
+      warn.mockRestore()
+    }
+  })
 })
 
 describe('catalog.json', () => {

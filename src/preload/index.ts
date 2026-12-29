@@ -17,6 +17,7 @@ import type {
 const api: RendererApi = {
   connectSessions: (initialId) => ipcRenderer.invoke('sessions:connect', initialId),
   sessionCommand: (command) => ipcRenderer.invoke('sessions:command', command),
+  setPermissionModeLock: (mode) => ipcRenderer.invoke('developer:set-permission-mode-lock', mode),
   onSessionBroadcast(handler) {
     const listener = (_event: unknown, update: Parameters<typeof handler>[0]): void => handler(update)
     ipcRenderer.on('sessions:update', listener)
@@ -35,6 +36,7 @@ const api: RendererApi = {
   getDataFolder: () => ipcRenderer.invoke('app:data-folder'),
   checkForRelease: () => ipcRenderer.invoke('app:release-check'),
   openReleases: () => ipcRenderer.invoke('app:open-releases'),
+  openLemonadeDownload: () => ipcRenderer.invoke('app:open-lemonade-download'),
   // Read from the --app-debug=<0|1> argument injected via webPreferences
   // additionalArguments, so the renderer knows the debug flag synchronously.
   debug: process.argv.some((a) => a === '--app-debug=1'),
@@ -62,6 +64,12 @@ const api: RendererApi = {
     const listener = (): void => handler()
     ipcRenderer.on('servers:changed', listener)
     return () => ipcRenderer.removeListener('servers:changed', listener)
+  },
+
+  onModelsChanged(handler: () => void): () => void {
+    const listener = (): void => handler()
+    ipcRenderer.on('models:changed', listener)
+    return () => ipcRenderer.removeListener('models:changed', listener)
   },
 
   undoFileChange(token: string): Promise<void> {
