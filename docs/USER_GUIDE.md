@@ -53,8 +53,10 @@ sending any chat or project data. The check is off by default.
 
 The agent starts with a small built-in tool set and discovers/loads connected
 MCP tool schemas only when a task needs them. Tools and their results stay local.
-Filesystem `write_file` and `edit_file` approval cards include a diff, and so do
-Word & Excel changes. Existing files can be undone from the transcript only while
+Filesystem `write_file` and `edit_file` approval cards include a diff. If a
+Filesystem diff cannot be prepared, the file stays untouched and the agent sees
+the error so it can recover. Word & Excel changes also include a diff.
+Existing files can be undone from the transcript only while
 their contents still match the agent's change. If a server cannot safely restore a
 change (for example, it has no `delete_file` tool for a new file), the card or
 result says so.

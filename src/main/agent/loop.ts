@@ -29,7 +29,7 @@ import { normalizeTrigger } from '@shared/schedule'
 import type { LemonadeClient } from '../lemonade/client'
 import { RepetitionError, StallError } from '../lemonade/errors'
 import { parseContextOverflow } from '../lemonade/models'
-import type { McpManager } from '../mcp/manager'
+import { FilePreviewError, type McpManager } from '../mcp/manager'
 import type { ChatContext, OfficeKind } from '../documents/protocol'
 import { compactConversation, estimateMessageTokens, type CompactionDeps } from './compaction'
 import { errorHint } from './error-hints'
@@ -2527,7 +2527,31 @@ export class Agent {
     // gets a synthetic result so the model can react rather than hang. A denial
     // may carry a reason (e.g. a pour blocking a tool not in its allow-list) so
     // the transcript and the model see *why*, not a generic "denied by user".
-    const decision = await approve({ server: serverId, tool: toolLabel, qualified: target, args })
+    let decision: ApproveResult
+    try {
+      decision = await approve({ server: serverId, tool: toolLabel, qualified: target, args })
+    } catch (err) {
+      if (!(err instanceof FilePreviewError)) throw err
+      if (signal?.aborted) {
+        this.skipCall(call, messages)
+        return
+      }
+      const text = boundToolResult(
+        neutralizeNoteLabel(`Tool error: ${err.message}`),
+        resolveResultCap(turn.contextSize, this.options.toolResultMaxChars)
+      ).text
+      this.failCall(
+        call,
+        messages,
+        emit,
+        outcome,
+        turn,
+        { server: serverId, tool: toolLabel },
+        text,
+        callIdentity(target, args)
+      )
+      return
+    }
     // A Stop declines the open approval; that is not the user's decision, so it is
     // not recorded as one.
     if (signal?.aborted) {

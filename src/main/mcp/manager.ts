@@ -88,6 +88,13 @@ export interface FileMutationPreview {
   error?: string
 }
 
+export class FilePreviewError extends Error {
+  constructor(cause: unknown) {
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    super(`Could not prepare the file change; nothing was written. ${detail}`, { cause })
+  }
+}
+
 interface DocumentPreview {
   qualifiedName: string
   args: string
@@ -556,23 +563,27 @@ export class McpManager {
     if (refused) return { id: randomUUID(), path: '', diff: '', error: refused }
     const mutation = this.fileMutation(qualifiedName, args)
     if (!mutation) return undefined
-    const before = await this.readFile(mutation.serverId, mutation.path)
-    if (mutation.toolName === 'edit_file' && before === null) {
-      throw new Error(`Cannot preview edit: ${mutation.path} does not exist or is not readable.`)
-    }
-
+    let before: string | null
     let diff: string
-    if (mutation.toolName === 'write_file') {
-      diff = textDiff(mutation.path, before ?? '', args.content as string)
-    } else {
-      if (!this.hasTool(`${mutation.serverId}__edit_file`)) {
-        throw new Error(`Cannot preview edit: ${mutation.serverId} has no edit_file tool.`)
+    try {
+      before = await this.readFile(mutation.serverId, mutation.path)
+      if (mutation.toolName === 'write_file') {
+        diff = textDiff(mutation.path, before ?? '', args.content as string)
+      } else {
+        if (before === null) {
+          throw new Error(`Cannot preview edit: ${mutation.path} does not exist or is not readable.`)
+        }
+        if (!this.hasTool(`${mutation.serverId}__edit_file`)) {
+          throw new Error(`Cannot preview edit: ${mutation.serverId} has no edit_file tool.`)
+        }
+        const dryRun = await this.callTool(qualifiedName, { ...args, dryRun: true })
+        if (dryRun.text.startsWith('Tool error:')) {
+          throw new Error(`Could not preview ${mutation.path}: ${dryRun.text}`)
+        }
+        diff = dryRun.text
       }
-      const dryRun = await this.callTool(qualifiedName, { ...args, dryRun: true })
-      if (dryRun.text.startsWith('Tool error:')) {
-        throw new Error(`Could not preview ${mutation.path}: ${dryRun.text}`)
-      }
-      diff = dryRun.text
+    } catch (err) {
+      throw new FilePreviewError(err)
     }
 
     const id = randomUUID()
