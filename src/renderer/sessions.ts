@@ -262,6 +262,15 @@ function addEntry(s: SessionRuntime, entry: TranscriptEntry): SessionRuntime {
   return { ...s, entries: [...s.entries, entry] }
 }
 
+/** Index of the reasoning block still being streamed, or -1. The reply may already
+ * be streaming below it, so that preview is looked past. */
+function liveReasoningIndex(entries: TranscriptEntry[]): number {
+  let index = entries.length - 1
+  let entry = entries[index]
+  while (entry?.kind === 'assistant' && entry.streaming) entry = entries[--index]
+  return entry?.kind === 'reasoning' && entry.streaming ? index : -1
+}
+
 /** The turn is over: file what it produced, and clear anything still waiting on
  * it. `keepReplies` is false when the send itself failed, so replies that never
  * completed aren't added to the model's history. */
@@ -317,9 +326,10 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
     case 'reasoning_delta': {
       // A chunk of live chain-of-thought. Append to the in-progress reasoning
       // block if one is still streaming; otherwise start a fresh one.
-      const last = s.entries[s.entries.length - 1]
-      if (last && last.kind === 'reasoning' && last.streaming) {
-        return { ...s, entries: [...s.entries.slice(0, -1), { ...last, text: last.text + event.text }] }
+      const index = liveReasoningIndex(s.entries)
+      const live = s.entries[index]
+      if (live?.kind === 'reasoning') {
+        return { ...s, entries: s.entries.with(index, { ...live, text: live.text + event.text }) }
       }
       return addEntry(s, { kind: 'reasoning', text: event.text, streaming: true })
     }
@@ -327,9 +337,9 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
       // Display-only chain-of-thought, never part of the model-facing history. This
       // is the final text for the turn: it replaces the live-streamed preview
       // (authoritative) and drops `streaming` so the panel collapses to a summary.
-      const last = s.entries[s.entries.length - 1]
-      if (last && last.kind === 'reasoning' && last.streaming) {
-        return { ...s, entries: [...s.entries.slice(0, -1), { kind: 'reasoning', text: event.text }] }
+      const index = liveReasoningIndex(s.entries)
+      if (index >= 0) {
+        return { ...s, entries: s.entries.with(index, { kind: 'reasoning', text: event.text }) }
       }
       return addEntry(s, { kind: 'reasoning', text: event.text })
     }
