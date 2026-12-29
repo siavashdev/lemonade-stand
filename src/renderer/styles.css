@@ -3671,6 +3671,38 @@ button.server-status:hover {
   border-color: var(--accent);
 }
 
+.server-connection .context-editor {
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+
+.server-connection .context-editor > .context-editor-note {
+  line-height: 1.5;
+}
+
+.server-setup {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+}
+
+.server-setup ol {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.server-setup code {
+  color: var(--text);
+}
+
 .conn-label {
   display: flex;
   flex-direction: column;
@@ -5350,4 +5382,104 @@ button.server-status:hover {
   font-weight: 600;
 }
 
+.remote-select {
+  min-width: 0;
+  max-width: 60%;
+  padding: 5px 8px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 12px;
+}
+.remote-resume,
+.remote-reset { margin-top: 12px; }
+.remote-setup-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
+.help-steps small { display: block; color: var(--muted); font-size: 11.5px; }
+.remote-fingerprint { margin-top: 8px; }
+.remote-fingerprint code { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.remote-error { color: var(--err-text); }
+.remote-warning { color: var(--warn-text); }
+
+/* What's new (WhatsNew.tsx): a centred one-page dialog that scrolls when needed. */
+.whats-new {
+  width: min(780px, 92vw);
+  max-height: 90vh;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  /* It can reach over the top bar's window-drag region, which would swallow clicks. */
+  -webkit-app-region: no-drag;
+}
+
+.whats-new[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.whats-new::backdrop { background: rgba(0, 0, 0, 0.5); }
+
+.whats-new-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Focused on opening so keys scroll it; it isn't a control. */
+.whats-new-body:focus { outline: none; }
+
+.whats-new-foot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.whats-new-foot small { margin-right: auto; color: var(--err-text); }
+
+.developer-settings {
+  width: min(460px, 92vw);
+  max-height: 90vh;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.developer-settings::backdrop { background: rgba(0, 0, 0, 0.5); }
+
+.developer-settings-body {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+
+.developer-settings-body p { margin: 0; }
+.developer-settings-body button { justify-self: start; }
+.developer-warning { color: var(--warn-text); }
+.developer-lock-note { padding: 8px 10px; }
+
+.developer-settings-body select {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.remote-pair { display: grid; gap: 12px; padding: 13px; }
+.remote-pair p { margin: 0; text-align: center; }
+.remote-actions { display: flex; gap: 8px; }
+.remote-actions button { flex: 1; }
+.remote-qrs { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.remote-qrs > div { display: grid; gap: 8px; justify-items: center; align-content: start; text-align: center; }
+.remote-qrs img { width: 192px; max-width: 100%; height: auto; background: white; border-radius: 6px; }
+.remote-qrs a { color: var(--accent-ink); font-size: 11px; overflow-wrap: anywhere; }
 

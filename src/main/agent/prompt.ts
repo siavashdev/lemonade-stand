@@ -47,6 +47,8 @@ export interface EnvironmentFacts {
   timeZone?: string
   /** Folders the path-based tool servers (the filesystem server) may use. */
   roots: string[]
+  /** The Documents tools' folder, when they are connected. */
+  documentsFolder?: string
   /** Ids of the connected tool servers. */
   servers: string[]
 }
@@ -72,6 +74,13 @@ export function buildEnvironmentBlock(facts: EnvironmentFacts): string {
   if (facts.roots.length > 0) {
     lines.push(
       `- The filesystem tools may only use these folders: ${facts.roots.join(', ')}. Paths outside them are refused, and relative paths resolve inside them.`
+    )
+  }
+  if (facts.documentsFolder) {
+    lines.push(
+      '- For Word and Excel files use the documents tools (load them with load_tools): doc_outline and doc_read to look, ' +
+        'doc_edit and sheet_edit to change, doc_create and sheet_create for new files. Originals are never changed; ' +
+        `results are saved in a folder for this chat inside ${facts.documentsFolder}. Tell the user the path the tool result gives.`
     )
   }
   if (facts.servers.length > 0) {

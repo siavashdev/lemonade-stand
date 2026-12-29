@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- The app logo without its rounded square: phones cut their own shape out of a
+       full-bleed icon. Keep the artwork inside the central circle (radius 25). -->
+  <rect width="64" height="64" fill="#f4f4f5"/>
+  <path d="M0 15 H64 V21 H0 Z" fill="#5aa14e"/>
+  <path d="M8 15 V21 M20 15 V21 M32 15 V21 M44 15 V21 M56 15 V21" stroke="#ffffff" stroke-width="4"/>
+  <path d="M19 28 V47 H30" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M45 32 C45 28 35 28 35 33 C35 37 45 37 45 42 C45 47 35 47 35 43" fill="none" stroke="#1a1a1e" stroke-width="5" stroke-linecap="round"/>
+</svg>

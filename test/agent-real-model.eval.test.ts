@@ -1,33 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isIP } from 'node:net'
 import { Agent } from '../src/main/agent/loop'
 import { LemonadeClient } from '../src/main/lemonade/client'
 import type { AgentEvent, ChatMessage } from '../src/shared/types'
 import type { ChatCompletionTool } from 'openai/resources/chat/completions'
+import { assertLoopbackEndpoint } from './helpers/eval'
 
 const enabled = process.env.LEMONADE_EVAL === '1'
 const baseUrl = process.env.LEMONADE_EVAL_BASE_URL ?? ''
 const model = process.env.LEMONADE_EVAL_MODEL ?? ''
 
-function assertLoopbackEndpoint(value: string): void {
-  let url: URL
-  try {
-    url = new URL(value)
-  } catch {
-    throw new Error('LEMONADE_EVAL_BASE_URL must be a local Lemonade HTTP endpoint.')
-  }
-  const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (!['localhost', '::1'].includes(hostname) && !(isIP(hostname) === 4 && hostname.startsWith('127.'))) {
-    throw new Error('Real-model evaluation is local-only; use localhost, 127.0.0.0/8, or ::1.')
-  }
-  if (!model) throw new Error('Set LEMONADE_EVAL_MODEL to a downloaded local chat model.')
-}
-
 describe.skipIf(!enabled)('real local model evaluation', () => {
   it(
     'discovers and loads a local tool, uses its result, and reports the verified answer',
     async () => {
-      assertLoopbackEndpoint(baseUrl)
+      assertLoopbackEndpoint(baseUrl, model)
       const tool: ChatCompletionTool = {
         type: 'function',
         function: {

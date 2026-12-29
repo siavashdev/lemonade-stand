@@ -13,6 +13,7 @@ interface Props {
   releaseStatus: { update?: string; error?: string }
   onOpenModels: () => void
   onOpenPantry: () => void
+  onOpenWhatsNew: () => void
 }
 
 const TABS = [
@@ -221,6 +222,13 @@ export function LocalHelp(props: Props): JSX.Element {
                   checked={props.updateChecks}
                   onChange={props.setUpdateChecks}
                 />
+                <div className="help-row">
+                  <span>
+                    What&apos;s new
+                    <small>The latest features at a glance.</small>
+                  </span>
+                  <button className="help-btn" onClick={props.onOpenWhatsNew}>Show</button>
+                </div>
                 <div className="help-row">
                   <span>
                     Release notes and downloads

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { READ, call, harness, say } from './helpers/scripted-agent'
+import { describe, expect, it, vi } from 'vitest'
+import { READ, call, harness, say, tool } from './helpers/scripted-agent'
 
 describe('on-demand MCP tools', () => {
   it('starts with discovery helpers and keeps loaded schemas for the rest of the turn', async () => {
@@ -25,16 +25,38 @@ describe('on-demand MCP tools', () => {
     expect(h.history.some((message) => message.role === 'tool' && /Loaded srv__read/.test(String(message.content)))).toBe(true)
   })
 
-  it('does not execute a discovered MCP tool until it has been loaded', async () => {
+  it('loads and runs a tool called without loading it, still asking for approval', async () => {
+    const approve = vi.fn(async () => true)
     const h = harness({
       tools: [READ],
       preloadTools: false,
-      steps: [call('srv__read', { path: '/tmp/example.txt' }), say('I need the tool first.')]
+      approve,
+      // The name also lacks its server prefix.
+      steps: [call('read', { path: '/tmp/example.txt' }), say('Read complete.')]
     })
 
     await h.run()
 
-    expect(h.callTool).not.toHaveBeenCalled()
-    expect(h.history.some((message) => message.role === 'tool' && /has not been loaded/.test(String(message.content)))).toBe(true)
+    expect(approve).toHaveBeenCalledWith(expect.objectContaining({ qualified: 'srv__read' }))
+    expect(h.callTool).toHaveBeenCalledWith('srv__read', { path: '/tmp/example.txt' }, expect.anything())
+    expect(h.requests[1].tools.map((tool) => tool.function.name)).toContain('srv__read')
+  })
+
+  it('loads the Documents tools when a Word or Excel file comes up, and tells them the chat', async () => {
+    const outline = tool('documents__doc_outline', { path: { type: 'string' } }, ['path'])
+    const context = { sessionId: 's1', chatName: 'Budget', attachments: [] }
+    const h = harness({
+      tools: [outline],
+      documents: [outline],
+      preloadTools: false,
+      history: [{ role: 'user', content: 'Add a column to budget.xlsx' }],
+      session: { toolContext: () => context },
+      steps: [call('documents__doc_outline', { path: 'budget.xlsx' }), say('Done.')]
+    })
+
+    await h.run()
+
+    expect(h.requests[0].tools.map((t) => t.function.name)).toContain('documents__doc_outline')
+    expect(h.callTool).toHaveBeenCalledWith('documents__doc_outline', { path: 'budget.xlsx' }, expect.objectContaining({ context }))
   })
 })

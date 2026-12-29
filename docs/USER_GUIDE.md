@@ -17,10 +17,22 @@ you're asked:
   keeps going past its step limit instead of asking whether to continue (the
   Stop button still halts it).
 
-Each new chat starts in **Manual permissions**, including the chat opened at
+By default, each new chat starts in **Manual permissions**, including the chat opened at
 startup. Changing modes affects only the current chat, not other chats running
 in the background. The mode and any approvals you granted for a chat are not
 saved across app restarts.
+
+**Developer Settings** are hidden from the menu. Press **Ctrl+Shift+Y** (Windows/Linux)
+or **Command+Shift+Y** (macOS) to open them. With all chats idle, you can lock one
+permission mode for all open, new, and reopened chats. The lock persists after
+restart. To restore per-chat permissions, select **Off** and apply; open chats
+return to **Manual permissions**. Use **Allow all** only if you understand the
+risk of skipping normal approval prompts. Secret-file approvals still apply.
+When **Allow all** is locked, paired phones can still read chats but cannot
+send messages or steer turns.
+
+After installing or upgrading, a **What's new** page shows the latest features.
+It appears once; reopen it from **Help & preferences → Data & updates**.
 
 Open **Help & preferences** from the main menu for shortcuts, chat text size,
 reduced motion, and the local data folder. Use **Ctrl/Command+Shift+N** for a new
@@ -44,10 +56,13 @@ sending any chat or project data. The check is off by default.
 
 The agent starts with a small built-in tool set and discovers/loads connected
 MCP tool schemas only when a task needs them. Tools and their results stay local.
-Filesystem `write_file` and `edit_file` approval cards include a diff. Existing
-files can be undone from the transcript only while their contents still match
-the agent's change. If a server cannot safely restore a change (for example, it
-has no `delete_file` tool for a new file), the card or result says so.
+Filesystem `write_file` and `edit_file` approval cards include a diff. If a
+Filesystem diff cannot be prepared, the file stays untouched and the agent sees
+the error so it can recover. Word & Excel changes also include a diff.
+Existing files can be undone from the transcript only while
+their contents still match the agent's change. If a server cannot safely restore a
+change (for example, it has no `delete_file` tool for a new file), the card or
+result says so.
 
 While the agent is working the chat box stays open, so you can change its
 direction mid-task. Type a message and press **Enter** to **influence** it: the agent
@@ -266,24 +281,47 @@ file**. Requires `uvx`.
 
 ---
 
-### 8. Word Documents 📄 (`word`)
+### 8. Word & Excel 📝 (`documents`)
 
-Turns Markdown the agent writes into a Word (`.docx`) document: headings, lists,
-tables, links, and code blocks. It only **creates** documents; it can't edit an
-existing one or add comments or tracked changes. No Word install, and no Node or
-`uvx` on your PATH, is needed.
+Creates and edits Word (`.docx`) and Excel (`.xlsx`) files. It is built into the
+app and works offline: no Office, Node or `uvx` is needed. When enabling it, pick
+the **folder for documents** (it starts with your Filesystem folder).
 
-**Tools:** `convert_markdown_to_word`
+- **Originals are never changed.** New and edited files are saved in
+  `<documents folder>/<chat name>/output/`. Asking for more changes to the same
+  file updates that copy, and each save can be **undone** from the transcript. A
+  scheduled Pitcher saves each run in its own dated folder.
+- **What it can read:** files in the documents folder, and files you attach to the
+  chat from anywhere.
+- **Word:** documents from Markdown (headings, lists, tables, links, local
+  pictures), optionally with your own `.docx`/`.dotx` template. Edits are
+  **tracked changes** you accept or reject in Word: replace, insert, delete,
+  restyle, comment, and table rows and cells. Ask it to *update in place* for a
+  copy without tracked changes.
+- **Excel:** workbooks with formulas, totals, number formats and charts, also from
+  CSV or JSON files. It changes cells, adds rows (extending tables, totals and
+  formulas), columns, sheets and charts, and recalculates formulas.
+- **Checks before saving:** if something you didn't ask to change would change, or
+  the file would be damaged, nothing is saved. The approval card shows what will
+  change.
 
-The tool saves to whatever absolute `.docx` path the agent picks, and it won't
-replace an existing file unless you ask it to. Tell the agent where to save, for
-example a folder the **Filesystem** server can access.
+It doesn't make PowerPoint files, pivot tables or macros, can't open
+password-protected files, and doesn't preview pages, so open the result to check
+the layout. A larger context window (16k or more) helps with long documents.
+
+**Tools:** `doc_outline`, `doc_read`, `doc_create`, `doc_edit`, `sheet_create`,
+`sheet_edit`, `doc_check`
 
 **Try these prompts:**
 
-- "Write a one-page lemonade stand menu and **save it as a Word document** at `C:\temp\lemonade-stand\menu.docx`."
-- "Make a Word document with a table of this week's sales: Mon $20, Tue $35, Wed $28. Save it as `sales.docx` in my allowed folder."
-- "**Overwrite** `menu.docx` with a new version that adds an iced tea section."
+- "Create `report.docx` with a short summary and a table of this week's sales: Mon $20, Tue $35, Wed $28."
+- "In `report.docx`, change *this week* to *last week*."
+- "Make `budget.xlsx` with Rent 1200, Power 150, Lemons 300 and a total."
+- "Add Sugar 40 to `budget.xlsx`."
+- Attach a CSV file and ask: "Turn this into a spreadsheet with a chart."
+
+The create-only *Word Documents* tool (`word`) from earlier versions is no longer
+in the Market. If you added it, it keeps working.
 
 ---
 
@@ -336,6 +374,10 @@ nothing is running. When a task finishes (or fails) while Lemonade Stand isn't t
 focused window, you get a desktop notification; click it to jump back. A task that
 stopped before it finished says it **needs your attention** instead of "task
 complete". Stopping a task yourself doesn't notify.
+
+In the chat, once nothing new has appeared for 10 seconds, the working line counts the
+seconds. Some model servers send a file the agent is writing only when the whole file is
+ready, so a large one can take a few minutes with nothing else to show.
 
 ---
 
@@ -396,6 +438,9 @@ retries, tool calls, its plan or Napkin) shows up in the session you are looking
   from History stops it first.
 - A reply is spoken aloud only for the session you are looking at.
 - Each session keeps its own half-typed message, so switching away and back doesn't lose it.
+- Reloading the window keeps running tasks and their progress, and a crashed window
+  reloads once to show them again. Closing the window stops them (unless **Phone access**
+  is on, which keeps the app in the tray); keep it open while the agent works.
 
 > **One model, one turn at a time.** Lemonade runs your model with a single slot by
 > default, so sessions take turns at the model: while one is generating, another waits
@@ -403,6 +448,72 @@ retries, tool calls, its plan or Napkin) shows up in the session you are looking
 > freely). Each session is a little slower while the others are busy. Tools that are
 > single instances, such as the Playwright browser, are shared by every session, so avoid
 > driving the same browser from two sessions at once.
+
+---
+
+## Phone access
+
+Open the hamburger menu → **Phone access**. It is off by default. Turn it on, then
+choose **Add a phone**. The computer and phone must be on the same private network;
+guest Wi-Fi and some phone VPNs block them from seeing each other.
+
+The same steps, for iPhone and Android, are in the app under **Phone access → How to set
+up your phone**.
+
+1. Scan **1. Trust this computer** and install the certificate. Before going further,
+   compare the SHA-256 fingerprint in the phone's **certificate details** with the one on
+   the computer, and remove the certificate if they differ. The setup page travels over
+   plain HTTP, so only the certificate details can be trusted for this.
+   - **iPhone:** install the profile, then check the fingerprint under Settings → General →
+     VPN & Device Management → the profile → More Details. Then enable full trust in
+     Settings → General → About → Certificate Trust Settings.
+   - **Android:** download the certificate, then Settings → Security & privacy → More
+     security settings → Encryption & credentials → Install a certificate → CA
+     certificate. Check the fingerprint under Trusted credentials → User in the same
+     place. Names vary by phone; searching Settings for "CA certificate" also finds it.
+     Android may warn that the network can be monitored; this certificate is limited to
+     this computer and private LAN addresses.
+2. Scan **2. Pair**. The phone and computer show the same number; press **Allow this
+   phone** on the computer. The links use the computer's IP address, so if that address
+   changes, pair the phone again (reserving the address in your router prevents this). If
+   a page will not load, allow TCP ports 8443 and 18443 through the computer's firewall.
+3. Add the page to the phone's Home Screen. On iPhone, do this after pairing so the
+   sign-in cookie is copied into the installed web app.
+
+The phone app opens on a new chat; the round **+** button in the bottom bar starts another
+from anywhere. It uses the desktop's colours and icons, and follows the phone's light or
+dark setting unless you choose one under **Settings → Theme**.
+
+The phone can open and create chats, send and steer messages, approve ordinary tool
+calls (including **Always in this chat**), answer questions, and see plans and status.
+It can also attach photos, dictate, compact, rename, undo a file change, and list/run/stop
+Pitchers.
+
+Tap the model name above the message box (or **Status → Model**) to see downloaded models,
+switch to one or unload it. It asks first, because the computer uses the same model. Changes
+wait while a chat or Pitcher is running, and messages can't be sent until a load finishes.
+The same screen downloads models to the computer (sizes shown first), with progress, pause,
+resume and cancel; downloads carry on if you close the phone app.
+
+Whole-server grants, secret-file approvals, **Allow all**, Pantry changes, deleting models
+and deleting chats stay on the computer. A phone can deny a computer-only request so it
+does not leave the agent waiting.
+
+Phone access keeps the computer awake by default. Closing the window hides it in the
+tray while access is on; use **Quit Lemonade Stand** in the menu to stop it.
+
+If the phone cannot reach the computer (another network, computer asleep, app closed), the
+app turns **read only** until it reconnects, which it does on its own. You can still read
+and copy what is already on the phone and type a draft; sending, approvals, new chats and
+Pitchers are greyed out. A silent drop is noticed within about 40 seconds.
+
+On a different network (or when the app cannot tell it is the same router after a
+restart), access waits until you press **Use the current network**.
+
+Alerts are from the web app itself: banners, optional sound/vibration, and best-effort
+browser notifications while the page is hidden. Nothing goes through Apple or Google.
+A locked phone or closed web app cannot receive alerts; **Keep screen on** helps if you
+leave the phone beside you. On iPhone, the installed app needs iOS 18.4+ for that switch.
 
 ---
 
@@ -479,13 +590,17 @@ folder next to your settings, one folder per recipe.
 | Memory | "Remember my recipe uses 4 lemons." | No |
 | Time | "What time is it in Tokyo?" | No |
 | SQLite | "List the tables in my database." | `.db` file |
-| Word Documents | "Save a short menu as `menu.docx` in my allowed folder." | No (tell it where to save) |
+| Word & Excel | "Make `budget.xlsx` with Rent 1200, Lemons 300 and a total." | Folder |
 | Playwright Browser | "Open example.com and tell me what it says." | No (needs Chrome, Edge, or Playwright Chromium) |
 
 ---
 
 ## Troubleshooting
 
+- **"Server offline" in the status bar.** Lemonade Stand needs a Lemonade Server
+  to talk to. Click **Server offline** and use **Download Lemonade Server** if you
+  don't have it yet. Install and start it, and the status turns online by itself.
+  If it runs at another address or needs an API key, enter those in the same popup.
 - **History shows “Backup copy” or “Unreadable conversation”.** If the main
   file can't be read, History opens the previous saved copy when available.
   If neither copy can be opened, the entry stays listed and shows the filename
@@ -523,8 +638,8 @@ folder next to your settings, one folder per recipe.
   4,096-token context."** The server loaded the model with a small context
   window. Raise it from the context button in the status bar, or start a new
   session.
-- **Stuck server after a reload.** The server is still generating but the chat
-  was cleared, so there is no Stop button. Click **Server online** in the status
+- **Stuck server after stopping.** The server is still generating even though the
+  task was stopped. Click **Server online** in the status
   bar: it shows whether the server is generating, and **Stop inference** aborts
   every request the app has open. If the server still reports busy, another
   client is driving it; unload the model from **Models** (the **Unload** button

@@ -17,7 +17,7 @@ import {
   type QueuedInfluence,
   type SessionsAction,
   type SessionsState
-} from '../src/renderer/sessions'
+} from '../src/shared/sessions'
 
 const emit = (sessionId: string, event: AgentEvent): SessionsAction => ({
   type: 'event',
@@ -495,6 +495,32 @@ describe('how a turn ends', () => {
       text: 'Raised the reply limit for this turn.'
     })
     expect(state.byId.a.busy).toBe(true)
+  })
+
+  it('keeps one reasoning block when the reply streams below it', () => {
+    const streaming = run(
+      twoRunningSessions(),
+      emit('a', { type: 'reasoning_delta', text: 'think' }),
+      emit('a', { type: 'assistant_text_delta', text: 'Hel' }),
+      emit('a', { type: 'reasoning_delta', text: 'ing' }),
+      emit('a', { type: 'assistant_text_delta', text: 'lo' })
+    )
+
+    expect(streaming.byId.a.entries.slice(1)).toEqual([
+      { kind: 'reasoning', text: 'thinking', streaming: true },
+      { kind: 'assistant', text: 'Hello', streaming: true }
+    ])
+
+    const settled = run(
+      streaming,
+      emit('a', { type: 'reasoning', text: 'thinking' }),
+      emit('a', { type: 'assistant_text', text: 'Hello' })
+    )
+
+    expect(settled.byId.a.entries.slice(1)).toEqual([
+      { kind: 'reasoning', text: 'thinking' },
+      { kind: 'assistant', text: 'Hello' }
+    ])
   })
 
   it('explains an early end as the last line of the turn and remembers why it ended', () => {

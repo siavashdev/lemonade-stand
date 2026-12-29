@@ -6,6 +6,9 @@ import {
   Menu,
   nativeImage,
   Notification,
+  powerSaveBlocker,
+  safeStorage,
+  Tray,
   shell
 } from 'electron'
 import type { WebContents } from 'electron'
@@ -27,7 +30,6 @@ import type {
   ChatMessage,
   DoneReason,
   ForceStopResult,
-  InfluenceMode,
   McpServerConfig,
   McpServerState,
   Napkin,
@@ -38,7 +40,6 @@ import type {
   PlanStatus,
   Recipe,
   RunMode,
-  StoredSession,
   TranscriptEntry,
   TurnOptions,
   TurnStats
@@ -69,9 +70,10 @@ import { DEV_DESKTOP_ID, registerDevDesktopEntry } from './linux-desktop'
 import { openFolderOnLinux } from './open-folder'
 import { LemonadeClient } from './lemonade/client'
 import { ServerLogStream } from './lemonade/logs'
-import { MonitorHub } from './lemonade/monitor'
+import { mergeInference, MonitorHub, parseInferenceStats, parseSystemStats } from './lemonade/monitor'
 import { parseBackendTiming } from './lemonade/inference'
 import { McpManager } from './mcp/manager'
+import { DOCUMENTS_COMMAND } from './documents/protocol'
 import {
   Agent,
   type ApproveFn,
@@ -88,6 +90,12 @@ import { PromptBroker, TurnRegistry } from './agent/turns'
 import { normalizeInfluenceMode } from './agent/influence'
 import { endNotice } from '@shared/end-reasons'
 import { normalizeAgentMode, normalizeSavedPlan } from '@shared/plan-pin'
+import type { SessionCommand } from '@shared/session-protocol'
+import { SessionService } from './sessions/service'
+import { RemoteController } from './remote/controller'
+import { ModelControl } from './remote/models'
+import { RemoteFiles } from './remote/store'
+import type { RemoteCommand } from '@shared/remote'
 import { PitcherScheduler } from './pitcher/scheduler'
 import {
   deleteRecipe,
@@ -213,7 +221,8 @@ const agent = new Agent(
               platform: process.platform,
               now: new Date(),
               timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-              roots: configuredServerRoots(),
+              roots: configuredServerRoots({ documents: false }),
+              documentsFolder: documentsFolder(),
               servers: [...new Set(mcp.getTools().map((tool) => tool.serverId))]
             })
         : undefined,
@@ -282,16 +291,193 @@ const promptBrokers = [
 
 // The interactive agent turns in flight, one per chat session. Sessions run
 // independently: each has its own abort handle and influence channel, and the
-// renderer's stop button / 'agent:cancel' targets one by id.
+// renderer's stop button targets one by id through the session service.
 const turns = new TurnRegistry()
 // Abort handle for a transcription the user can halt mid-flight via
 // 'agent:cancel-transcribe'.
 let currentTranscribeAbort: AbortController | null = null
 
+const sessionService = new SessionService({
+  history: {
+    list: () => listSessions(appPath),
+    read: (id) => readSession(appPath, id),
+    write: (session) => writeSession(appPath, session),
+    delete: (id) => deleteSession(appPath, id),
+    rename: (id, title) => renameSession(appPath, id, title),
+    clear: () => clearSessions(appPath)
+  },
+  model: () => lemonade.activeModel,
+  roots: () => configuredServerRoots({ documents: false }),
+  documents: () => mcp.hasDocuments(),
+  recipes: () => listRecipes(appPath),
+  suggestTitle: (messages) => suggestTitle(messages),
+  compact: (messages) => agent.compact(messages),
+  breakdown: (messages) => lemonade.contextBreakdown(messages as never, mcp.getOpenAiTools(), agent.currentSystemPrompt()),
+  run: runInteractiveTurn,
+  influence: (sessionId, id, content, mode) => {
+    const turn = turns.get(sessionId)
+    if (!turn || turn.abort.signal.aborted) return false
+    const interrupted = turn.influence.push({ id, content }, normalizeInfluenceMode(mode))
+    debugLog(`[agent] ${sessionTag(sessionId)} influence queued mode=${normalizeInfluenceMode(mode)} interrupted=${interrupted}`)
+    return true
+  },
+  cancel: cancelSession,
+  permission: (sessionId, mode) => setPermissionMode(sessionId, mode),
+  answer: answerPrompt,
+  log: (error) => console.error('[sessions]', error)
+}, config.permissionModeLock)
+
+sessionService.subscribe((update) => {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (window !== mainWindow || window.isDestroyed()) continue
+    if (update.target && update.target !== String(window.webContents.id)) continue
+    window.webContents.send('sessions:update', update)
+  }
+})
+
+ipcMain.handle('sessions:connect', (event, initialId: string) => {
+  if (typeof initialId !== 'string' || !initialId) throw new Error('A session id is required')
+  return sessionService.connect(String(event.sender.id), initialId)
+})
+ipcMain.handle('sessions:command', (event, command: SessionCommand) =>
+  sessionService.command(String(event.sender.id), command))
+ipcMain.handle('developer:set-permission-mode-lock', (event, mode: unknown) => {
+  if (event.sender !== mainWindow?.webContents) throw new Error('Developer Settings are only available in the main window.')
+  if (mode !== null && !isPermissionMode(mode)) throw new Error('Invalid permission mode lock.')
+  sessionService.setPermissionModeLock(mode, (permissionModeLock) => writeSettings(appPath, { permissionModeLock }))
+})
+
 // The main window, captured in createWindow(). Headless Pitcher pours use it to
 // report their status to an open UI (pitcher:event) and to raise desktop
 // notifications.
 let mainWindow: BrowserWindow | null = null
+let remoteTray: Tray | undefined
+let wakeId: number | undefined
+let quitRequested = false
+
+// Model changes asked for by the phone, with the same effects as the desktop's.
+const modelControl = new ModelControl({
+  list: () => lemonade.listModels(),
+  load: async (id) => {
+    const result = await lemonade.loadModel(id)
+    if (result.ok) writeSettings(appPath, { model: lemonade.activeModel })
+    return result
+  },
+  unload: (id) => lemonade.unloadModel(id),
+  downloads: () => lemonade.listDownloads(),
+  download: (id) => lemonade.startDownload(id),
+  controlDownload: (jobId, action) => lemonade.controlDownload(jobId, action),
+  working: () => sessionService.working || turns.active > 0 || runningPours.size > 0,
+  changed: () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('models:changed')
+  }
+})
+
+const remoteController = new RemoteController({
+  files: new RemoteFiles(join(app.getPath('userData'), 'remote')),
+  protection: {
+    encrypt: (pem) => {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error('Phone access needs your operating system’s key storage. Configure a keyring and try again.')
+      return safeStorage.encryptString(pem).toString('base64')
+    },
+    decrypt: (value) => {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error('Phone access cannot unlock its certificate key.')
+      return safeStorage.decryptString(Buffer.from(value, 'base64'))
+    },
+    get warning() {
+      return process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text'
+        ? 'Your Linux keyring is unavailable; the certificate key is only obfuscated. Configure a keyring for stronger protection.'
+        : undefined
+    }
+  },
+  sessions: sessionService,
+  staticDir: join(__dirname, '../phone'),
+  status: async () => {
+    const [health, context, system, stats, downloads] = await Promise.allSettled([
+      lemonade.health(), lemonade.getContextInfo(), lemonade.getJson<unknown>('/system-stats', 2500),
+      lemonade.getJson<unknown>('/stats', 2500), lemonade.listDownloads()
+    ])
+    const inference = mergeInference(
+      stats.status === 'fulfilled' ? parseInferenceStats(stats.value) : null,
+      lemonade.inference.snapshot(), 0
+    )
+    const host = system.status === 'fulfilled' ? parseSystemStats(system.value) : null
+    const info = context.status === 'fulfilled' ? context.value : undefined
+    const failed = [context, system, stats, downloads].find((r) => r.status === 'rejected')
+    return {
+      paired: true, online: health.status === 'fulfilled' && health.value, model: info?.model,
+      contextSize: info?.contextSize, cpu: host?.cpuPercent, gpu: host?.gpuPercent, npu: host?.npuPercent,
+      tokensPerSecond: inference?.liveTokensPerSecond ?? inference?.tokensPerSecond,
+      estimated: inference?.estimated,
+      downloads: downloads.status === 'fulfilled' ? downloads.value : [],
+      runningSessions: sessionService.active,
+      ...(failed?.status === 'rejected' ? { error: String(failed.reason) } : {})
+    }
+  },
+  recipes: () => listRecipes(appPath).filter((r) => r.enabled).map(({ id, name, description }) => ({ id, name, description })),
+  forceStop: () => forceStop(),
+  pitchers: () => ({ pitchers: readPitchers(appPath), runningIds: [...runningPours.keys()] }),
+  runPitcher: async (id) => {
+    const p = readPitchers(appPath).find((item) => item.id === id)
+    if (!p) return { ok: false, error: 'Pitcher not found.' }
+    if (modelControl.changing) return { ok: false, error: 'A model is still loading.' }
+    void pourPitcher(p).catch((error) => console.error('[pitcher] remote pour failed:', error))
+    return { ok: true }
+  },
+  cancelPitcher: (id) => { cancelledPours.add(id); runningPours.get(id)?.abort() },
+  undo: (token) => mcp.undoFileChange(token),
+  transcribe: (audio, mime, signal) => lemonade.transcribe(audio, mime, config.stt.model, signal),
+  models: modelControl,
+  wake: (enabled) => {
+    if (enabled && wakeId === undefined) wakeId = powerSaveBlocker.start('prevent-app-suspension')
+    if (!enabled && wakeId !== undefined) {
+      powerSaveBlocker.stop(wakeId)
+      wakeId = undefined
+    }
+  },
+  log: (error) => console.warn('[remote]', error),
+  changed: (state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('remote:update', state)
+    syncRemoteTray(state.enabled)
+  }
+})
+
+ipcMain.handle('remote:state', () => remoteController.snapshot())
+ipcMain.handle('remote:command', (_event, command: RemoteCommand) => remoteController.command(command))
+ipcMain.on('app:quit', () => { quitRequested = true; app.quit() })
+
+function syncRemoteTray(enabled: boolean): void {
+  if (!enabled) {
+    remoteTray?.destroy()
+    remoteTray = undefined
+    return
+  }
+  if (remoteTray) return
+  try {
+    const icon = nativeImage.createFromPath(resolveIconPath())
+    if (icon.isEmpty()) throw new Error('Could not load the tray icon.')
+    remoteTray = new Tray(icon)
+    remoteTray.setToolTip('Lemonade Stand: Phone access')
+    remoteTray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Open Lemonade Stand', click: () => showMainWindow() },
+      { label: 'Turn off Phone access', click: () => void remoteController.command({ type: 'enable', enabled: false }) },
+      { type: 'separator' },
+      { label: 'Quit', click: () => { quitRequested = true; app.quit() } }
+    ]))
+    remoteTray.on('click', showMainWindow)
+  } catch (error) {
+    console.warn('[remote] could not create a tray icon; closing the window will quit the app:', error)
+  }
+}
+
+function showMainWindow(): void {
+  if (!mainWindow && app.isReady()) createWindow()
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  }
+}
 
 // Guards the periodic MCP reconnect sweep (see whenReady) so a slow attempt
 // can't overlap with the next tick.
@@ -443,7 +629,14 @@ function createWindow(): void {
   // Keep a handle so headless Pitcher pours can mirror events to the UI and
   // raise desktop notifications.
   mainWindow = window
+  const clientId = String(window.webContents.id)
   mainWebContentsId = window.webContents.id
+  window.on('close', (event) => {
+    if (remoteController.enabled && remoteTray && !quitRequested) {
+      event.preventDefault()
+      window.hide()
+    }
+  })
   window.on('closed', () => {
     // The detached Monitoring window is part of this app: closing the main
     // window must not leave it (and so the process) running.
@@ -451,6 +644,7 @@ function createWindow(): void {
     if (mainWindow === window) {
       stopLogFeeds()
       mainWindow = null
+      sessionService.disconnect(clientId)
       abortOrphanedTurn('the window closed')
     }
   })
@@ -460,19 +654,26 @@ function createWindow(): void {
   window.webContents.on('console-message', (event) => {
     recordUiLog(event.level, event.message)
   })
+  // Turns outlive the renderer, so a crashed one is reloaded to show them again. A
+  // second crash within a minute stops them instead of looping with no Stop button.
+  let lastCrash = 0
   window.webContents.on('render-process-gone', (_event, details) => {
     stopLogFeeds()
-    abortOrphanedTurn(`the renderer process went away (${details.reason})`)
+    sessionService.disconnect(clientId)
     console.error(`[ui] the renderer process went away (${details.reason})`)
+    if (details.reason === 'clean-exit' || quitState !== 'running' || window.isDestroyed()) return
+    if (Date.now() - lastCrash < 60_000) return abortOrphanedTurn(`the renderer process went away again (${details.reason})`)
+    lastCrash = Date.now()
+    window.webContents.reload()
   })
   // React cleanup is not guaranteed on a hard reload. Stop both feeds when the
   // main frame navigates so an abandoned server WebSocket cannot reconnect in
-  // the background with no viewer listening. The same reload wipes the chat the
-  // running turn reports to, so that turn is aborted too.
+  // the background with no viewer listening. The session service keeps the chat
+  // and its running turn; the next renderer reconnects to its snapshot.
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) {
       stopLogFeeds()
-      abortOrphanedTurn('the window reloaded')
+      sessionService.disconnect(clientId)
     }
   })
 
@@ -753,20 +954,11 @@ ipcMain.handle('recipe:export', async (_event, id: string) => {
 // Saved sessions live one-file-per-conversation under the writable config dir,
 // so a user can revisit or continue an earlier chat.
 
-ipcMain.handle('history:list', () => listSessions(appPath))
-ipcMain.handle('history:load', (_event, id: string) => readSession(appPath, id))
-ipcMain.handle('history:save', (_event, session: StoredSession) =>
-  writeSession(appPath, session)
-)
-ipcMain.handle('history:delete', (_event, id: string) => deleteSession(appPath, id))
-ipcMain.handle('history:rename', (_event, id: string, title: string) =>
-  renameSession(appPath, id, title)
-)
-ipcMain.handle('history:clear', () => clearSessions(appPath))
+ipcMain.handle('history:list', () => sessionService.list())
 
 // Auto-title a conversation. Best-effort: fall back to a trimmed first user
 // message when the model is slow or offline so saving never blocks on this.
-ipcMain.handle('history:suggest-title', async (_event, messages: ChatMessage[]) => {
+async function suggestTitle(messages: ChatMessage[]): Promise<string> {
   const firstUser = messages.find((m) => m.role === 'user')
   const firstText =
     typeof firstUser?.content === 'string'
@@ -782,7 +974,7 @@ ipcMain.handle('history:suggest-title', async (_event, messages: ChatMessage[]) 
   } catch {
     return fallback
   }
-})
+}
 
 ipcMain.handle('agent:get-speak', () => speakEnabled)
 ipcMain.handle('agent:set-speak', (_event, enabled: boolean) => {
@@ -1031,7 +1223,7 @@ ipcMain.handle('agent:compact', (_event, messages: ChatMessage[]) =>
 // the chosen size so it survives restarts (dev: config/settings.local.json;
 // packaged: the per-user settings.json). Only save when the reload succeeded.
 ipcMain.handle('agent:set-context', async (_event, ctxSize: number) => {
-  const info = await lemonade.setContextSize(ctxSize)
+  const info = await modelControl.track(() => lemonade.setContextSize(ctxSize))
   if (!info.error) writeSettings(appPath, { contextSize: info.contextSize })
   return info
 })
@@ -1062,7 +1254,7 @@ ipcMain.handle('agent:list-models', () => lemonade.listModels())
 // refreshed model list so the UI reflects the new loaded/active state. The
 // choice is persisted so the same model is active again after a restart.
 ipcMain.handle('agent:load-model', async (_event, id: string, ctxSize?: number) => {
-  const result = await lemonade.loadModel(id, ctxSize)
+  const result = await modelControl.track(() => lemonade.loadModel(id, ctxSize))
   if (!result.ok) throw new Error(result.error ?? 'Failed to load model')
   writeSettings(appPath, { model: lemonade.activeModel })
   return lemonade.listModels()
@@ -1072,7 +1264,7 @@ ipcMain.handle('agent:load-model', async (_event, id: string, ctxSize?: number) 
 // refreshed model list so the UI reflects the freed slot. Does not change the
 // app's active chat model.
 ipcMain.handle('agent:unload-model', async (_event, id: string) => {
-  const result = await lemonade.unloadModel(id)
+  const result = await modelControl.track(() => lemonade.unloadModel(id))
   if (!result.ok) throw new Error(result.error ?? 'Failed to unload model')
   return lemonade.listModels()
 })
@@ -1097,19 +1289,9 @@ ipcMain.handle('agent:delete-model', async (_event, id: string) => {
   return lemonade.listModels()
 })
 
-// Renderer's answer to a tool_approval_request. Resolving the stored promise
-// unblocks the agent loop.
-ipcMain.on('agent:approve', (_event, id: string, decision: ApprovalDecision) => {
-  if (!pendingApprovals.answer(id, decision)) pendingExplicitApprovals.answer(id, decision)
-})
-
 ipcMain.handle('agent:undo-file-change', (_event, token: string) => mcp.undoFileChange(token))
 
-ipcMain.on('agent:set-permission-mode', (event, sessionId: string, mode: unknown) => {
-  if (!isPermissionMode(mode)) {
-    console.warn('[agent] ignored an invalid permission mode')
-    return
-  }
+function setPermissionMode(sessionId: string, mode: TurnOptions['permissionMode']): void {
   const turn = turns.get(sessionId)
   if (!turn || turn.abort.signal.aborted) return
   turn.permissionMode = mode
@@ -1118,24 +1300,33 @@ ipcMain.on('agent:set-permission-mode', (event, sessionId: string, mode: unknown
     const limits = pendingLimits.answerSession(sessionId, true)
     if (approvals || limits) {
       const update: AgentEvent = { type: 'permission_prompts_answered' }
-      event.sender.send('agent:event', sessionId, update)
+      sessionService.event(sessionId, update)
     }
   }
-})
+}
 
 // Roots of every configured path-based stdio server (e.g. the Filesystem
 // server's allowed directory). Filesystem tools return paths relative to their
 // root, so a napkin's folderPath can be relative (e.g. "notes"); we resolve it
-// against these roots before opening.
-function configuredServerRoots(): string[] {
+// against these roots before opening. The Documents folder can be left out, since
+// the filesystem tools cannot use it.
+function configuredServerRoots({ documents = true } = {}): string[] {
   const catalog = loadCatalog(appPath, bundledConfigPath)
   const roots: string[] = []
   for (const server of readServers(appPath)) {
+    if (!documents && server.transport === 'stdio' && server.command === DOCUMENTS_COMMAND) continue
     const entry = catalog.find((c) => c.id === server.id)
     const root = entry ? pathForServer(entry, server) : undefined
     if (root && isAbsolute(root)) roots.push(root)
   }
   return roots
+}
+
+/** The folder of the connected Documents tools, if any. */
+function documentsFolder(): string | undefined {
+  if (!mcp.hasDocuments()) return undefined
+  const server = readServers(appPath).find((s) => s.enabled && s.transport === 'stdio' && s.command === DOCUMENTS_COMMAND)
+  return server?.transport === 'stdio' ? server.args?.[0] : undefined
 }
 
 function localInstructions(): { root: string | null; global: string; project: string } {
@@ -1193,6 +1384,7 @@ ipcMain.handle('app:release-check', async () => {
   return difference && difference > 0 ? latest : null
 })
 ipcMain.handle('app:open-releases', () => shell.openExternal('https://github.com/siavashhub/lemonade-stand/releases'))
+ipcMain.handle('app:open-lemonade-download', () => shell.openExternal('https://lemonade-server.ai/#getting-started'))
 
 // Resolve a possibly-relative folder path to an absolute, existing location.
 // Absolute paths are used as-is; relative paths are tried against each
@@ -1232,32 +1424,19 @@ ipcMain.handle('explorer:open-folder', async (_event, folderPath: string) => {
   }
 })
 
-// Renderer's answer to a step_limit_request: true to grant another step budget,
-// false to stop. Resolving the stored promise unblocks the agent loop.
-ipcMain.on('agent:continue', (_event, id: string, cont: boolean) => {
-  pendingLimits.answer(id, cont)
-})
-
-// Renderer's answer to a napkin_choice_request: the id of the option the user
-// picked. Resolving the stored promise unblocks the agent loop.
-ipcMain.on('agent:napkin-choice', (_event, id: string, choiceId: string) => {
-  pendingNapkinChoices.answer(id, choiceId)
-})
-
-// Renderer's answer to a pitcher_proposal_request: whether the user saved the
-// pre-filled scheduled task. Resolving the stored promise unblocks the loop.
-ipcMain.on(
-  'agent:pitcher-proposal-result',
-  (_event, id: string, result: { saved: boolean; name: string }) => {
-    pendingPitcherProposals.answer(id, result)
+function answerPrompt(command: Extract<SessionCommand, { type: 'answer' }>): boolean {
+  switch (command.kind) {
+    case 'approval': {
+      const decision = command.decision
+      if (decision !== 'approve' && decision !== 'deny' && decision !== 'always' && decision !== 'always-server') return false
+      return pendingApprovals.answer(command.id, decision) || pendingExplicitApprovals.answer(command.id, decision)
+    }
+    case 'limit': return typeof command.decision === 'boolean' && pendingLimits.answer(command.id, command.decision)
+    case 'napkin': return typeof command.choice === 'string' && pendingNapkinChoices.answer(command.id, command.choice)
+    case 'plan': return pendingPlanApprovals.answer(command.id, command.decision === 'check-in' || command.decision === 'hands-free' ? command.decision : null)
+    case 'pitcher': return !!command.result && pendingPitcherProposals.answer(command.id, command.result)
   }
-)
-
-// Renderer's answer to a plan_approval_request: the mode to run the plan in, or
-// null to keep planning.
-ipcMain.on('agent:plan-approval', (_event, id: string, mode: unknown) => {
-  pendingPlanApprovals.answer(id, mode === 'check-in' || mode === 'hands-free' ? mode : null)
-})
+}
 
 // Compact one-line description of an agent event for the debug log, so a full
 // turn (model completions, tool calls, plan updates, budget) can be read back
@@ -1324,23 +1503,20 @@ function sessionTag(sessionId: string): string {
   return `#${sessionId.slice(0, 8)}`
 }
 
-ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMessage[], options?: TurnOptions) => {
+async function runInteractiveTurn(
+  sessionId: string, messages: ChatMessage[], options: TurnOptions | undefined,
+  send: (event: AgentEvent) => void, _origin: string
+): Promise<void> {
   if (typeof sessionId !== 'string' || !sessionId) {
-    throw new Error('agent:send needs the id of the session the turn belongs to')
+    throw new Error('A turn needs the id of the session it belongs to')
   }
   const permissionMode = options ? options.permissionMode : 'manual'
-  if (!isPermissionMode(permissionMode)) throw new Error('agent:send received an invalid permission mode')
+  if (!isPermissionMode(permissionMode)) throw new Error('A turn received an invalid permission mode')
   const tag = sessionTag(sessionId)
   // Sessions run independently, so only a turn of *this* session can be stale. One
   // still registered here has lost its owner (the renderer only sends when the
   // session is idle), so stop it rather than let it run on unseen.
   if (cancelSession(sessionId)) console.warn(`[agent] ${tag} aborted a stale turn before starting a new one`)
-  // Every event carries its session id so the renderer files it under the right
-  // conversation, however many are running.
-  const send = (agentEvent: AgentEvent): void => {
-    if (!event.sender.isDestroyed()) event.sender.send('agent:event', sessionId, agentEvent)
-  }
-
   // Wrap the emit so a final assistant turn is also synthesized to speech when
   // TTS is on. Fire-and-forget: playback lags the text slightly but never
   // blocks the loop, and a TTS failure only logs.
@@ -1398,6 +1574,7 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
   // Approve callback: auto-allow when approval is disabled or the permission
   // mode or this chat's grants already cover the call; otherwise prompt the
   // renderer and await a reply.
+  const toolContext = () => sessionService.chatContext(sessionId)
   const approve: ApproveFn = async ({ server, tool, qualified, args }) => {
     const call = { server, qualified }
     const root = mcp.filesystemRootForTool(qualified)
@@ -1409,12 +1586,13 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
       return (await answer) === 'approve'
     }
     if (!config.requireApproval || toolGrants.allows(sessionId, turn.permissionMode, call)) return true
-    const filePreview = await mcp.previewFileMutation(qualified, args)
+    const filePreview = await mcp.previewFileMutation(qualified, args, toolContext())
     if (turn.abort.signal.aborted) {
       if (filePreview) mcp.discardFilePreview(filePreview.id)
       return false
     }
-    if (turn.permissionMode === 'allow-all') {
+    // A change that could not be prepared changes nothing: run it so the model reads why.
+    if (turn.permissionMode === 'allow-all' || filePreview?.error) {
       return { allowed: true, ...(filePreview ? { filePreviewId: filePreview.id } : {}) }
     }
     const id = randomUUID()
@@ -1491,7 +1669,8 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
       {
         mode: normalizeAgentMode(options?.mode),
         plan: options ? normalizeSavedPlan(options.plan) : undefined,
-        approvePlan
+        approvePlan,
+        toolContext
       }
     )
     // A Stop is the user's own doing, so it never notifies. A turn that stopped
@@ -1518,41 +1697,14 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
     releaseBusy()
     turns.end(turn)
   }
-})
+}
 
-// Renderer's influence input: a message typed while a session's turn is running.
-// Queued for the agent's next step, cuts short the model call in flight
-// ('interrupt'), or waits until the agent has finished ('followup'). False when
-// that session has no turn running so the renderer can keep the text.
-ipcMain.handle(
-  'agent:influence',
-  (
-    _event,
-    sessionId: string,
-    id: string,
-    content: ChatMessage['content'],
-    mode: InfluenceMode
-  ) => {
-    const turn = turns.get(sessionId)
-    if (!turn || turn.abort.signal.aborted) return false
-    const interrupted = turn.influence.push({ id, content }, normalizeInfluenceMode(mode))
-    debugLog(
-      `[agent] ${sessionTag(sessionId)} influence queued mode=${normalizeInfluenceMode(mode)} interrupted=${interrupted}`
-    )
-    return true
-  }
-)
-
-// Renderer's stop button: halt one session's running agent turn. Aborting only
+// Halt one session's running agent turn. Aborting only
 // flips the signal, which the loop checks between steps , but if the turn is
 // parked on a pending prompt it would never reach that check. So also decline
 // that session's prompts (approvals deny, the rest answer "no"), to unblock the
 // awaited call so the loop can observe the abort and stop. Other sessions'
 // turns and prompts are left alone.
-ipcMain.on('agent:cancel', (_event, sessionId: string) => {
-  cancelSession(sessionId)
-})
-
 function cancelSession(sessionId: string): boolean {
   const running = turns.cancel(sessionId)
   for (const broker of promptBrokers) broker.cancel(sessionId)
@@ -1567,10 +1719,8 @@ function cancelAllTurns(): number {
   return running
 }
 
-// The chat transcripts and their Stop buttons live in the renderer, so a reload
-// or crash leaves running turns with nobody to report to and no way to stop them
-// (the server keeps generating with the fans spinning). Abort them all, and any
-// transcription, when that happens.
+// The service keeps running turns across a renderer reload/crash. Closing the
+// last window or quitting still aborts them, plus any transcription.
 function abortOrphanedTurn(reason: string): void {
   const running = cancelAllTurns()
   if (running > 0) {
@@ -1589,7 +1739,9 @@ ipcMain.handle('agent:server-activity', () => lemonade.getActivity())
 // session's agent turn, any transcription and running pours, then every chat
 // stream still open on the client, and reports what the server still shows as
 // busy.
-ipcMain.handle('agent:force-stop', async (): Promise<ForceStopResult> => {
+ipcMain.handle('agent:force-stop', () => forceStop())
+
+async function forceStop(): Promise<ForceStopResult> {
   let aborted = cancelAllTurns()
   if (currentTranscribeAbort) {
     currentTranscribeAbort.abort()
@@ -1606,11 +1758,12 @@ ipcMain.handle('agent:force-stop', async (): Promise<ForceStopResult> => {
   const activity = await lemonade.getActivity()
   console.warn(`[agent] force stop: aborted ${aborted} request(s)`)
   return { aborted, stillBusy: activity.busy.map((b) => b.model) }
-})
+}
 
 // --- Pitcher: scheduled tasks ------------------------------------------------
 
 function emitPitcher(evt: PitcherEvent): void {
+  if (evt.type === 'pitcher_finished') sessionService.historyChanged()
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pitcher:event', evt)
 }
 
@@ -1744,9 +1897,18 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
 
   // One ceiling for the whole pour: a retry only gets what is left of it.
   const ceilingAt = Date.now() + POUR_MAX_MS
+  const started = Date.now()
   let lastErr: unknown = null
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0 && Date.now() >= ceilingAt) break
+    // Each attempt of each pour is its own chat to the Documents tools, so one run never
+    // writes over an earlier one's files, and a retry starts from the originals.
+    const documentsChat = {
+      sessionId: `pitcher-${p.id}-${started}-${attempt}`,
+      chatName: `${p.name} ${new Date(started).toLocaleDateString('en-CA')}`,
+      attachments: []
+    }
+    const toolContext = () => documentsChat
     napkin = null
     finalText = ''
     emittedError = null
@@ -1798,7 +1960,7 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
       // at its step budget the loop has the model report its progress, and it
       // skips clarification.
       await Promise.race([
-        agent.run(messages, emit, approve, abort.signal, undefined, undefined, undefined, undefined, hooks),
+        agent.run(messages, emit, approve, abort.signal, undefined, undefined, undefined, undefined, hooks, { toolContext }),
         expired
       ])
       // An emitted error means the loop gave up without a real answer; treat it
@@ -1938,8 +2100,9 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
 const scheduler = new PitcherScheduler(
   appPath,
   (p) => pourPitcher(p).then(() => undefined),
-  // "busy" = an interactive agent turn is in flight; never pour over the user.
-  () => turns.active > 0
+  // "busy" = an interactive agent turn is in flight, or the model is being
+  // swapped; never pour over the user.
+  () => sessionService.active > 0 || turns.active > 0 || modelControl.changing
 )
 
 ipcMain.handle('pitcher:list', () => readPitchers(appPath))
@@ -2035,6 +2198,7 @@ app.whenReady().then(async () => {
   // also keeps the connect's retry/backoff off the window's critical path so a
   // genuinely-offline server never delays the UI appearing.
   if (!mainWindow) createWindow()
+  void remoteController.restore().catch((error) => console.error('[remote] could not restore phone access:', error))
   app.on('activate', () => {
     if (!mainWindow && quitState === 'running') createWindow()
   })
@@ -2083,7 +2247,7 @@ app.whenReady().then(async () => {
 })
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
+  if (process.platform !== 'darwin' && !(remoteController.enabled && remoteTray)) app.quit()
 })
 
 app.on('before-quit', (event) => {
@@ -2091,12 +2255,15 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   if (quitState === 'closing') return
   quitState = 'closing'
+  quitRequested = true
   clearInterval(serverSweep)
   abortOrphanedTurn('the app is quitting')
   scheduler.stop()
   serverLogs.stop()
   monitor.stop()
-  void mcp.closeAll().finally(() => {
+  remoteTray?.destroy()
+  remoteTray = undefined
+  void remoteController.stop().catch((error) => console.error('[remote] could not stop:', error)).finally(() => mcp.closeAll()).finally(() => {
     quitState = 'closed'
     app.quit()
   })

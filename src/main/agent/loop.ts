@@ -29,7 +29,8 @@ import { normalizeTrigger } from '@shared/schedule'
 import type { LemonadeClient } from '../lemonade/client'
 import { RepetitionError, StallError } from '../lemonade/errors'
 import { parseContextOverflow } from '../lemonade/models'
-import type { McpManager } from '../mcp/manager'
+import { FilePreviewError, type McpManager } from '../mcp/manager'
+import type { ChatContext, OfficeKind } from '../documents/protocol'
 import { compactConversation, estimateMessageTokens, type CompactionDeps } from './compaction'
 import { errorHint } from './error-hints'
 import { LoopGuard, looksLikeUnfinishedAnnouncement, stableStringify } from './guards'
@@ -45,7 +46,7 @@ import {
   resolveResultCap,
   trimForStorage
 } from './tool-results'
-import { dirname } from 'path'
+import { basename, dirname } from 'path'
 
 // Asks the user to approve a single tool call. Resolves true to proceed, false
 // to skip. May instead resolve an object carrying a human-readable `reason` for
@@ -104,6 +105,9 @@ const MAX_PLAN_ONLY_STREAK = 8
 const FORCE_PLAN_AFTER = 1
 // Looking things up (read-only tools) needs no plan until it has gone on this long.
 const FORCE_PLAN_AFTER_LOOKUPS = 3
+// Forcing a plan drops the reply that was just generated. One carrying this much tool
+// input (a file's content) took too long to produce to be thrown away for that.
+const FORCE_PLAN_MAX_ARG_CHARS = 2000
 
 // Replies whose calls were all held back (see holdsChanges). After this many the
 // model is told to reply with tools off, so it cannot go on trying.
@@ -278,6 +282,8 @@ interface TurnState {
   toolStopNoted: boolean
   /** What the host asked to be told about this run. */
   hooks?: RunHooks
+  /** The chat behind the run, for tools that need to know it. */
+  toolContext?: () => ChatContext
 }
 
 // Name of the built-in planning tool. It is not backed by an MCP server: the
@@ -397,6 +403,12 @@ const ASK_NAPKIN_TOOL = 'ask_napkin'
 // Like the others it's synthesized (no MCP server) and handled in-process, and
 // it's only offered to interactive turns (see `run`).
 const CREATE_PITCHER_TOOL = 'create_pitcher'
+
+// Talk of Word or Excel files that loads the Documents tools for them up front.
+const OFFICE_TALK: Record<OfficeKind, RegExp> = {
+  word: /\.(docx|dotx)\b|\bword (document|doc|file|report)\b/i,
+  excel: /\.xlsx\b|\b(excel|spreadsheet|workbook)\b/i
+}
 
 // Every tool handled in-process rather than dispatched to an MCP server. Used to
 // separate real (task-advancing) tool calls from the built-ins when deciding
@@ -766,6 +778,8 @@ export interface SessionContext {
   /** The chat's saved plan. Unset reads one an older version pinned in the history. */
   plan?: SavedPlan | null
   approvePlan?: ApprovePlanFn
+  /** Which chat (or Pitcher) is running, asked at each tool call. */
+  toolContext?: () => ChatContext
 }
 
 export interface AgentOptions {
@@ -883,7 +897,8 @@ export class Agent {
       contextSize: 0,
       promptTokens: 0,
       toolStopNoted: false,
-      hooks
+      hooks,
+      toolContext: session?.toolContext
     }
   }
 
@@ -969,6 +984,7 @@ export class Agent {
       let finishNudges = 0
       // Seed the badge with the starting prompt size (system + tools) before the
       // first model call, so it reflects reality from the outset.
+      this.preloadDocumentTools(messages, tools)
       await this.emitUsage(messages, tools, emit)
       for (;;) {
         // The user asked to halt: stop before starting more work.
@@ -978,6 +994,7 @@ export class Agent {
         // wipes the slate for the guards that watch for repetition and failure.
         const applied = this.applyInfluences(turn.mode, messages, emit, influence)
         if (applied.length > 0) {
+          this.preloadDocumentTools(messages, tools)
           finishNudges = 0
           turn.guard.reset()
           this.forgetFailures(turn)
@@ -1302,14 +1319,20 @@ export class Agent {
         // plan-free. Only calls that change things count, so a question that
         // needs looking up is left alone until the look-ups go on for a while.
         // A chat that has a plan is never forced, nor is a turn whose changes are
-        // held or that still owes a reply to a mid-task message. We drop this
-        // un-planned turn , it was never pushed, so no orphaned tool_calls , and
-        // re-ask with a nudge so the model plans first.
+        // held or that still owes a reply to a mid-task message, nor a reply that is
+        // expensive to generate again. We drop this un-planned turn , it was never
+        // pushed, so no orphaned tool_calls , and re-ask with a nudge so the model
+        // plans first.
         const changing = realCalls.filter(
           (c) => c.type === 'function' && !this.isReadOnly(c.function.name)
         ).length
+        const argChars = realCalls.reduce(
+          (sum, c) => sum + (c.type === 'function' ? c.function.arguments.length : 0),
+          0
+        )
         if (
           wantsRealWork &&
+          argChars <= FORCE_PLAN_MAX_ARG_CHARS &&
           !hasPlanned &&
           !forcedPlan &&
           !turn.plan &&
@@ -1922,6 +1945,28 @@ export class Agent {
   }
 
   /**
+   * Word and Excel work starts with the Documents tools for it loaded, since small
+   * models often miss them when they have to discover them first.
+   */
+  private preloadDocumentTools(messages: ChatCompletionMessageParam[], tools: ChatCompletionTool[]): void {
+    if (!this.mcp.documentTools) return
+    const talk = messages
+      .filter((m) => m.role === 'user')
+      .slice(-3)
+      .map((m) => (typeof m.content === 'string' ? m.content : (m.content ?? []).map((p) => ('text' in p ? p.text : '')).join(' ')))
+    // Files named in earlier calls count too, so a follow-up starts ready.
+    const used = messages.flatMap((m) =>
+      m.role === 'assistant' ? (m.tool_calls ?? []).map((c) => (c.type === 'function' ? c.function.arguments : '')) : []
+    )
+    const text = [...talk, ...used].join('\n')
+    const kinds = (Object.keys(OFFICE_TALK) as OfficeKind[]).filter((kind) => OFFICE_TALK[kind].test(text))
+    if (kinds.length === 0) return
+    const nameOf = (tool: ChatCompletionTool): string => (tool.type === 'function' ? tool.function.name : '')
+    const loaded = new Set(tools.map(nameOf))
+    tools.push(...this.mcp.documentTools(kinds).filter((tool) => !loaded.has(nameOf(tool))))
+  }
+
+  /**
    * Inject queued influences as user messages. Returns the ones applied.
    * Safe at the top of an iteration: every earlier tool call already has its
    * result, so the new user message never splits a tool_calls/tool pair.
@@ -2395,26 +2440,13 @@ export class Agent {
       this.holdCall(call, messages, emit, turn, qualified)
       return
     }
-    if (allAvailable.includes(qualified) && !available.includes(qualified)) {
-      const message =
-        `Tool ${qualified} is available but has not been loaded. Use discover_tools if needed, ` +
-        'then load_tools with its fully-qualified name before calling it.'
-      this.failCall(
-        call,
-        messages,
-        emit,
-        outcome,
-        turn,
-        { server: qualified.split('__')[0], tool: qualified.split('__').slice(1).join('__') },
-        message,
-        callIdentity(qualified, args)
-      )
-      return
+    // Loaded tools win a loose name; otherwise it may mean one that is not loaded yet.
+    const known = available.length > 0 ? available : allAvailable
+    let resolution = resolveToolName(qualified, known)
+    if (!resolution.name) {
+      const wider = resolveToolName(qualified, allAvailable)
+      if (wider.name) resolution = wider
     }
-    const resolution = resolveToolName(
-      qualified,
-      available.length === 0 && allAvailable.length === 0 ? [qualified] : available
-    )
     const [rawServer, ...rawRest] = qualified.split('__')
     if (!resolution.name) {
       this.failCall(
@@ -2424,7 +2456,7 @@ export class Agent {
         outcome,
         turn,
         { server: rawServer, tool: rawRest.join('__') || qualified },
-        describeUnknownTool(qualified, resolution, available),
+        describeUnknownTool(qualified, resolution, known),
         callIdentity(qualified, args)
       )
       return
@@ -2434,6 +2466,14 @@ export class Agent {
     if (holds(target)) {
       this.holdCall(call, messages, emit, turn, target)
       return
+    }
+    // Loading lasts one turn, so models call a tool they used before without loading
+    // it again. Refusing would throw away the arguments (a whole file, at times), so
+    // load it here. Checks and approval below still apply.
+    if (!available.includes(target)) {
+      activeTools.push(
+        ...allMcpTools.filter((tool) => tool.type === 'function' && tool.function.name === target)
+      )
     }
     const [serverId, ...rest] = target.split('__')
     const toolLabel = rest.join('__') || target
@@ -2487,7 +2527,31 @@ export class Agent {
     // gets a synthetic result so the model can react rather than hang. A denial
     // may carry a reason (e.g. a pour blocking a tool not in its allow-list) so
     // the transcript and the model see *why*, not a generic "denied by user".
-    const decision = await approve({ server: serverId, tool: toolLabel, qualified: target, args })
+    let decision: ApproveResult
+    try {
+      decision = await approve({ server: serverId, tool: toolLabel, qualified: target, args })
+    } catch (err) {
+      if (!(err instanceof FilePreviewError)) throw err
+      if (signal?.aborted) {
+        this.skipCall(call, messages)
+        return
+      }
+      const text = boundToolResult(
+        neutralizeNoteLabel(`Tool error: ${err.message}`),
+        resolveResultCap(turn.contextSize, this.options.toolResultMaxChars)
+      ).text
+      this.failCall(
+        call,
+        messages,
+        emit,
+        outcome,
+        turn,
+        { server: serverId, tool: toolLabel },
+        text,
+        callIdentity(target, args)
+      )
+      return
+    }
     // A Stop declines the open approval; that is not the user's decision, so it is
     // not recorded as one.
     if (signal?.aborted) {
@@ -2527,10 +2591,24 @@ export class Agent {
       const filePreviewId = typeof decision === 'boolean' ? undefined : decision.filePreviewId
       const result = await this.mcp.callTool(target, args, {
         signal,
-        ...(filePreviewId ? { previewId: filePreviewId } : {})
+        ...(filePreviewId ? { previewId: filePreviewId } : {}),
+        ...(turn.toolContext ? { context: turn.toolContext() } : {})
       })
       resultText = result.text
       resultImages = result.images
+      // A saved document gets a way to its folder, like other files.
+      if (result.documents && !result.documents.stagedId) {
+        const folderPath = dirname(result.documents.path)
+        emit({
+          type: 'napkin_show',
+          napkin: {
+            title: `Saved ${basename(result.documents.path)}`,
+            kind: 'markdown',
+            content: `**Saved to:** ${result.documents.path}\n\nClick the folder icon in the napkin header to open this location.`,
+            folderPath
+          }
+        })
+      }
       const mutationWarning = this.mcp.fileMutationWarning?.(target)
       resultFileChange =
         result.fileChange ??

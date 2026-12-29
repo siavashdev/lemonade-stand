@@ -18,6 +18,28 @@ The version is resolved in the main process (`app:version` IPC in
 [`src/main/index.ts`](../src/main/index.ts)) and displayed as the brand tooltip
 in [`src/renderer/App.tsx`](../src/renderer/App.tsx).
 
+## The What's new pop-up
+
+[`releases/whats-new.html`](../releases/whats-new.html) is the one-page pop-up the
+app shows the first time someone runs a build with new features, on new installs
+and upgrades alike. It can be reopened from **Help & preferences → Data & updates**.
+
+- It shows only the latest features, without version numbers. Earlier ones stay
+  on the GitHub releases page, which the pop-up links to.
+- Curate it for every `X.Y.0` release: pick the highlights from the release notes
+  and show them graphically. The [release gate](#the-release-gate) fails if it has
+  no visible change since the previous release.
+- A patch doesn't need to touch it. Any visible edit shows the pop-up to everyone
+  once more, so only edit it in a patch when that is worth it.
+- It is bundled into the app at build time. Keep it self-contained (inline
+  `<style>` and SVG; no scripts, links or remote files) and use the app's theme
+  variables so it follows light and dark.
+- Copy product visuals (markup and CSS) from [`docs/index.html`](index.html)
+  instead of redrawing them. Its `--accent` is `--accent-ink` in the app, and its
+  `--spark` is `--accent`.
+- Preview it by opening the file in a browser, or in the app from **Help &
+  preferences**.
+
 ## The release gate
 
 Release notes live in **one file per `MAJOR.MINOR` line**: `releases/vX.Y.md`. A
@@ -29,14 +51,18 @@ are attached to the line's existing GitHub Release. The gate
 1. `package.json` `version` is a valid semantic version.
 2. If a tag is supplied, it equals `vX.Y.Z`, so the tag and the package version
    can never drift apart.
-3. **Minor/major releases (`Z = 0`):** `releases/vX.Y.md` exists and is non-empty.
+3. **Minor/major releases (`Z = 0`):** `releases/vX.Y.md` exists and is non-empty,
+   and [`releases/whats-new.html`](../releases/whats-new.html) has visible changes
+   since the previous release tag (comments and whitespace don't count).
 4. **Patch releases (`Z > 0`):** nothing else. The `package.json` check is the
    gate. (It prints a warning if `releases/vX.Y.md` has no `## vX.Y.Z` section.)
    In CI the gate also requires the `vX.Y.0` GitHub Release to exist, since the
    patch is attached to it.
 
 The gate runs both locally (`npm run check-release`) and as the first CI job, so
-a minor release is impossible without its notes file.
+a minor release is impossible without its notes file and a fresh What's new page.
+It compares the page with the previous tag, so fetch tags first
+(`git fetch --tags`).
 
 Tags made before this layout have one notes file per version
 (`releases/vX.Y.Z.md`); the gate still accepts those so an old tag can be re-run.
@@ -82,6 +108,9 @@ Copy-Item releases/TEMPLATE.md releases/v0.2.md
 # edit releases/v0.2.md, this text becomes the GitHub Release body
 ```
 
+Then update [`releases/whats-new.html`](../releases/whats-new.html) with this
+release's highlights (see [The What's new pop-up](#the-whats-new-pop-up)).
+
 **Patch release (`X.Y.Z`):** don't create a file. Append a `## vX.Y.Z` section
 (see the end of `releases/TEMPLATE.md`) at the bottom of `releases/vX.Y.md`.
 Patch notes stay in that file, so the release page for the line always shows
@@ -105,7 +134,7 @@ npm run package:win        # or package:mac / package:linux
 ### 4. Commit, tag, and push
 
 ```powershell
-git add package.json package-lock.json releases/v0.2.md
+git add package.json package-lock.json releases/v0.2.md releases/whats-new.html
 git commit -m "add: Release v0.2.0"
 git push 
 ```
@@ -127,7 +156,8 @@ If you needed to update a tag, you have to delete it first with git tag -d <tag_
 Pushing the `v*` tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml):
 
 1. **gate**: runs `check-release.mjs "<tag>"` and a type-check. For a patch it
-   also confirms the `vX.Y.0` GitHub Release exists.
+   also confirms the `vX.Y.0` GitHub Release exists. It checks out the full
+   history, so the What's new page can be compared with the previous tag.
 2. **audit**: scans npm dependencies with `npm audit` and fails on any
    high/critical advisory.
 3. **build**: packages installers on Windows, macOS, and Linux in parallel, then
@@ -220,7 +250,7 @@ Finally cherry pick hotfix commits to main
 
 The steps above are also packaged for GitHub Copilot, so a release can be cut with one request:
 
-- **Agent** [`Release Manager`](../.github/agents/release-manager.agent.md): select it in the agent picker and ask, for example, `Release 0.13.0`, `Release the current branch`, or `Prepare release 0.13.0 but don't push`. It bumps the version, writes `releases/v0.13.md` (for a patch such as `0.13.1`, it appends a `## v0.13.1` section to that file instead), runs the gate, merges the release branch into `main`, then tags and pushes `v0.13.0` to start the pipeline. It asks for one go-ahead before pushing, and it stops once the pipeline has started instead of waiting for it.
+- **Agent** [`Release Manager`](../.github/agents/release-manager.agent.md): select it in the agent picker and ask, for example, `Release 0.13.0`, `Release the current branch`, or `Prepare release 0.13.0 but don't push`. It bumps the version, writes `releases/v0.13.md` (for a patch such as `0.13.1`, it appends a `## v0.13.1` section to that file instead), drafts the What's new page for a `X.Y.0` release, runs the gate, merges the release branch into `main`, then tags and pushes `v0.13.0` to start the pipeline. It asks for one go-ahead before pushing, and it stops once the pipeline has started instead of waiting for it.
 - **Skill** [`create-release`](../.github/skills/create-release/SKILL.md): the same procedure as a checklist any Copilot agent can follow. Use `/create-release` in chat, or just ask for a release.
 
 The skill is derived from this guide. If you change the release process here, update the skill to match.

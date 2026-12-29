@@ -88,43 +88,43 @@ Several chat sessions can have a turn in flight at once (start a task, open **Hi
 click **New Session**, start another), and none of them touches another. Two things make
 that hold, and both have to stay true for it to keep working:
 
-- **Every turn is tagged with its session id.** `sendMessage`, `cancelMessage` and
-  `influenceMessage` in the preload bridge take the `sessionId`, and the `agent:event`
-  channel delivers `(sessionId, event)`. Nothing about a turn is addressed to "the current
-  chat": a turn that outlives the conversation on screen keeps reporting to its own.
-- **The renderer keeps one runtime per session, and only a reducer writes to them.**
-  [`src/renderer/sessions.ts`](../src/renderer/sessions.ts) holds `SessionRuntime` (transcript,
+- **Every turn is tagged with its session id.** The preload's `sessionCommand` takes a
+  `sessionId`; `sessions:update` delivers numbered actions, and a snapshot reconnects a
+  window. Nothing about a turn is addressed to "the current chat": a turn that outlives
+  the conversation on screen keeps reporting to its own.
+- **The main process owns the chats; the renderer mirrors them with the same reducer.**
+  [`src/shared/sessions.ts`](../src/shared/sessions.ts) holds `SessionRuntime` (transcript,
   model history, the messages the running turn has `collected`, plan, Napkin, pending
   prompts, queued influences, context breakdown, composer draft, `unseen`, `revision`) and
-  the pure `reduceSessions`. `App` registers a single app-lifetime `onAgentEvent` listener
-  that dispatches `{ type: 'event', sessionId, event }`; the reducer applies it to that
-  session only and ignores unknown ids. Which session is on screen is just
-  `SessionsState.activeId`: `entries`, `history`, `busy`, ... in `App` are reads of the
-  active runtime. The reducer's event switch is exhaustive, so a new `AgentEvent` type
-  fails the typecheck until it is handled.
+  the pure `reduceSessions`. `App` registers one `onSessionBroadcast` listener and mirrors
+  actions; its own selection, drafts, open Napkin and unread marks are local. The reducer's
+  event switch is exhaustive, so a new `AgentEvent` type fails the typecheck until handled.
+  The service broadcasts `create` and `open` without selecting them for other clients.
 
-In `App`, anything that runs after an `await` (compact, transcribe, title, breakdown, a
-failed send) must capture the session id before awaiting and pass it back, never use
-`sessionId` of a later render, or it would write into whichever session is on screen by then.
+In `App`, anything client-local that runs after an `await` (such as transcription) must
+capture the session id before awaiting and pass it back. The service owns shared state,
+so a prompt answer or saved chat cannot race a renderer's stale copy.
 
 - **Main process.** [`TurnRegistry`](../src/main/agent/turns.ts) maps session id to the
-  turn's `AbortController` and `InfluenceChannel`. `agent:send` replaces only a stale turn
-  of the same session. Prompts live in `PromptBroker`s that remember which session asked, so
-  `cancelSession(id)` declines only that session's prompts while `cancelAllTurns()` (reload,
-  crash, force stop) declines everything. The Pitcher scheduler waits while any turn runs.
-  Pitcher pours are not forwarded on `agent:event`: a pour's `done` would otherwise be taken
-  by an open chat as its own.
+  turn's `AbortController` and `InfluenceChannel`. The
+  [`SessionService`](../src/main/sessions/service.ts) starts turns, builds messages and
+  recipes, dispatches actions, tracks client selections, and owns history writes and titles.
+  A renderer reload no longer aborts turns; reconnect gets a snapshot and resumes the
+  action stream. A crashed renderer is reloaded once; a second crash within a minute
+  cancels the turns. Closing the last window cancels turns, unless phone access hides it in
+  the tray instead. `cancelAllTurns()` cancels everything for quit or force stop. Pitcher
+  pours remain separate, and their saved chats refresh History.
 - **Persistence.** A session is written when its turn settles and its saved content changed
   (`revision`), whichever session is on screen, and a new session's first turn is saved when
   it starts so it is already in History while it runs. Sessions loaded from disk count as
-  saved, so viewing one doesn't bump its timestamp. A suggested title is requested for every
-  session, not only the one on screen.
+  saved, so viewing one doesn't bump its timestamp. The service suggests titles and writes
+  failures back as `save_error` so the conversation offers **Retry save**.
 - **Prompts from a background session** stay parked in that session (`needsInput`); the
   History list and button show `sessionStatus` (`needs-input`, `running`, `unseen`) via
   `otherSessions`, and the prompt is shown when the session is opened. A turn clears its
   prompts when it ends.
 - **Spoken replies** (`audio` events) play only when their session is the one on screen
-  (`activeIdRef`).
+  (`activeIdRef`) and go only to the client that sent the message.
 - **Permissions.** `SessionRuntime` starts in Manual; its mode is sent with each turn
   and changes during the turn are sent by session id. Choosing Allow all resolves only
   that turn's ordinary tool approvals and step-limit prompt. Explicit approvals still
@@ -134,8 +134,9 @@ failed send) must capture the session id before awaiting and pass it back, never
   (`--parallel 1`), so concurrent sessions take turns at the model, and MCP servers are
   single instances (one Playwright browser, one `memory` graph).
 - Tests: [`test/turns.test.ts`](../test/turns.test.ts) (per-session cancel and prompt answers)
-  and [`test/sessions.test.ts`](../test/sessions.test.ts) (per-session events, permission
-  defaults, and what gets saved).
+  [`test/sessions.test.ts`](../test/sessions.test.ts) (per-session events, permission
+  defaults, and what gets saved), and [`test/session-service.test.ts`](../test/session-service.test.ts)
+  (two clients, reconnect, racing answers, queued messages, saving and titles).
 
 # Tool server and storage recovery
 
@@ -154,12 +155,98 @@ failed send) must capture the session id before awaiting and pass it back, never
   unreadable file. Repair or move the damaged file (and its backup, if also
   damaged) before saving settings again.
 
+# Word and Excel documents
+
+The **Word & Excel** Pantry tool is a first-party MCP server
+([`src/main/documents/`](../src/main/documents/)), built by electron-vite as a
+second main entry (`out/main/documents.js`). The catalog command
+`lemonade-documents` runs it on Electron's Node; see `resolveStdioLaunch` in
+[`manager.ts`](../src/main/mcp/manager.ts). The model sends small typed
+operations and the server does the file format work.
+
+- **Word** edits change the OOXML directly (`word/`), so tracked changes keep each
+  run's formatting. New documents are written from Markdown with the house styles,
+  or a template's.
+- **Excel** writes and formulas go through [OfficeCLI](https://github.com/iOfficeAI/OfficeCLI)
+  (`engine.ts`), which also validates both formats against the schema. It can't
+  evaluate table references, so `excel/evaluate.ts` rewrites them in a scratch
+  copy and stores the calculated values.
+- **Writes** are built in a temporary folder and refused if a check fails
+  (`checks.ts`, `word/check.ts`): new schema errors, lost parts, or changes to
+  paragraphs or cells no operation asked for. Originals are never changed;
+  `workspace.ts` puts results in `<folder>/<chat>/output/` and ties the folder to
+  its chat with `.lemonade-chat.json`.
+- **Protocol** ([`protocol.ts`](../src/main/documents/protocol.ts)): the app sends
+  the chat's id, name and attachments in request `_meta`, which the model can't
+  set. For approval it calls with `mode: 'preview'` (nothing saved), then
+  `'commit'` saves exactly those bytes unless a file changed in between. Each save
+  returns an undo token for the internal `doc_undo` tool, which the model never
+  sees.
+- **Loading:** talk of Word or Excel files loads that kind's tools at the start of
+  a turn (`preloadDocumentTools` in [`loop.ts`](../src/main/agent/loop.ts)), since
+  small models often miss tools they have to discover.
+
+**The engine** is pinned in [`scripts/fetch-officecli.mjs`](../scripts/fetch-officecli.mjs)
+with a SHA-256 for every platform and its Apache-2.0 notices, and packaged under
+`resources/bin/officecli`. To upgrade, change the version and every hash together,
+then run the tests, including the sample round trip on real files
+(see [TESTING.md](TESTING.md#word-and-excel-tools)).
+
+# Phone access
+
+- **Same repository and host.** The Electron main process owns the agent and session
+  service; a paired phone is another client of that service. The phone build is a
+  separate Vite entry (`src/phone/`, `vite.phone.config.ts`) copied to `out/phone`.
+  `npm run build` builds both; `npm run dev` builds the phone once before Electron
+  starts. Run `npm run build:phone` again while editing the phone UI. The home-screen icon
+  is `src/phone/public/icon.svg`; `npm run icons` rasterizes it. The phone imports the
+  desktop's stylesheet and icons, so colours come from the same tokens; `src/phone/theme.ts`
+  sets `data-theme`, and `src/phone/styles.css` holds only the phone layout.
+- **Certificates.** `src/main/remote/certificates.ts` creates a private ECDSA CA with
+  critical name constraints: this computer's `lemonade-<hostname>.local` and private
+  IPv4 ranges only. The CA key is encrypted with Electron `safeStorage`; Linux
+  `basic_text` is explicitly warned about. The leaf is reissued for address changes.
+  The public certificate is the only thing served over temporary HTTP during pairing, so
+  the user verifies its fingerprint in the phone's certificate details, never on that page.
+- **Pairing.** `src/main/remote/pairing.ts` uses a single-use code, a two-minute expiry,
+  attempt limits, a matching number, and desktop approval. Only a token hash is saved.
+  The phone gets a `Secure`, `HttpOnly`, `SameSite=Strict` cookie; revocation closes live
+  streams. The HTTP setup listener is open only while pairing.
+- **Network.** The HTTPS listener binds to one selected LAN interface. Host and Origin
+  are checked, sources must be private and on the selected subnet, and there is no CORS.
+  Cross-site requests are refused, except opening a page (how scanned links arrive).
+  Pairing links use the IP address because many phones cannot resolve `.local` names;
+  `multicast-dns` still announces the computer's name as a convenience. Network changes
+  pause access until confirmed; the allowed router is saved, so this also holds after a
+  relaunch. `RemoteController` runs lifecycle changes one at a time.
+- **Protocol.** `/api/sessions` returns a snapshot; `/api/events` is resumable SSE with a
+  `ping` event every 15 seconds. The phone is read only while the stream is down or silent
+  for 35 seconds, and after any request that does not reach the computer; each reconnect
+  starts from a fresh snapshot.
+  Sequence numbers start at the launch time, so a cursor from an earlier run gets a new
+  snapshot. A queued message goes back only to the composer that typed it
+  (`actionForClient`).
+  `/api/sessions/command` accepts only an explicit allowlist. The phone cannot delete
+  chats, change Pantry/settings, grant whole servers, approve secret paths, or select
+  Allow all. A send or influence to an Allow all chat first tightens it to Ask once.
+- **Models.** `ModelControl` (`src/main/remote/models.ts`) lets the phone list the
+  catalogue and load or unload a downloaded model: never while a chat, compaction or Pitcher
+  runs, one change at a time (desktop changes count too), and phone messages are refused
+  meanwhile. The request returns at once and the phone polls, so a long load survives a
+  locked phone; the desktop refreshes on `models:changed`. Downloads are Lemonade's own
+  server-side jobs (start, pause, resume by pulling again, cancel), allowed at any time; the
+  desktop already polls them.
+- **Alerts.** The web app uses its own banners and optional browser notifications; no
+  Web Push, relay, Apple push service, or Google push service. The service worker caches
+  only the shell, never `/api` or chat data. A locked phone or closed app cannot be
+  alerted.
+
 # Influencing a running turn
 
 The composer stays enabled while a turn runs. Messages sent then go through the
-`agent:influence` IPC (`influenceMessage(sessionId, ...)` in the preload bridge) into the
+session service's `influence` command into the
 [`InfluenceChannel`](../src/main/agent/influence.ts) of that session's turn (one per
-interactive turn, created by `TurnRegistry.begin` in the `agent:send` handler in
+interactive turn, created by `TurnRegistry.begin` in `runInteractiveTurn` in
 [`src/main/index.ts`](../src/main/index.ts); Pitcher pours get none, so scheduled runs can't
 be influenced).
 
@@ -190,9 +277,10 @@ be influenced).
   direction). Nothing promotes follow-ups on Stop, errors, step-limit or other early
   exits, so they stay queued and the reducer hands them back like any other influence.
   The hold gesture lives in the composer (`startQueueHold`, `QUEUE_HOLD_MS`).
-- **Hand-back.** `agent:influence` returns false once that session's turn is over or
-  stopped. The reducer also restores any influence still queued when `done` arrives
-  (including after Stop) to that session's composer draft, so typed text is never lost.
+- **Hand-back.** The service rejects an influence once that session's turn is over or
+  stopped. It also returns any influence still queued when `done` arrives (including after
+  Stop) to the client that typed it, even if that client reconnects. Other clients' drafts
+  are never cleared by a different client's send or influence.
 - A `history_compacted` event already contains the influences applied so far, so the
   reducer clears the turn's `collected` list when it adopts it.
 - Tests: [`test/agent-influence.test.ts`](../test/agent-influence.test.ts).
@@ -201,7 +289,7 @@ be influenced).
 
 Each chat has an `AgentMode` (`check-in`, the default; `plan`; `hands-free`) and at most
 one `SavedPlan` (`steps`, `summary`, `status`), both stored in its conversation file. The
-renderer owns them, sends them with every `agent:send`, and follows `plan_updated`.
+session service owns them, sends them with every turn, and follows `plan_updated`.
 `Agent.run` takes them as a `SessionContext`; a Pitcher pour passes none, which is
 hands-free with no saved plan.
 
@@ -230,19 +318,17 @@ hands-free with no saved plan.
 
 # Stopping inference
 
-The chat transcripts and their Stop buttons live in the renderer, but the agent turns
-run in the main process, so a window reload or renderer crash used to leave a turn
-generating with nothing on screen to stop it.
+The chat transcripts live in the main process and are mirrored by the renderer, so a
+window reload or renderer crash no longer loses a running task or its Stop button.
 
-- **Stop is per session.** The composer's Stop button sends `agent:cancel` with the session
+- **Stop is per session.** The composer's Stop button sends the `cancel` session command with the session
   id; `cancelSession()` in [`src/main/index.ts`](../src/main/index.ts) aborts that session's
   turn and declines only its pending approval, step-limit, clarification and pitcher
   prompts. Other running sessions are untouched.
-- **Orphan guard.** `cancelAllTurns()` does the same for every session.
-  `abortOrphanedTurn()` calls it on a main-frame navigation (reload) and on
-  `render-process-gone`, since the sessions they reported to are gone. `agent:send` only
-  cancels a stale turn of the *same* session, so a new turn can never leak an old one.
-  Pitcher pours are headless and keep running.
+- **Orphan guard.** A main-frame navigation or renderer crash disconnects the client
+  without stopping the turn. Closing the last window or quitting calls `abortOrphanedTurn()`,
+  which cancels all turns and their prompts. Starting a new turn only replaces a stale
+  turn of the *same* session. Pitcher pours are headless and keep running.
 - **Force stop.** The "Server online" popover (`ServerActivitySection` in
   [`App.tsx`](../src/renderer/App.tsx)) polls `agent:server-activity`
   (`LemonadeClient.getActivity`, from `is_busy` / `is_streaming` in `/health`) and
@@ -361,8 +447,13 @@ result afterwards; any message from the user resets it.
   note (`MAX_PLAN_FINISH_NUDGES` (3)); a paused or draft plan is never nagged about. A
   multi-step task with no plan gets one forced planning round: at the second round of work
   that changes things (`FORCE_PLAN_AFTER`) or two changes at once, while look-ups alone
-  wait until `FORCE_PLAN_AFTER_LOOKUPS` (3) rounds. `MAX_PLAN_ONLY_STREAK` (8) turns of
+  wait until `FORCE_PLAN_AFTER_LOOKUPS` (3) rounds. A reply with more than
+  `FORCE_PLAN_MAX_ARG_CHARS` (2000) of tool input is never dropped for this: a file takes
+  too long to generate again. `MAX_PLAN_ONLY_STREAK` (8) turns of
   only editing the plan stop the turn.
+- **On-demand tools.** A turn starts without MCP schemas; `load_tools` adds them until it
+  ends. Models often call a tool from an earlier turn straight away, so a call to a tool
+  that is connected but not loaded loads it and runs, with the usual checks and approval.
 - **One label for everything the app says.** Every message the app adds to the
   conversation is built in [`notes.ts`](../src/main/agent/notes.ts) and starts with
   `[Lemonade Stand note, not from the user]`; the system prompt says these never override
@@ -480,7 +571,7 @@ history), `run` emits an `error` and `done { reason: 'error' }` instead of throw
   question). The loop checks the signal after each of these awaits, answers the call with
   `notExecutedResult()` and ends the turn as `aborted`, so no denial or choice the user
   never made is saved into the history that the next turn continues from.
-- **Notifications and logs.** `agent:send` says "task complete" only for `final` ("plan
+- **Notifications and logs.** `runInteractiveTurn` says "task complete" only for `final` ("plan
   ready for review" when it leaves a draft plan); any
   other early end raises "needs your attention". Every turn logs one line with the reason,
   steps, tool calls, failures, retries, compactions and duration (`stats`).
@@ -505,9 +596,9 @@ history), `run` emits an `error` and `done { reason: 'error' }` instead of throw
 
 While the agent works, the taskbar/dock icon shows it. `BusyIndicator` in
 [`src/main/busy.ts`](../src/main/busy.ts) is reference-counted: each interactive turn
-(`agent:send`) and each Pitcher pour (`pourPitcher`) holds a token from `begin()`, and
-everything stops when the last one is released, including after Stop, an error or a
-reload.
+(`runInteractiveTurn`) and each Pitcher pour (`pourPitcher`) holds a token from `begin()`,
+and everything stops when the last one is released, including after Stop or an error.
+A renderer reload does not release a running turn.
 
 - **Windows / macOS:** an indeterminate progress bar (`setProgressBar(2)`) plus the
   awning animation: the 8 frames in `resources/busy/` (made by `npm run icons`,

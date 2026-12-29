@@ -49,4 +49,8 @@ for (let i = 0; i < FRAME_COUNT; i++) {
   await writeFile(join(resources, 'busy', `frame-${i}.png`), out)
 }
 
-console.log(`Wrote resources/icon.png, resources/icon.ico and ${FRAME_COUNT} busy frames`)
+// The phone web app's home-screen icon (src/phone/public), drawn edge to edge.
+const phone = join(root, 'src', 'phone', 'public')
+await sharp(await readFile(join(phone, 'icon.svg')), { density: 768 }).resize(512, 512).png().toFile(join(phone, 'icon.png'))
+
+console.log(`Wrote resources/icon.png, resources/icon.ico, ${FRAME_COUNT} busy frames and the phone icon`)

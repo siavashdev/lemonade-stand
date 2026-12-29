@@ -12,7 +12,6 @@ import type {
   InfluenceMode,
   McpServerState,
   MessageAttachment,
-  MessageContentPart,
   ModelInfo,
   Napkin,
   NapkinChoice,
@@ -22,7 +21,6 @@ import type {
   Pitcher,
   PitcherEvent,
   PitcherTrigger,
-  PlanStep,
   Recipe,
   RunMode,
   SavedPlan,
@@ -32,9 +30,16 @@ import type {
 } from '@shared/types'
 import { DAY_NAMES, describeTrigger as describeTriggerLabel } from '@shared/schedule'
 import { CONTINUABLE_REASONS, CONTINUE_MESSAGE, RUN_PLAN_MESSAGE } from '@shared/end-reasons'
+import type { SessionBroadcast, SessionCommand } from '@shared/session-protocol'
 import { LocalHelp } from './LocalHelp'
+import { RemoteAccess } from './RemoteAccess'
+import { WhatsNew } from './WhatsNew'
+import { hasUnseenWhatsNew } from './whats-new'
+import { ApprovalDiff, PlanSteps, ReasoningLine, ReplyContent, ToolLine } from '../ui/transcript'
+import { BrandLogo } from '../ui/logo'
+import { NapkinContent } from '../ui/napkin'
+import { blobToWavBytes, bytesToBase64 } from '../ui/audio'
 import {
-  buildRecipeAppendix,
   estimateRecipeTokens,
   findSlashToken,
   LARGE_RECIPE_CHARS,
@@ -76,6 +81,7 @@ import {
   MonogramIcon,
   PlayIcon,
   ServerIcon,
+  DevicePhoneMobileIcon,
   ShieldCheckIcon,
   ShieldExclamationIcon,
   SpeakerWaveIcon,
@@ -91,17 +97,16 @@ import { MonitorPill } from './MonitorPill'
 import { followsOutput } from './follow-output'
 import { groupModels, isDownloadInFlight, splitDownloading } from './model-list'
 import {
+  actionForClient,
   initSessions,
   otherSessions,
   reduceSessions,
+  returnToDraft,
   sessionStatus,
-  toStoredSession,
   type QueuedInfluence,
   type SessionRuntime,
   type SessionStatus
-} from './sessions'
-import { marked } from 'marked'
-import DOMPurify from 'dompurify'
+} from '@shared/sessions'
 
 // A "trace" line rendered in the transcript. Chat turns and tool activity share
 // the same visual stream so you can watch the agent think. Aliased to the shared
@@ -170,6 +175,23 @@ const AGENT_MODES: { mode: AgentMode; name: string; description: string; Icon: t
 // How long the influence lemon must be held to reveal its extra options.
 const QUEUE_HOLD_MS = 400
 
+// How long nothing new may show up before the working indicator counts the seconds.
+const QUIET_AFTER_SECONDS = 10
+
+// Seconds since anything new reached the transcript. Some servers send a tool call
+// (a whole file) only once it is fully generated, so the wait looks like a hang.
+function useQuietSeconds(activity: unknown, running: boolean): number {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    setSeconds(0)
+    if (!running) return
+    const since = Date.now()
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - since) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [activity, running])
+  return seconds
+}
+
 // Reachability of the Lemonade server. 'checking' is the initial/in-flight
 // state before the first probe resolves.
 type ServerStatus = 'checking' | 'online' | 'offline'
@@ -199,7 +221,10 @@ type Panel =
   | 'serverlogs'
   | 'applogs'
   | 'monitor'
+  | 'remote'
   | 'help'
+  | 'whatsnew'
+  | 'developer'
 
 const EXAMPLE_TASKS = [
   { Icon: LightBulbIcon, label: 'Explain a topic', prompt: 'Explain a topic in plain language' },
@@ -227,104 +252,6 @@ function playAudio(
     URL.revokeObjectURL(url)
     throw err
   })
-}
-
-// Base64-encode raw bytes in chunks. Encoding the whole buffer in one
-// String.fromCharCode(...bytes) call can overflow the argument stack for longer
-// recordings, so walk it in fixed-size windows instead.
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ''
-  const chunk = 0x8000
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
-  }
-  return btoa(binary)
-}
-
-// Lemonade's /audio/transcriptions endpoint only accepts WAV, but the browser's
-// MediaRecorder emits WebM/Opus. Decode the recording and re-encode it as a
-// 16 kHz mono 16-bit PCM WAV , the format Whisper wants , so the server can read
-// it. Returns the WAV bytes.
-async function blobToWavBytes(blob: Blob): Promise<Uint8Array> {
-  const AudioCtx: typeof AudioContext =
-    window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-  const ctx = new AudioCtx()
-  try {
-    const decoded = await ctx.decodeAudioData(await blob.arrayBuffer())
-    const mono = downmixToMono(decoded)
-    const resampled = resampleTo(mono, decoded.sampleRate, 16000)
-    return encodeWav(resampled, 16000)
-  } finally {
-    void ctx.close()
-  }
-}
-
-// Average all channels into a single mono track.
-function downmixToMono(buffer: AudioBuffer): Float32Array {
-  const { numberOfChannels, length } = buffer
-  const out = new Float32Array(length)
-  for (let ch = 0; ch < numberOfChannels; ch++) {
-    const data = buffer.getChannelData(ch)
-    for (let i = 0; i < length; i++) out[i] += data[i]
-  }
-  if (numberOfChannels > 1) {
-    for (let i = 0; i < length; i++) out[i] /= numberOfChannels
-  }
-  return out
-}
-
-// Linear-resample a mono signal to the target sample rate. Whisper expects
-// 16 kHz; linear interpolation is more than good enough for speech.
-function resampleTo(input: Float32Array, fromRate: number, toRate: number): Float32Array {
-  if (fromRate === toRate) return input
-  const ratio = fromRate / toRate
-  const outLength = Math.round(input.length / ratio)
-  const out = new Float32Array(outLength)
-  for (let i = 0; i < outLength; i++) {
-    const pos = i * ratio
-    const idx = Math.floor(pos)
-    const frac = pos - idx
-    const a = input[idx] ?? 0
-    const b = input[idx + 1] ?? a
-    out[i] = a + (b - a) * frac
-  }
-  return out
-}
-
-// Encode a mono Float32 signal as a 16-bit PCM WAV container.
-function encodeWav(samples: Float32Array, sampleRate: number): Uint8Array {
-  const bytesPerSample = 2
-  const blockAlign = bytesPerSample // mono
-  const byteRate = sampleRate * blockAlign
-  const dataSize = samples.length * bytesPerSample
-  const buffer = new ArrayBuffer(44 + dataSize)
-  const view = new DataView(buffer)
-
-  const writeString = (offset: number, text: string): void => {
-    for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i))
-  }
-
-  writeString(0, 'RIFF')
-  view.setUint32(4, 36 + dataSize, true)
-  writeString(8, 'WAVE')
-  writeString(12, 'fmt ')
-  view.setUint32(16, 16, true) // PCM chunk size
-  view.setUint16(20, 1, true) // PCM format
-  view.setUint16(22, 1, true) // mono
-  view.setUint32(24, sampleRate, true)
-  view.setUint32(28, byteRate, true)
-  view.setUint16(32, blockAlign, true)
-  view.setUint16(34, 16, true) // bits per sample
-  writeString(36, 'data')
-  view.setUint32(40, dataSize, true)
-
-  let offset = 44
-  for (let i = 0; i < samples.length; i++) {
-    const clamped = Math.max(-1, Math.min(1, samples[i]))
-    view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true)
-    offset += bytesPerSample
-  }
-  return new Uint8Array(buffer)
 }
 
 // Build an accurate, per-model description for an Omni collection. Omni is a
@@ -362,78 +289,6 @@ function readFileAsDataUrl(file: File): Promise<string> {
   })
 }
 
-// Normalize a filesystem path for prefix comparison: unify separators, strip a
-// trailing separator, and lowercase (this app ships on Windows, whose paths are
-// case-insensitive). Two normalized paths can then be compared as plain strings.
-function normalizeFsPath(p: string): string {
-  return p
-    .replace(/[\\/]+/g, '\\')
-    .replace(/\\+$/, '')
-    .toLowerCase()
-}
-
-// Whether `filePath` lives inside one of the agent's accessible filesystem roots.
-// Used to decide whether to tell the model a dropped file is openable (inside a
-// root) or unreachable (outside every root), so it doesn't confidently reach for
-// a filesystem tool that the sandboxed server will just deny.
-function isPathReachable(filePath: string, roots: string[]): boolean {
-  if (roots.length === 0) return false
-  const f = normalizeFsPath(filePath)
-  return roots.some((root) => {
-    const r = normalizeFsPath(root)
-    return f === r || f.startsWith(r + '\\')
-  })
-}
-
-// Build the model-facing content for a user turn. When images are attached the
-// content becomes a multimodal array (text + image parts) so a vision model can
-// see them; otherwise it stays a plain string. Paths are split by whether the
-// agent's filesystem tools can actually reach them: in-root files are listed as
-// available on disk, while out-of-root files are called out explicitly so the
-// model explains the boundary instead of trying (and failing) to open them.
-function buildUserContent(
-  text: string,
-  attachments: MessageAttachment[],
-  fsRoots: string[]
-): string | MessageContentPart[] {
-  const withPath = attachments.filter(
-    (a): a is MessageAttachment & { path: string } => !!a.path
-  )
-  const reachable = withPath.filter((a) => isPathReachable(a.path, fsRoots))
-  // Images still travel inline (below), so a picture the agent can't open on
-  // disk isn't truly inaccessible , only non-image files are worth flagging.
-  const unreachable = withPath.filter(
-    (a) => !isPathReachable(a.path, fsRoots) && !(a.kind === 'image' && a.dataUrl)
-  )
-
-  const blocks: string[] = []
-  if (reachable.length > 0) {
-    const list = reachable.map((a) => `- ${a.path}`).join('\n')
-    blocks.push(`Attached files (available on disk):\n${list}`)
-  }
-  if (unreachable.length > 0) {
-    const list = unreachable.map((a) => `- ${a.name} (${a.path})`).join('\n')
-    blocks.push(
-      'These attached files are OUTSIDE the folders your filesystem tools can access, so you ' +
-        'cannot open them. Do not attempt to read them. Tell the user to move the file into an ' +
-        `allowed folder, or to grant access to its location from the Pantry:\n${list}`
-    )
-  }
-  let composed = text
-  if (blocks.length > 0) composed = (text ? `${text}\n\n` : '') + blocks.join('\n\n')
-
-  const images = attachments.filter((a) => a.kind === 'image' && a.dataUrl)
-  if (images.length === 0) {
-    return composed || '(see attached files)'
-  }
-  const parts: MessageContentPart[] = []
-  if (composed) parts.push({ type: 'text', text: composed })
-  for (const img of images) {
-    parts.push({ type: 'image_url', image_url: { url: img.dataUrl as string } })
-  }
-  return parts
-}
-
 export function App(): JSX.Element {
   // Every chat session the user has open. Each keeps its own transcript, history,
   // plan, prompts and composer draft, and a turn keeps running in the background
@@ -442,6 +297,11 @@ export function App(): JSX.Element {
   const [store, dispatch] = useReducer(reduceSessions, undefined, () =>
     initSessions(crypto.randomUUID())
   )
+  const clientId = useRef('')
+  const initialSessionId = useRef(store.activeId)
+  const claimedInfluences = useRef(new Set<string>())
+  const bufferedUpdates = useRef<SessionBroadcast[]>([])
+  const sessionSequence = useRef(-1)
   const sessionId = store.activeId
   const active = store.byId[sessionId]
   const {
@@ -500,12 +360,16 @@ export function App(): JSX.Element {
     }))
   const setNapkin = (next: Napkin | null): void =>
     patchSession(sessionId, (s) => ({ ...s, napkin: next }))
+  function command(command: SessionCommand): Promise<boolean> {
+    return window.api.sessionCommand(command).then((result) => {
+      if (!result.ok && result.message) addEntry({ kind: 'error', text: result.message }, command.sessionId)
+      return result.ok
+    }).catch((error) => {
+      addEntry({ kind: 'error', text: String(error) }, command.sessionId)
+      return false
+    })
+  }
   const [tools, setTools] = useState<AgentTool[]>([])
-  // The folders the agent's filesystem tools can actually read/write, derived
-  // from enabled Filesystem MCP servers. Lets the composer tell the model (and
-  // the user) when a dropped file lives outside that boundary instead of letting
-  // it try a filesystem tool that would be denied.
-  const [fsRoots, setFsRoots] = useState<string[]>([])
   // True while a drag hovers the composer, to show the drop affordance.
   const [dragOver, setDragOver] = useState(false)
   const [speak, setSpeak] = useState(false)
@@ -532,7 +396,8 @@ export function App(): JSX.Element {
   // Exactly one overlay (popover or modal) can be open at a time. Opening any
   // panel replaces whatever was showing, so clicking a second control always
   // dismisses the first , no stacking of windows on top of each other.
-  const [activePanel, setActivePanel] = useState<Panel | null>(null)
+  // What's new opens by itself after an install, or an upgrade that changed it.
+  const [activePanel, setActivePanel] = useState<Panel | null>(() => (hasUnseenWhatsNew() ? 'whatsnew' : null))
   const [textSize, setTextSize] = useState(() => {
     const saved = Number(localStorage.getItem('chatTextSize'))
     return saved === 18 || saved === 20 ? saved : 16
@@ -676,12 +541,6 @@ export function App(): JSX.Element {
   // pitcher_started / pitcher_finished events. Backs the sticky "pouring…" bar
   // shown above the composer, each row with its own Stop button.
   const [runningPitchers, setRunningPitchers] = useState<string[]>([])
-  // The revision last sent to disk, so an unsuccessful autosave doesn't loop.
-  // A session loaded from disk already counts as saved.
-  const savedRevisionRef = useRef<Record<string, number>>({})
-  // The history length each session's title was last requested for, so a failed
-  // suggestion is retried only once the conversation has moved on.
-  const titleRequestedRef = useRef<Record<string, number>>({})
   // Bumped by every History open, so a slow load can't override a later choice.
   const openRequestRef = useRef(0)
   // The session on screen, for listeners registered once that must not act on a
@@ -734,22 +593,6 @@ export function App(): JSX.Element {
   // and whenever the Pantry changes what's stocked.
   function refreshTools(): void {
     window.api.listTools().then(setTools).catch(() => setTools([]))
-  }
-
-  // Re-derive which folders the agent's filesystem tools can reach, from the
-  // enabled Filesystem MCP server(s). Refreshed alongside tools so the composer
-  // always knows the current file-access boundary.
-  function refreshFsRoots(): void {
-    window.api
-      .listServers()
-      .then((servers) =>
-        setFsRoots(
-          servers
-            .filter((s) => s.enabled && s.id === 'filesystem' && !!s.path)
-            .map((s) => s.path as string)
-        )
-      )
-      .catch(() => setFsRoots([]))
   }
 
   // Re-read the active model's context budget for the top-bar badge.
@@ -836,10 +679,8 @@ export function App(): JSX.Element {
   // turn. The result goes to the session it was computed for, not whichever one
   // is on screen when it arrives.
   function refreshBreakdown(id: string, msgs: ChatMessage[]): void {
-    window.api
-      .getContextBreakdown(msgs)
-      .then((b) => patchSession(id, (s) => ({ ...s, breakdown: b })))
-      .catch(() => patchSession(id, (s) => ({ ...s, breakdown: null })))
+    if (msgs.length === 0) return
+    void command({ type: 'breakdown', sessionId: id })
   }
 
   // The "Compact Conversation" button: summarize older messages on demand,
@@ -849,23 +690,7 @@ export function App(): JSX.Element {
     const id = sessionId
     setCompacting(true)
     try {
-      const compacted = await window.api.compactHistory(history)
-      if (compacted) {
-        patchSession(id, (s) => ({
-          ...s,
-          history: compacted,
-          entries: [
-            ...s.entries,
-            { kind: 'warning', text: 'Compacted older messages to free up context.' }
-          ]
-        }))
-        refreshBreakdown(id, compacted)
-      } else {
-        addEntry(
-          { kind: 'warning', text: 'Nothing to compact yet , the conversation is still short.' },
-          id
-        )
-      }
+      await command({ type: 'compact', sessionId: id })
       closePanel()
     } catch (err) {
       addEntry({ kind: 'error', text: `Couldn't compact: ${String(err)}` }, id)
@@ -905,41 +730,25 @@ export function App(): JSX.Element {
     window.api.listRecipes().then(updateRecipes).catch(() => updateRecipes([]))
   }
 
-  // Write a session (model history + visual transcript) to disk. Every session is
-  // saved under its own id, whichever one is on screen, once its turn settles.
   function persist(s: SessionRuntime): void {
-    savedRevisionRef.current[s.id] = s.revision
-    window.api
-      .saveSession(toStoredSession(s, context?.model))
-      .then((list) => {
-        setSessions(list)
-        if (savedRevisionRef.current[s.id] === s.revision) {
-          patchSession(s.id, (current) =>
-            current.saveError ? { ...current, saveError: undefined } : current
-          )
-        }
-      })
-      .catch((err) => {
-        console.error('[history] could not save conversation:', err)
-        if (savedRevisionRef.current[s.id] === s.revision) {
-          patchSession(s.id, (current) => ({ ...current, saveError: String(err) }))
-        }
-      })
+    void command({ type: 'retry_save', sessionId: s.id })
   }
 
   // Start another conversation. The one on screen is left exactly as it is, still
   // running if a turn is in flight: sessions never stop or clear each other.
   function newSession(): void {
     openRequestRef.current++
-    // Reuse a blank session (including its draft), but start in Manual.
+    // Reuse a blank session (including its draft), with the default permissions.
     if (entries.length === 0 && history.length === 0 && !busy) {
-      if (permissionMode !== 'manual') {
-        patchSession(sessionId, (s) => ({ ...s, permissionMode: 'manual' }))
+      if (!store.permissionModeLock && permissionMode !== 'manual') {
+        void command({ type: 'patch', sessionId, patch: { permissionMode: 'manual' } })
       }
       requestAnimationFrame(() => inputRef.current?.focus())
       return
     }
-    dispatch({ type: 'create', sessionId: crypto.randomUUID() })
+    const id = crypto.randomUUID()
+    dispatch({ type: 'create', sessionId: id })
+    void command({ type: 'create', sessionId: id })
     setPlanExpanded(false)
     // Move focus to the composer so the user can immediately start typing
     // instead of leaving focus on the button (which would swallow keystrokes).
@@ -960,21 +769,20 @@ export function App(): JSX.Element {
     setPlanExpanded(false)
     if (store.byId[id]) {
       dispatch({ type: 'activate', sessionId: id })
+      void command({ type: 'select', sessionId: id })
       closePanel()
       return
     }
-    window.api
-      .loadSession(id)
-      .then((session) => {
+    window.api.sessionCommand({ type: 'open', sessionId: id })
+      .then((result) => {
         // Ignore a slow load once the user has chosen something else.
         if (request !== openRequestRef.current) return
-        if (!session) {
-          setHistoryError('Could not open the saved conversation. It may be damaged or missing.')
+        if (!result.ok) {
+          setHistoryError(result.message ?? 'Could not open the saved conversation. It may be damaged or missing.')
           refreshSessions()
           return
         }
-        savedRevisionRef.current[session.id] = 0
-        dispatch({ type: 'open', session })
+        dispatch({ type: 'activate', sessionId: id })
         closePanel()
       })
       .catch((err) => {
@@ -989,11 +797,7 @@ export function App(): JSX.Element {
   // exists. If it's the one on screen, a fresh one takes its place.
   function removeSession(id: string): void {
     setHistoryError(null)
-    if (store.byId[id]?.busy) window.api.cancelMessage(id)
-    delete savedRevisionRef.current[id]
-    delete titleRequestedRef.current[id]
-    dispatch({ type: 'remove', sessionId: id, fallbackId: crypto.randomUUID() })
-    window.api.deleteSession(id).then(setSessions).catch((err) => {
+    void window.api.sessionCommand({ type: 'remove', sessionId: id, fallbackId: crypto.randomUUID() }).catch((err) => {
       setHistoryError(`Could not delete the conversation: ${String(err)}`)
       refreshSessions()
     })
@@ -1003,15 +807,9 @@ export function App(): JSX.Element {
   // running turn is stopped, since the sessions they belong to are going away.
   function clearHistory(): void {
     setHistoryError(null)
-    for (const s of Object.values(store.byId)) {
-      if (s.busy) window.api.cancelMessage(s.id)
-    }
-    savedRevisionRef.current = {}
-    titleRequestedRef.current = {}
     openRequestRef.current++
-    dispatch({ type: 'reset', sessionId: crypto.randomUUID() })
     setPlanExpanded(false)
-    window.api.clearSessions().then(setSessions).catch((err) => {
+    void window.api.sessionCommand({ type: 'reset', sessionId: crypto.randomUUID() }).catch((err) => {
       setHistoryError(`Could not clear History: ${String(err)}`)
       refreshSessions()
     })
@@ -1019,7 +817,6 @@ export function App(): JSX.Element {
 
   useEffect(() => {
     refreshTools()
-    refreshFsRoots()
     window.api.getSpeak().then(setSpeak).catch(() => setSpeak(false))
     window.api.getThinking().then(setThinking).catch(() => setThinking(true))
     refreshContext()
@@ -1050,44 +847,51 @@ export function App(): JSX.Element {
     })
   }, [])
 
-  // Route every agent event to the session whose turn produced it. One listener
-  // for the app's lifetime: a turn keeps reporting to its own session however
-  // many others are running, and whichever one is on screen.
   useEffect(() => {
-    return window.api.onAgentEvent((id, event) => dispatch({ type: 'event', sessionId: id, event }))
+    const applyUpdate = (update: SessionBroadcast): void => {
+      if (update.sequence <= sessionSequence.current) return
+      sessionSequence.current = update.sequence
+      if (update.history) setSessions(update.history)
+      if (update.historyError) setHistoryError(update.historyError)
+      if (update.action) {
+        if (update.action.type === 'influence_restored' && update.action.origin === clientId.current) {
+          const ids = update.action.ids ?? []
+          const fresh = ids.filter((id) => !claimedInfluences.current.has(id))
+          if (!fresh.length) return
+          fresh.forEach((id) => claimedInfluences.current.add(id))
+          dispatch({ ...update.action, ids: fresh })
+          void window.api.sessionCommand({ type: 'claim_returned', sessionId: update.action.sessionId, ids: fresh })
+        } else dispatch(actionForClient(update.action, clientId.current))
+      }
+    }
+    const off = window.api.onSessionBroadcast((update) => {
+      if (!clientId.current) {
+        bufferedUpdates.current.push(update)
+        return
+      }
+      applyUpdate(update)
+    })
+    window.api.connectSessions(initialSessionId.current).then((snapshot) => {
+      clientId.current = snapshot.clientId
+      sessionSequence.current = snapshot.sequence
+      dispatch({ type: 'snapshot', activeId: snapshot.activeId, sessions: snapshot.sessions, permissionModeLock: snapshot.permissionModeLock })
+      setSessions(snapshot.history)
+      if (snapshot.historyError) setHistoryError(snapshot.historyError)
+      for (const [sessionId, items] of Object.entries(snapshot.returned)) {
+        const fresh = items.filter((item) => !claimedInfluences.current.has(item.id))
+        if (!fresh.length) continue
+        fresh.forEach((item) => claimedInfluences.current.add(item.id))
+        dispatch({ type: 'influence_restored', sessionId, items: fresh, ids: fresh.map((item) => item.id), origin: snapshot.clientId })
+        void window.api.sessionCommand({ type: 'claim_returned', sessionId, ids: fresh.map((item) => item.id) })
+      }
+      for (const update of bufferedUpdates.current) {
+        if (update.sequence <= snapshot.sequence) continue
+        applyUpdate(update)
+      }
+      bufferedUpdates.current = []
+    }).catch((error) => setHistoryError(`Could not connect to chats: ${String(error)}`))
+    return off
   }, [])
-
-  // Autosave each session whose turn has settled and whose saved content changed
-  // (including ones that finished in the background). Sessions loaded from disk
-  // count as saved, so merely viewing an old chat doesn't bump its timestamp.
-  useEffect(() => {
-    for (const s of Object.values(store.byId)) {
-      if (s.busy || s.history.length === 0) continue
-      if (savedRevisionRef.current[s.id] === s.revision) continue
-      persist(s)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store])
-
-  // Once a session's first full exchange exists, ask the model for a short title.
-  // Best effort and non-blocking; failures leave the trimmed-first-message
-  // fallback. Done for every session, so one that finished in the background
-  // gets its title without being opened.
-  useEffect(() => {
-    for (const s of Object.values(store.byId)) {
-      if (s.title || s.busy || titleRequestedRef.current[s.id] === s.history.length) continue
-      if (!s.history.some((m) => m.role === 'user')) continue
-      if (!s.history.some((m) => m.role === 'assistant')) continue
-      titleRequestedRef.current[s.id] = s.history.length
-      const id = s.id
-      window.api
-        .suggestTitle(s.history)
-        .then((title) => {
-          if (title) dispatch({ type: 'title', sessionId: id, title })
-        })
-        .catch(() => {})
-    }
-  }, [store])
 
   // Keep the context-usage indicator current: recompute the per-category split
   // whenever the conversation on screen settles or the model's context window
@@ -1107,6 +911,11 @@ export function App(): JSX.Element {
     setThinkingPhrase(thinkingPhrases[Math.floor(Math.random() * thinkingPhrases.length)])
     setThinkingTick((t) => t + 1)
   }, [busy, transcribing, thinkingPhrases])
+
+  const waitingOnUser =
+    approvals.length > 0 || !!(stepLimit || planApproval || napkinChoice || pitcherProposal)
+  const quietSeconds = useQuietSeconds(entries, busy && !waitingOnUser)
+  const quiet = quietSeconds >= QUIET_AFTER_SECONDS
 
   // Advance to the next phrase once the lemon's squeeze completes, and bump the
   // tick so the lemon remounts and squeezes again for the new phrase.
@@ -1259,7 +1068,7 @@ export function App(): JSX.Element {
     if (!el || !followRef.current) return
     el.scrollTo({ top: el.scrollHeight })
     lastScrollTopRef.current = el.scrollTop
-  }, [sessionId, entries, approvals, busy, stepLimit, planApproval])
+  }, [sessionId, entries, approvals, busy, stepLimit, planApproval, quiet])
 
   // A plan put up for approval is opened so its steps can be read.
   useEffect(() => {
@@ -1295,10 +1104,16 @@ export function App(): JSX.Element {
   useEffect(() => {
     return window.api.onServersChanged(() => {
       refreshTools()
-      refreshFsRoots()
     })
   }, [])
 
+  // A paired phone loaded or unloaded a model.
+  useEffect(() => {
+    return window.api.onModelsChanged(() => {
+      refreshContext()
+      refreshModels()
+    })
+  }, [])
 
   // Persistent listener for synthesized speech. TTS is fire-and-forget in the
   // main process, so the 'audio' event often arrives *after* the turn's 'done'.
@@ -1306,8 +1121,11 @@ export function App(): JSX.Element {
   // instead of being dropped. Only the session on screen is spoken: a reply that
   // finished in the background is read, not heard over what you're doing.
   useEffect(() => {
-    const off = window.api.onAgentEvent((id, event) => {
-      if (event.type !== 'audio') return
+    const off = window.api.onSessionBroadcast((update) => {
+      const action = update.action
+      if (action?.type !== 'event' || action.event.type !== 'audio') return
+      const id = action.sessionId
+      const event = action.event
       if (window.api.debug) {
         console.log(`[tts] renderer received audio event: ${event.base64.length} b64 chars`)
       }
@@ -1350,27 +1168,24 @@ export function App(): JSX.Element {
   }, [])
 
   function decide(id: string, decision: ApprovalDecision): void {
-    window.api.respondApproval(id, decision)
-    patchSession(sessionId, (s) => ({ ...s, approvals: s.approvals.filter((p) => p.id !== id) }))
+    void command({ type: 'answer', sessionId, kind: 'approval', id, decision })
   }
 
   // Answer the "keep going past the step limit?" prompt. Continuing grants the
   // agent another budget; stopping ends the turn.
   function decideContinue(cont: boolean): void {
-    if (stepLimit) window.api.respondStepLimit(stepLimit.id, cont)
-    patchSession(sessionId, (s) => ({ ...s, stepLimit: null }))
+    if (stepLimit) void command({ type: 'answer', sessionId, kind: 'limit', id: stepLimit.id, decision: cont })
   }
 
   // Answer the model's request to carry out the plan. Approving it also switches
   // this chat to the mode picked, so later messages are handled that way too.
   function decidePlan(mode: RunMode | null): void {
     if (!planApproval) return
-    window.api.respondPlanApproval(planApproval.id, mode)
-    patchSession(sessionId, (s) => ({ ...s, planApproval: null, ...(mode ? { mode } : {}) }))
+    void command({ type: 'answer', sessionId, kind: 'plan', id: planApproval.id, decision: mode })
   }
 
   function chooseAgentMode(mode: AgentMode): void {
-    patchSession(sessionId, (s) => ({ ...s, mode }))
+    void command({ type: 'patch', sessionId, patch: { mode } })
     closePanel()
   }
 
@@ -1393,13 +1208,7 @@ export function App(): JSX.Element {
   // user had typed it, so the decision is visible and saved.
   function chooseNapkin(choiceId: string): void {
     if (!napkinChoice) return
-    window.api.respondNapkinChoice(napkinChoice.id, choiceId)
-    const picked = napkinChoice.choices.find((c) => c.id === choiceId)
-    patchSession(sessionId, (s) => ({
-      ...s,
-      napkinChoice: null,
-      entries: [...s.entries, { kind: 'user', text: picked ? picked.label : choiceId }]
-    }))
+    void command({ type: 'answer', sessionId, kind: 'napkin', id: napkinChoice.id, choice: choiceId })
   }
 
   // Answer a pending create_pitcher proposal. Saving persists the reviewed task
@@ -1412,18 +1221,16 @@ export function App(): JSX.Element {
     const { id } = pitcherProposal
     try {
       setPitchers(await window.api.savePitcher(p))
-    } finally {
-      window.api.respondPitcherProposal(id, { saved: true, name: p.name })
-      patchSession(owner, (s) => ({ ...s, pitcherProposal: null }))
+      void command({ type: 'answer', sessionId: owner, kind: 'pitcher', id, result: { saved: true, name: p.name } })
+    } catch (error) {
+      addEntry({ kind: 'error', text: `Could not save the Pitcher: ${String(error)}` }, owner)
+      void command({ type: 'answer', sessionId: owner, kind: 'pitcher', id, result: { saved: false, name: p.name } })
     }
   }
   function cancelProposedPitcher(): void {
     if (!pitcherProposal) return
-    window.api.respondPitcherProposal(pitcherProposal.id, {
-      saved: false,
-      name: pitcherProposal.draft.name
-    })
-    patchSession(sessionId, (s) => ({ ...s, pitcherProposal: null }))
+    void command({ type: 'answer', sessionId, kind: 'pitcher', id: pitcherProposal.id,
+      result: { saved: false, name: pitcherProposal.draft.name } })
   }
 
   async function toggleSpeak(): Promise<void> {
@@ -1439,8 +1246,7 @@ export function App(): JSX.Element {
   }
 
   function choosePermissionMode(mode: PermissionMode): void {
-    patchSession(sessionId, (s) => ({ ...s, permissionMode: mode }))
-    if (busy) window.api.setPermissionMode(sessionId, mode)
+    void command({ type: 'patch', sessionId, patch: { permissionMode: mode } })
     closePanel()
   }
 
@@ -1524,7 +1330,7 @@ export function App(): JSX.Element {
   // on screen or an audio transcription , so the user can immediately start over.
   // Other sessions keep running.
   function stop(): void {
-    if (busy) window.api.cancelMessage(sessionId)
+    if (busy) void command({ type: 'cancel', sessionId })
     if (transcribing) {
       transcribeCancelledRef.current = true
       window.api.cancelTranscribe()
@@ -1582,18 +1388,11 @@ export function App(): JSX.Element {
       id: crypto.randomUUID(),
       text,
       attachments: atts.length > 0 ? atts : undefined,
-      content: buildUserContent(text, atts, fsRoots),
+      content: text,
       mode
     }
-    dispatch({ type: 'influence_queued', sessionId: id, item })
-    let accepted = false
-    try {
-      accepted = await window.api.influenceMessage(id, item.id, item.content, mode)
-    } catch {
-      // Treated like a rejection below.
-    }
-    // Hand it back to the composer so nothing the user typed is lost.
-    if (!accepted) dispatch({ type: 'influence_restored', sessionId: id, ids: [item.id] })
+    patchSession(id, (s) => ({ ...s, draft: { ...s.draft, input: '', attachments: [], recalledEntryIndex: undefined } }))
+    await command({ type: 'influence', sessionId: id, item })
   }
 
   // The "/query" being typed, when it matches at least one enabled recipe. Not
@@ -1653,7 +1452,6 @@ export function App(): JSX.Element {
     change: Partial<Pick<SessionRuntime, 'mode' | 'plan'>> = {}
   ): Promise<void> {
     const atts = attachments
-    const attached = recipes.filter((r) => r.enabled && attachedRecipeIds.includes(r.id))
     if ((!text && atts.length === 0) || busy) return
     // The turn belongs to this session for good: its events are routed back by id,
     // so switching to another session while it runs changes nothing about it.
@@ -1665,42 +1463,14 @@ export function App(): JSX.Element {
     setPlanExpanded(false)
     setFollow(true)
 
-    // Attached recipes travel with the message (after what the user typed) so the
-    // model follows them this turn and in later turns of the same conversation.
-    const content = buildUserContent(text, atts, fsRoots)
-    const appendix = buildRecipeAppendix(attached)
-    const userContent: string | MessageContentPart[] = !appendix
-      ? content
-      : typeof content === 'string'
-        ? content + appendix
-        : content.map((part, i) =>
-            i === content.findIndex((p) => p.type === 'text') && part.type === 'text'
-              ? { ...part, text: part.text + appendix }
-              : part
-          )
-    const userMsg: ChatMessage = { role: 'user', content: userContent }
-    const nextHistory = [...history, userMsg]
-    const userEntry: Entry = {
-      kind: 'user',
-      text,
-      attachments: atts.length > 0 ? atts : undefined,
-      recipes: attached.length > 0 ? attached.map((r) => r.name) : undefined
-    }
-    // Starts the turn: adds the message, locks the session and clears its composer.
-    // An unfinished plan stays with the chat.
-    patchSession(id, (s) => ({ ...s, mode, plan: turnPlan }))
-    dispatch({ type: 'turn_started', sessionId: id, message: userMsg, entry: userEntry })
-    // A brand-new session is saved now rather than when its first turn settles, so
-    // it is already in History (and can be switched back to) while it runs.
-    if (savedRevisionRef.current[id] === undefined) {
-      persist({ ...active, mode, plan: turnPlan, history: nextHistory, entries: [...entries, userEntry] })
-    }
-
-    try {
-      await window.api.sendMessage(id, nextHistory, { mode, permissionMode, plan: turnPlan })
-    } catch (err) {
-      dispatch({ type: 'turn_failed', sessionId: id, message: String(err) })
-    }
+    const unsent = active.draft
+    patchSession(id, (s) => ({ ...s, draft: { input: '', attachments: [], recipeIds: [] } }))
+    const sent = await command({ type: 'send', sessionId: id, input: {
+      text, attachments: atts, recipeIds: attachedRecipeIds,
+      ...(change.mode !== undefined || 'plan' in change ? { change: { mode, plan: turnPlan } } : {})
+    } })
+    // For example the phone started a turn in this chat a moment earlier.
+    if (!sent) patchSession(id, (s) => ({ ...s, draft: returnToDraft(s.draft, unsent) }))
   }
 
   // While the model is actively streaming its chain-of-thought, hide the playful
@@ -1728,7 +1498,12 @@ export function App(): JSX.Element {
         !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey
       ) return
       const key = event.key.toLowerCase()
-      if (key === 'n' || event.code === 'KeyN') {
+      if (key === 'y' || event.code === 'KeyY') {
+        event.preventDefault()
+        setActivePanel('developer')
+      } else if (activePanel === 'developer') {
+        return
+      } else if (key === 'n' || event.code === 'KeyN') {
         event.preventDefault()
         closePanel()
         newSession()
@@ -1755,36 +1530,7 @@ export function App(): JSX.Element {
     >
       <header className="topbar">
         <span className="brand">
-          <svg
-            className="brand-logo"
-            viewBox="0 0 64 64"
-            xmlns="http://www.w3.org/2000/svg"
-            role="img"
-            aria-label="Lemonade Stand logo"
-          >
-            <rect className="logo-base" x="4" y="4" width="56" height="56" rx="14" />
-            <path d="M4 18 H60 V24 H4 Z" fill="#5aa14e" />
-            <path
-              d="M12 18 V24 M24 18 V24 M36 18 V24 M48 18 V24"
-              stroke="#ffffff"
-              strokeWidth="4"
-            />
-            <path
-              d="M20 31 V50 H31"
-              fill="none"
-              stroke="#1a1a1e"
-              strokeWidth="5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M46 35 C46 31 36 31 36 36 C36 40 46 40 46 45 C46 50 36 50 36 46"
-              fill="none"
-              stroke="#1a1a1e"
-              strokeWidth="5"
-              strokeLinecap="round"
-            />
-          </svg>
+          <BrandLogo />
           Lemonade Stand
           <div className="brand-menu-wrap" ref={menuPanelRef}>
             <button
@@ -1842,6 +1588,9 @@ export function App(): JSX.Element {
                 >
                   <ChartBarIcon /> Monitoring
                 </button>
+                <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('remote')}>
+                  <DevicePhoneMobileIcon /> Phone access
+                </button>
                 <div className="brand-menu-divider" />
                 <span className="brand-menu-label">Logs</span>
                 <button
@@ -1863,6 +1612,9 @@ export function App(): JSX.Element {
                 <div className="brand-menu-divider" />
                 <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('help')}>
                   <BookOpenIcon /> Help &amp; preferences {releaseStatus.update && <span>• {releaseStatus.update}</span>}
+                </button>
+                <button className="brand-menu-item" role="menuitem" onClick={() => window.api.quitApp()}>
+                  <XMarkIcon /> Quit Lemonade Stand
                 </button>
                 <div className="brand-menu-divider" />
                 <div className="brand-menu-version">
@@ -2019,7 +1771,7 @@ export function App(): JSX.Element {
           </div>
         )}
 
-        {(busy || transcribing) && !reasoningActive && (
+        {(busy || transcribing) && (!reasoningActive || quiet) && (
           <div className="thinking" aria-live="polite">
             <MonogramIcon
               key={thinkingTick}
@@ -2029,6 +1781,14 @@ export function App(): JSX.Element {
               }}
             />
             <span className="thinking-text shimmer">{thinkingPhrase || 'Working'}</span>
+            {quiet && (
+              // Not announced: it changes every second.
+              <span aria-hidden="true">
+                · {quietSeconds >= 60 && `${Math.floor(quietSeconds / 60)}m `}
+                {quietSeconds % 60}s
+                {quietSeconds >= 30 && ' · large files can take a few minutes'}
+              </span>
+            )}
           </div>
         )}
 
@@ -2037,14 +1797,7 @@ export function App(): JSX.Element {
             <div className="approval-head">
               Allow <span className="approval-tool">{p.server} → {p.tool}</span> to run?
             </div>
-            {p.filePreview && (
-              <details className="approval-file-preview" open>
-                <summary>Review changes to {p.filePreview.path}</summary>
-                <pre className="file-diff">{p.filePreview.diff}</pre>
-                {p.filePreview.warning && <div className="approval-hint">{p.filePreview.warning}</div>}
-              </details>
-            )}
-            {p.mutationWarning && <div className="approval-hint">{p.mutationWarning}</div>}
+            <ApprovalDiff preview={p.filePreview} warning={p.mutationWarning} />
             {p.explicit && <div className="approval-hint">This path may contain secrets. Allow only if you intended the model to access it.</div>}
             <pre className="approval-args">{JSON.stringify(p.args, null, 2)}</pre>
             {!p.explicit && permissionMode === 'ask-per-tool' && (
@@ -2140,7 +1893,7 @@ export function App(): JSX.Element {
           blocked={input.trim() !== '' || attachments.length > 0}
           onRun={runPlan}
           onContinue={continueWork}
-          onDiscard={() => patchSession(sessionId, (s) => ({ ...s, plan: null }))}
+          onDiscard={() => void command({ type: 'patch', sessionId, patch: { plan: null } })}
           expanded={planExpanded}
           onToggle={() => setPlanExpanded((v) => !v)}
         />
@@ -2522,7 +2275,7 @@ export function App(): JSX.Element {
             onClose={() => setShowNapkinCreator(false)}
             onCreateNapkin={(napkin) => {
               setNapkin(napkin)
-              addEntry({ kind: 'napkin', napkin })
+              void command({ type: 'add_entry', sessionId, entry: { kind: 'napkin', napkin } })
               setShowNapkinCreator(false)
             }}
           />
@@ -2535,32 +2288,34 @@ export function App(): JSX.Element {
             className={`permissions-toggle ${permission.tone}`}
             onClick={() => togglePanel('permissions')}
             aria-expanded={activePanel === 'permissions'}
-            aria-haspopup="menu"
-            title={`${permission.name}: ${permission.description}`}
+            aria-haspopup={store.permissionModeLock ? undefined : 'menu'}
+            title={store.permissionModeLock ? `${permission.name} (locked in Developer Settings)` : `${permission.name}: ${permission.description}`}
           >
             <permission.Icon />
-            <span className="statusbar-optional">{permission.name}</span>
+            <span className="statusbar-optional">{permission.name}{store.permissionModeLock ? ' (locked)' : ''}</span>
             <span className="statusbar-compact">{permission.shortName}</span>
             <ChevronUpIcon />
           </button>
           {activePanel === 'permissions' && (
-            <div className="permissions-pop" role="menu" aria-label="Permissions">
+            <div className="permissions-pop" role={store.permissionModeLock ? 'group' : 'menu'} aria-label="Permissions">
               <div className="permissions-pop-head">Permissions</div>
-              {PERMISSION_MODES.map(({ mode, name, description, tone, Icon }) => (
-                <button
-                  key={mode}
-                  className={`permissions-option ${tone} ${mode === permissionMode ? 'active' : ''}`}
-                  role="menuitemradio"
-                  aria-checked={mode === permissionMode}
-                  onClick={() => choosePermissionMode(mode)}
-                >
-                  <Icon />
-                  <span className="permissions-option-text">
-                    <span className="permissions-option-name">{name}</span>
-                    <span className="permissions-option-desc">{description}</span>
-                  </span>
-                </button>
-              ))}
+              {store.permissionModeLock
+                ? <div className="permissions-option-desc developer-lock-note">Locked in Developer Settings (Ctrl/Command+Shift+Y).</div>
+                : PERMISSION_MODES.map(({ mode, name, description, tone, Icon }) => (
+                  <button
+                    key={mode}
+                    className={`permissions-option ${tone} ${mode === permissionMode ? 'active' : ''}`}
+                    role="menuitemradio"
+                    aria-checked={mode === permissionMode}
+                    onClick={() => choosePermissionMode(mode)}
+                  >
+                    <Icon />
+                    <span className="permissions-option-text">
+                      <span className="permissions-option-name">{name}</span>
+                      <span className="permissions-option-desc">{description}</span>
+                    </span>
+                  </button>
+                ))}
             </div>
           )}
         </div>
@@ -2682,6 +2437,7 @@ export function App(): JSX.Element {
             </button>
             {activePanel === 'connection' && (
               <ConnectionEditor
+                offline={serverStatus === 'offline'}
                 busy={connectionBusy}
                 error={connectionError}
                 onApply={applyConnection}
@@ -2767,7 +2523,6 @@ export function App(): JSX.Element {
           onClose={closePanel}
           onChanged={() => {
             refreshTools()
-            refreshFsRoots()
           }}
         />
       )}
@@ -2784,6 +2539,10 @@ export function App(): JSX.Element {
           onClose={closePanel}
         />
       )}
+      {activePanel === 'remote' && <RemoteAccess onClose={closePanel} />}
+      {activePanel === 'developer' && (
+        <DeveloperSettings permissionModeLock={store.permissionModeLock ?? null} onClose={closePanel} />
+      )}
       {activePanel === 'help' && (
         <LocalHelp
           onClose={closePanel}
@@ -2796,8 +2555,10 @@ export function App(): JSX.Element {
           releaseStatus={releaseStatus}
           onOpenModels={() => setActivePanel('models')}
           onOpenPantry={() => setActivePanel('pantry')}
+          onOpenWhatsNew={() => setActivePanel('whatsnew')}
         />
       )}
+      {activePanel === 'whatsnew' && <WhatsNew onClose={closePanel} />}
       {activePanel === 'recipes' && (
         <Recipes recipes={recipes} onChanged={updateRecipes} onClose={closePanel} />
       )}
@@ -2889,12 +2650,84 @@ export function App(): JSX.Element {
 // server without touching env files. Prefilled with the currently active base
 // URL / key, which it fetches on mount. Saving persists the choice in main and
 // re-probes the server so the status pill updates immediately.
+function DeveloperSettings({
+  permissionModeLock,
+  onClose
+}: {
+  permissionModeLock: PermissionMode | null
+  onClose: () => void
+}): JSX.Element {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [selection, setSelection] = useState<PermissionMode | ''>()
+  const mode = selection ?? permissionModeLock ?? ''
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const panel = dialog.current
+    panel?.showModal()
+    return () => panel?.close()
+  }, [])
+
+  async function apply(): Promise<void> {
+    setSaving(true)
+    setError(null)
+    try {
+      await window.api.setPermissionModeLock(mode || null)
+      onClose()
+    } catch (error) {
+      setError(String(error))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <dialog ref={dialog} className="developer-settings" aria-labelledby="developer-settings-title"
+      onCancel={(event) => { event.preventDefault(); if (!saving) onClose() }}>
+      <header className="pantry-head">
+        <h2 id="developer-settings-title">Developer Settings</h2>
+        <button className="pantry-close" onClick={onClose} disabled={saving} aria-label="Close" title="Close">
+          <XMarkIcon />
+        </button>
+      </header>
+      <div className="developer-settings-body">
+        <p className="developer-warning"><strong>Warning:</strong> These settings can bypass approval prompts and persist after restart. Leave them unchanged unless you understand the risks.</p>
+        <label htmlFor="developer-permission-mode"><strong>Lock permission mode across chats</strong></label>
+        <select id="developer-permission-mode" value={mode} disabled={saving} onChange={(event) => {
+          const value = event.target.value
+          const option = PERMISSION_MODES.find((option) => option.mode === value)
+          if (value === '') setSelection('')
+          else if (option) setSelection(option.mode)
+          else setError('Invalid permission mode.')
+        }}>
+          <option value="">Off (use per-chat permissions)</option>
+          {PERMISSION_MODES.map(({ mode, name }) => <option key={mode} value={mode}>{name}</option>)}
+        </select>
+        <p className="context-editor-note">
+          Changing this requires all chats to be idle. Turning it off returns open chats to Manual permissions.
+        </p>
+        {mode === 'allow-all' && <p className="developer-warning">
+          Allow all skips normal tool approvals and keep-going prompts, but secret files still require approval.
+          Paired phones cannot send messages or steer chats while it is locked.
+        </p>}
+        {error && <p className="line error" role="alert">{error}</p>}
+        <button className="context-apply" onClick={() => void apply()} disabled={saving || mode === (permissionModeLock ?? '')}>
+          {saving ? 'Applying…' : 'Apply'}
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
 function ConnectionEditor({
+  offline,
   busy,
   error,
   onApply,
   onClose
 }: {
+  offline: boolean
   busy: boolean
   error: string | null
   onApply: (baseUrl: string, apiKey: string) => void
@@ -2925,6 +2758,22 @@ function ConnectionEditor({
           <XMarkIcon />
         </button>
       </div>
+      {offline && (
+        <div className="server-setup">
+          <strong>Server offline? Set up Lemonade Server</strong>
+          <ol>
+            <li>Download Lemonade Server and install it (or run it with Docker).</li>
+            <li>Start it. It listens on port <code>13305</code> by default.</li>
+            <li>
+              This status turns online by itself. If the server uses another address or an API
+              key, enter it below.
+            </li>
+          </ol>
+          <button className="context-apply" onClick={() => void window.api.openLemonadeDownload()}>
+            Download Lemonade Server
+          </button>
+        </div>
+      )}
       <p className="context-editor-note">
         Point the app at your running <code>lemonade-server</code>. Use the OpenAI-compatible
         base URL, including the <code>/api/v1</code> prefix. Default port is <code>13305</code>.
@@ -4461,6 +4310,7 @@ function Models({
   }
 
   useEffect(refresh, [])
+  useEffect(() => window.api.onModelsChanged(refresh), [])
 
   // When a tracked download completes (or is cleared from the server), refresh
   // the model list so its card reflects the new on-disk state.
@@ -4971,19 +4821,6 @@ function PourBar({
   )
 }
 
-function PlanSteps({ steps, className = '' }: { steps: PlanStep[]; className?: string }): JSX.Element {
-  return (
-    <ul className={`plan-list ${className}`}>
-      {steps.map((step, i) => (
-        <li key={i} className={`plan-step ${step.status}`}>
-          <span className="plan-mark" aria-hidden="true" />
-          <span className="plan-step-text">{step.title}</span>
-        </li>
-      ))}
-    </ul>
-  )
-}
-
 function PlanBar({
   plan,
   needsApproval,
@@ -5082,160 +4919,6 @@ function PlanBar({
   )
 }
 
-// Condense a chain-of-thought into a one-line gist for the collapsed reasoning
-// panel, in the style of "Reasoned about the Omni router's handling…". We take
-// the first sentence, strip a leading first-person lead-in ("I'm looking at…",
-// "Let me…") so it reads as a recap, cap the length, and trail off with an
-// ellipsis so it reads naturally.
-function reasoningSummary(text: string): string {
-  const firstLine = text.trim().split(/\n+/)[0] ?? ''
-  const firstSentence = (firstLine.split(/(?<=[.!?])\s/)[0] ?? firstLine).trim()
-  let gist = firstSentence
-    .replace(
-      /^(i'?m|i am|i've|i have|i'?ll|i will|i need to|i should|i want to|let me|let's|first,?|now,?|okay,?|ok,?|so,?|looking at|checking|considering)\s+/i,
-      ''
-    )
-    .trim()
-  if (!gist) gist = firstSentence
-  const max = 72
-  if (gist.length > max) gist = gist.slice(0, max)
-  // Drop any trailing punctuation/ellipsis before we add our own.
-  gist = gist.replace(/[\s.,;:…]+$/, '')
-  if (!gist) return 'Reasoned it through…'
-  return `Reasoned ${gist.charAt(0).toLowerCase()}${gist.slice(1)}…`
-}
-
-// The model's chain-of-thought. While it streams it stays expanded so you can
-// watch it think; once the turn moves on it collapses to a one-line gist (click
-// to re-expand). The body is capped to a few lines and auto-scrolls so a long
-// thought never balloons the transcript.
-function ReasoningLine({
-  entry
-}: {
-  entry: Extract<Entry, { kind: 'reasoning' }>
-}): JSX.Element {
-  const streaming = entry.streaming ?? false
-  const [open, setOpen] = useState(streaming)
-  const bodyRef = useRef<HTMLDivElement>(null)
-  // Stick to the bottom as the thought streams , but back off the moment the
-  // user scrolls up to read, and re-engage once they scroll back down.
-  const stickRef = useRef(true)
-
-  // Collapse automatically the moment streaming finishes; expand when a fresh
-  // thought starts streaming.
-  useEffect(() => {
-    setOpen(streaming)
-  }, [streaming])
-
-  // Follow the latest lines as text streams in, unless the user has scrolled up.
-  useEffect(() => {
-    const body = bodyRef.current
-    if (open && body && stickRef.current) body.scrollTop = body.scrollHeight
-  }, [entry.text, open])
-
-  function onBodyScroll(e: UIEvent<HTMLDivElement>): void {
-    const el = e.currentTarget
-    // Within a few px of the bottom counts as "following".
-    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8
-  }
-
-  return (
-    <details
-      className={`line reasoning ${streaming ? 'streaming' : ''}`}
-      open={open}
-      onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}
-    >
-      <summary className="reasoning-summary">
-        <LightBulbIcon className="reasoning-icon" />
-        <span className="reasoning-gist">
-          {streaming ? 'Thinking…' : reasoningSummary(entry.text)}
-        </span>
-      </summary>
-      <div className="reasoning-body" ref={bodyRef} onScroll={onBodyScroll}>
-        {entry.text}
-      </div>
-    </details>
-  )
-}
-
-function ToolLine({ entry }: { entry: Extract<Entry, { kind: 'tool' }> }): JSX.Element {
-  const [undoing, setUndoing] = useState(false)
-  const [undoStatus, setUndoStatus] = useState('')
-
-  const undo = async (): Promise<void> => {
-    if (!entry.undoToken || undoing) return
-    setUndoing(true)
-    setUndoStatus('')
-    try {
-      await window.api.undoFileChange(entry.undoToken)
-      setUndoStatus('Undone')
-    } catch (error) {
-      setUndoStatus(error instanceof Error ? error.message : String(error))
-    } finally {
-      setUndoing(false)
-    }
-  }
-
-  return (
-    <div className={`line tool ${entry.ok === false ? 'tool-err' : ''}`}>
-      <span className="tool-label">{entry.label}</span>
-      <span className="tool-detail">{entry.detail}</span>
-      {entry.fileDiff && (
-        <details className="tool-file-diff">
-          <summary>View file diff</summary>
-          <pre className="file-diff">{entry.fileDiff}</pre>
-        </details>
-      )}
-      {entry.undoToken && (
-        <div className="tool-undo">
-          <button type="button" disabled={undoing || undoStatus === 'Undone'} onClick={() => void undo()}>
-            {undoing ? 'Undoing…' : undoStatus === 'Undone' ? 'Undone' : 'Undo'}
-          </button>
-          {undoStatus && undoStatus !== 'Undone' && <span role="alert">{undoStatus}</span>}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function ReplyContent({ entry }: { entry: Extract<Entry, { kind: 'assistant' }> }): JSX.Element {
-  const contentRef = useRef<HTMLDivElement>(null)
-  const [status, setStatus] = useState('')
-  const html = useMemo(() => DOMPurify.sanitize(marked.parse(entry.text, { async: false })), [entry.text])
-  const [blocks, setBlocks] = useState<string[]>([])
-  useEffect(() => {
-    if (!entry.streaming) {
-      setBlocks(Array.from(contentRef.current?.querySelectorAll('pre code') ?? [], (code) => code.textContent ?? ''))
-    }
-  }, [entry.streaming, html])
-  async function copy(text: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(text)
-      setStatus('Copied')
-    } catch (error) {
-      setStatus(`Copy failed: ${String(error)}`)
-    }
-  }
-  const stats = entry.stats
-  return (
-    <>
-      <div ref={contentRef} dangerouslySetInnerHTML={{ __html: html }} />
-      {!entry.streaming && (
-        <div className="reply-footer">
-          <button className="continue-chip" onClick={() => void copy(entry.text)}>Copy reply</button>
-          {blocks.map((text, i) => (
-            <button key={i} className="continue-chip" onClick={() => void copy(text)}>
-              {blocks.length === 1 ? 'Copy code' : `Copy code ${i + 1}`}
-            </button>
-          ))}
-          {stats && <span>{(stats.durationMs / 1000).toFixed(1)}s · {stats.steps} steps · {stats.toolCalls} tool calls · {stats.modelRetries} retries</span>}
-          {status && <span role="status">{status}</span>}
-        </div>
-      )}
-    </>
-  )
-}
-
 function Line({
   entry,
   onOpenNapkin
@@ -5244,7 +4927,7 @@ function Line({
   onOpenNapkin?: (napkin: Napkin) => void
 }): JSX.Element {
   if (entry.kind === 'tool') {
-    return <ToolLine entry={entry} />
+    return <ToolLine entry={entry} onUndo={(token) => window.api.undoFileChange(token)} />
   }
   if (entry.kind === 'napkin') {
     const napkin = entry.napkin
@@ -5292,7 +4975,7 @@ function Line({
     return <div className="line warning">{entry.text}</div>
   }
   if (entry.kind === 'reasoning') {
-    return <ReasoningLine entry={entry} />
+    return <ReasoningLine entry={entry} icon={<LightBulbIcon className="reasoning-icon" />} />
   }
   const attachments = entry.kind === 'user' ? entry.attachments : undefined
   return (
@@ -5445,6 +5128,7 @@ function Pantry({
               key={entry.id}
               entry={entry}
               state={stateOf(entry.id)}
+              suggestedPath={entry.pathFrom ? stateOf(entry.pathFrom)?.path : undefined}
               busy={busyId === entry.id}
               onConfigure={(opts) => run(window.api.configureServer(entry.id, opts), entry.id)}
               onRemove={() => run(window.api.removeServer(entry.id), entry.id)}
@@ -5532,12 +5216,14 @@ function PantryCard({
   entry,
   state,
   busy,
+  suggestedPath,
   onConfigure,
   onRemove
 }: {
   entry: CatalogEntry
   state: McpServerState | undefined
   busy: boolean
+  suggestedPath?: string
   onConfigure: (opts: { enabled: boolean; path?: string; options?: OptionValues }) => void
   onRemove: () => void
 }): JSX.Element {
@@ -5566,9 +5252,11 @@ function PantryCard({
 
   // Once configured, seed the field with the folder the server is actually
   // using so the user can see and change it (rather than it disappearing).
+  // Before that, offer the folder another tool already uses.
   useEffect(() => {
     if (state?.path) setPath(state.path)
-  }, [state?.path])
+    else if (suggestedPath) setPath((current) => current || suggestedPath)
+  }, [state?.path, suggestedPath])
 
   const currentPath = state?.path ?? ''
   const pathChanged = isPathBased && configured && path.trim() !== '' && path.trim() !== currentPath
@@ -5828,99 +5516,6 @@ function NapkinChoicePrompt({
       </div>
     </div>
   )
-}
-
-// Dispatches to the right renderer for the artifact's kind.
-function NapkinContent({ napkin, theme }: { napkin: Napkin; theme: Theme }): JSX.Element {
-  if (napkin.kind === 'code') return <CodeNapkin napkin={napkin} />
-  if (napkin.kind === 'image') return <ImageNapkin napkin={napkin} />
-  if (napkin.kind === 'mermaid') return <MermaidNapkin napkin={napkin} theme={theme} />
-  if (napkin.kind === 'svg') return <SvgNapkin napkin={napkin} />
-  return <MarkdownNapkin napkin={napkin} />
-}
-
-function CodeNapkin({ napkin }: { napkin: Napkin }): JSX.Element {
-  return (
-    <pre className="napkin-code">
-      <code data-lang={napkin.language ?? 'text'}>{napkin.content}</code>
-    </pre>
-  )
-}
-
-// Markdown is parsed to HTML and then sanitized, since it comes from the model.
-function MarkdownNapkin({ napkin }: { napkin: Napkin }): JSX.Element {
-  const html = useMemo(
-    () => DOMPurify.sanitize(marked.parse(napkin.content) as string),
-    [napkin.content]
-  )
-  return <div className="napkin-md" dangerouslySetInnerHTML={{ __html: html }} />
-}
-
-// Raw SVG is sanitized with DOMPurify's SVG profile before it's injected, so
-// scripts/foreignObject/event handlers in model output can't execute.
-function SvgNapkin({ napkin }: { napkin: Napkin }): JSX.Element {
-  const html = useMemo(
-    () => DOMPurify.sanitize(napkin.content, { USE_PROFILES: { svg: true, svgFilters: true } }),
-    [napkin.content]
-  )
-  return <div className="napkin-svg" dangerouslySetInnerHTML={{ __html: html }} />
-}
-
-function ImageNapkin({ napkin }: { napkin: Napkin }): JSX.Element {
-  const mime =
-    napkin.mimeType && /^image\/[a-z0-9.+-]+$/i.test(napkin.mimeType)
-      ? napkin.mimeType
-      : 'image/png'
-  const src = `data:${mime};base64,${napkin.content.replace(/\s+/g, '')}`
-  return (
-    <div className="napkin-img-wrap">
-      <img className="napkin-img" src={src} alt={napkin.alt ?? napkin.title} />
-    </div>
-  )
-}
-
-// Mermaid is loaded lazily (it's heavy) and rendered to a sanitized SVG string
-// using the strict security level, so diagram source can't inject scripts.
-function MermaidNapkin({ napkin, theme }: { napkin: Napkin; theme: Theme }): JSX.Element {
-  const [svg, setSvg] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    setSvg(null)
-    setError(null)
-    void (async () => {
-      try {
-        const mermaid = (await import('mermaid')).default
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: 'strict',
-          theme: theme === 'dark' ? 'dark' : 'default'
-        })
-        const id = `napkin-mermaid-${Math.random().toString(36).slice(2)}`
-        const rendered = await mermaid.render(id, napkin.content)
-        if (!cancelled) setSvg(rendered.svg)
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [napkin.content, theme])
-
-  if (error) {
-    return (
-      <div className="napkin-mermaid-err">
-        <p>Couldn&apos;t render the diagram: {error}</p>
-        <pre className="napkin-code">
-          <code>{napkin.content}</code>
-        </pre>
-      </div>
-    )
-  }
-  if (!svg) return <div className="napkin-empty">Rendering diagram…</div>
-  return <div className="napkin-mermaid" dangerouslySetInnerHTML={{ __html: svg }} />
 }
 
 // Modal for creating a napkin manually. User picks a kind (code, markdown, etc.)

@@ -4,7 +4,8 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 const PATH_FIELDS = ['path', 'source', 'destination'] as const
 
-function privateName(path: string): boolean {
+/** Whether a path names a file that usually holds secrets. */
+export function isSecretPath(path: string): boolean {
   return path.toLowerCase().split(/[\\/]+/).map((part) =>
     process.platform === 'win32' ? part.split(':')[0].replace(/[ .]+$/, '') : part
   ).some((part) =>
@@ -21,21 +22,21 @@ export async function needsSecretApproval(root: string, args: unknown): Promise<
   const paths = [...PATH_FIELDS.map((field) => values[field]), ...(Array.isArray(values.paths) ? values.paths : [])]
   for (const path of paths) {
     if (typeof path !== 'string') continue
-    if (privateName(path)) return true
+    if (isSecretPath(path)) return true
     const expanded = path === '~' || path.startsWith('~/') ||
       (process.platform === 'win32' && path.startsWith('~\\'))
       ? join(homedir(), path.slice(1)) : path
     const candidate = isAbsolute(expanded) ? expanded : resolve(root, expanded)
-    if (privateName(candidate)) return true
+    if (isSecretPath(candidate)) return true
     try {
       const canonical = await realpath(candidate)
-      if (privateName(canonical)) return true
+      if (isSecretPath(canonical)) return true
       const info = await stat(canonical)
       if (info.isFile() && info.nlink > 1) return true
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
       try {
-        if (privateName(join(await realpath(dirname(candidate)), basename(candidate)))) return true
+        if (isSecretPath(join(await realpath(dirname(candidate)), basename(candidate)))) return true
       } catch (parentError) {
         if (!(parentError instanceof Error && 'code' in parentError && parentError.code === 'ENOENT')) throw parentError
       }

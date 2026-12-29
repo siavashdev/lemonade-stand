@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { McpManager } from '../src/main/mcp/manager'
 import type { McpServerConfig } from '@shared/types'
+import { call, harness, say, tool } from './helpers/scripted-agent'
 
 // End-to-end test of the MCP layer WITHOUT a model: it boots the real
 // `@modelcontextprotocol/server-filesystem` as a stdio subprocess, connects the
@@ -124,6 +125,39 @@ describe('filesystem MCP server (integration)', () => {
 
     await expect(manager.undoFileChange(result.fileChange!.undoToken!)).rejects.toThrow(/changed after the agent edit/)
     expect(readFileSync(target, 'utf8')).toBe('user edit\n')
+  })
+
+  it.each([
+    { file: 'missing-for-preview.txt', before: null, reason: /does not exist or is not readable/ },
+    { file: 'stale-edit.txt', before: 'current content\n', reason: /could not find exact match/i }
+  ])('reports a failed preview of $file without dispatching the edit or ending the turn', async ({ file, before, reason }) => {
+    const target = join(root, file)
+    if (before !== null) writeFileSync(target, before)
+    const name = 'filesystem__edit_file'
+    const h = harness({
+      tools: [tool(name)],
+      steps: [
+        call(name, { path: target, edits: [{ oldText: 'outdated content', newText: 'new content' }] }, 'edit'),
+        say('No change was made.')
+      ],
+      approve: async ({ qualified, args }) => {
+        const preview = await manager.previewFileMutation(qualified, args)
+        return { allowed: true, filePreviewId: preview?.id }
+      }
+    })
+
+    await h.run()
+
+    expect(h.callTool).not.toHaveBeenCalled()
+    expect(existsSync(target)).toBe(before !== null)
+    if (before !== null) expect(readFileSync(target, 'utf8')).toBe(before)
+    expect(h.of('tool_result')).toEqual([
+      expect.objectContaining({ tool: 'edit_file', ok: false, preview: expect.stringMatching(reason) })
+    ])
+    expect(h.requests[1]?.messages).toContainEqual(expect.objectContaining({
+      role: 'tool', tool_call_id: 'edit', content: expect.stringMatching(reason)
+    }))
+    expect(h.done()).toMatchObject({ reason: 'final', stats: { toolFailures: 1 } })
   })
 
   it('reads the file back through the tool', async () => {

@@ -26,15 +26,19 @@
       "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem"
     },
     {
-      "id": "word",
-      "name": "Word Documents",
-      "blurb": "Turn the agent's Markdown into a Word (.docx) document: headings, lists, tables, links, and code. Create-only; no Word install needed.",
+      "id": "documents",
+      "name": "Word & Excel",
+      "blurb": "Create and edit Word (.docx) and Excel (.xlsx) files: reports from Markdown, tracked changes and comments, workbooks with formulas, totals and charts. No Office install needed.",
       "category": "Files",
       "transport": "stdio",
-      "command": "npx",
-      "args": ["-y", "markdown-to-word", "mcp"],
-      "note": "Bundled with the app, so it runs offline without Node installed. It saves to whatever absolute .docx path the agent chooses and never overwrites an existing file unless asked, so tell the agent where to save (for example, a folder the Filesystem server can access). It cannot edit existing documents or write comments, tracked changes, or page layout.",
-      "homepage": "https://github.com/benbalter/markdown-to-word-js#mcp-server"
+      "command": "lemonade-documents",
+      "args": ["{{path}}"],
+      "needsPath": true,
+      "pathKind": "folder",
+      "pathLabel": "Folder for documents",
+      "pathFrom": "filesystem",
+      "note": "Built into the app and runs offline. Originals are never changed: every new or edited file is saved in <folder>/<chat name>/output/, Word changes are tracked unless you ask to update in place, and each save can be undone. It reads files in this folder and files you attach to the chat.",
+      "homepage": "https://github.com/siavashhub/lemonade-stand/blob/main/docs/USER_GUIDE.md"
     },
     {
       "id": "fetch",
