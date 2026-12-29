@@ -84,8 +84,21 @@ vary.
 tests are skipped locally, but not in CI, which also runs them on Windows and
 macOS.
 
+On Windows, if engine-backed tests fail with `spawn UNKNOWN`, try running
+`.\resources\bin\officecli\officecli.exe --version` in PowerShell. If Windows
+Application Control reports a block, ask your administrator to approve the
+pinned executable before rerunning the tests.
+
 **Real files.** To run every `.docx` and `.xlsx` in a folder through reading, an
-edit and all safety checks, set `OFFICE_SAMPLES`:
+edit and all safety checks, set `OFFICE_SAMPLES` to a folder of genuine Office
+files, not download pages saved with an Office extension. On Windows:
+
+```powershell
+$env:OFFICE_SAMPLES = 'C:\path\to\office-samples'
+npx vitest run test/documents-samples --disableConsoleIntercept
+```
+
+On macOS or Linux:
 
 ```bash
 OFFICE_SAMPLES=~/office-samples npx vitest run test/documents-samples --disableConsoleIntercept

@@ -78,19 +78,25 @@ export class Engine {
     }
     const home = join(this.workDir, 'home')
     await mkdir(home, { recursive: true })
-    return new Promise((resolve, reject) => {
+    return new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
       execFile(
         this.binary,
         args,
         { env: engineEnv(home), timeout: TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, windowsHide: true },
         (error, stdout, stderr) => {
           if (error && typeof error.code !== 'number') {
-            reject(new DocumentError(error.killed ? 'The document engine took too long and was stopped.' : `The document engine could not run: ${error.message}`))
+            reject(error)
             return
           }
           resolve({ code: typeof error?.code === 'number' ? error.code : 0, stdout, stderr })
         }
       )
+    }).catch((error: NodeJS.ErrnoException & { killed?: boolean }) => {
+      if (error.killed) throw new DocumentError('The document engine took too long and was stopped.')
+      const hint = process.platform === 'win32' && error.code === 'UNKNOWN'
+        ? ' Windows Application Control can cause this error. If it blocked OfficeCLI, ask your administrator to approve the engine.'
+        : ''
+      throw new DocumentError(`The document engine could not run: ${error.message}.${hint}`)
     })
   }
 

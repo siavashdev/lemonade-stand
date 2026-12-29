@@ -69,7 +69,7 @@ describe.skipIf(engineMissing)('documents MCP server (integration)', () => {
     expect(existsSync(file)).toBe(false)
 
     const result = await manager.callTool('documents__doc_create', args, { previewId: preview!.id, context })
-    expect(result.text).toContain('Saved Menu planning/output/Menu.docx')
+    expect(result.text).toContain(`Saved ${join('Menu planning', 'output', 'Menu.docx')}`)
     expect(readFileSync(file).subarray(0, 2).toString('latin1')).toBe('PK')
 
     await manager.undoFileChange(result.fileChange!.undoToken!)
