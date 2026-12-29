@@ -225,4 +225,18 @@ describe('forced planning', () => {
     expect(h.requests[3].messages.at(-1)!.role).toBe('tool')
     expect(h.requests[4].messages.at(-1)!.content).toMatch(/have not laid out a plan/)
   })
+
+  it('does not throw away a large file to ask for a plan', async () => {
+    const h = session(() => ({
+      steps: [
+        read('a'),
+        call('srv__write', { path: 'page.html', content: 'x'.repeat(5000) }),
+        say('Saved.')
+      ]
+    }))
+
+    await h.run()
+
+    expect(written(h)).toEqual(['page.html'])
+  })
 })

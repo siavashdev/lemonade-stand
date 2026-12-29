@@ -400,8 +400,13 @@ result afterwards; any message from the user resets it.
   note (`MAX_PLAN_FINISH_NUDGES` (3)); a paused or draft plan is never nagged about. A
   multi-step task with no plan gets one forced planning round: at the second round of work
   that changes things (`FORCE_PLAN_AFTER`) or two changes at once, while look-ups alone
-  wait until `FORCE_PLAN_AFTER_LOOKUPS` (3) rounds. `MAX_PLAN_ONLY_STREAK` (8) turns of
+  wait until `FORCE_PLAN_AFTER_LOOKUPS` (3) rounds. A reply with more than
+  `FORCE_PLAN_MAX_ARG_CHARS` (2000) of tool input is never dropped for this: a file takes
+  too long to generate again. `MAX_PLAN_ONLY_STREAK` (8) turns of
   only editing the plan stop the turn.
+- **On-demand tools.** A turn starts without MCP schemas; `load_tools` adds them until it
+  ends. Models often call a tool from an earlier turn straight away, so a call to a tool
+  that is connected but not loaded loads it and runs, with the usual checks and approval.
 - **One label for everything the app says.** Every message the app adds to the
   conversation is built in [`notes.ts`](../src/main/agent/notes.ts) and starts with
   `[Lemonade Stand note, not from the user]`; the system prompt says these never override

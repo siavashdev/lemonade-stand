@@ -337,6 +337,10 @@ focused window, you get a desktop notification; click it to jump back. A task th
 stopped before it finished says it **needs your attention** instead of "task
 complete". Stopping a task yourself doesn't notify.
 
+In the chat, once nothing new has appeared for 10 seconds, the working line counts the
+seconds. Some model servers send a file the agent is writing only when the whole file is
+ready, so a large one can take a few minutes with nothing else to show.
+
 ---
 
 ## When the agent stops early

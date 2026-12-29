@@ -173,6 +173,23 @@ const AGENT_MODES: { mode: AgentMode; name: string; description: string; Icon: t
 // How long the influence lemon must be held to reveal its extra options.
 const QUEUE_HOLD_MS = 400
 
+// How long nothing new may show up before the working indicator counts the seconds.
+const QUIET_AFTER_SECONDS = 10
+
+// Seconds since anything new reached the transcript. Some servers send a tool call
+// (a whole file) only once it is fully generated, so the wait looks like a hang.
+function useQuietSeconds(activity: unknown, running: boolean): number {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    setSeconds(0)
+    if (!running) return
+    const since = Date.now()
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - since) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [activity, running])
+  return seconds
+}
+
 // Reachability of the Lemonade server. 'checking' is the initial/in-flight
 // state before the first probe resolves.
 type ServerStatus = 'checking' | 'online' | 'offline'
@@ -890,6 +907,11 @@ export function App(): JSX.Element {
     setThinkingTick((t) => t + 1)
   }, [busy, transcribing, thinkingPhrases])
 
+  const waitingOnUser =
+    approvals.length > 0 || !!(stepLimit || planApproval || napkinChoice || pitcherProposal)
+  const quietSeconds = useQuietSeconds(entries, busy && !waitingOnUser)
+  const quiet = quietSeconds >= QUIET_AFTER_SECONDS
+
   // Advance to the next phrase once the lemon's squeeze completes, and bump the
   // tick so the lemon remounts and squeezes again for the new phrase.
   function nextThinkingPhrase(): void {
@@ -1041,7 +1063,7 @@ export function App(): JSX.Element {
     if (!el || !followRef.current) return
     el.scrollTo({ top: el.scrollHeight })
     lastScrollTopRef.current = el.scrollTop
-  }, [sessionId, entries, approvals, busy, stepLimit, planApproval])
+  }, [sessionId, entries, approvals, busy, stepLimit, planApproval, quiet])
 
   // A plan put up for approval is opened so its steps can be read.
   useEffect(() => {
@@ -1732,7 +1754,7 @@ export function App(): JSX.Element {
           </div>
         )}
 
-        {(busy || transcribing) && !reasoningActive && (
+        {(busy || transcribing) && (!reasoningActive || quiet) && (
           <div className="thinking" aria-live="polite">
             <MonogramIcon
               key={thinkingTick}
@@ -1742,6 +1764,14 @@ export function App(): JSX.Element {
               }}
             />
             <span className="thinking-text shimmer">{thinkingPhrase || 'Working'}</span>
+            {quiet && (
+              // Not announced: it changes every second.
+              <span aria-hidden="true">
+                · {quietSeconds >= 60 && `${Math.floor(quietSeconds / 60)}m `}
+                {quietSeconds % 60}s
+                {quietSeconds >= 30 && ' · large files can take a few minutes'}
+              </span>
+            )}
           </div>
         )}
 

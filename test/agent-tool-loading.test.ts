@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { READ, call, harness, say } from './helpers/scripted-agent'
 
 describe('on-demand MCP tools', () => {
@@ -25,16 +25,20 @@ describe('on-demand MCP tools', () => {
     expect(h.history.some((message) => message.role === 'tool' && /Loaded srv__read/.test(String(message.content)))).toBe(true)
   })
 
-  it('does not execute a discovered MCP tool until it has been loaded', async () => {
+  it('loads and runs a tool called without loading it, still asking for approval', async () => {
+    const approve = vi.fn(async () => true)
     const h = harness({
       tools: [READ],
       preloadTools: false,
-      steps: [call('srv__read', { path: '/tmp/example.txt' }), say('I need the tool first.')]
+      approve,
+      // The name also lacks its server prefix.
+      steps: [call('read', { path: '/tmp/example.txt' }), say('Read complete.')]
     })
 
     await h.run()
 
-    expect(h.callTool).not.toHaveBeenCalled()
-    expect(h.history.some((message) => message.role === 'tool' && /has not been loaded/.test(String(message.content)))).toBe(true)
+    expect(approve).toHaveBeenCalledWith(expect.objectContaining({ qualified: 'srv__read' }))
+    expect(h.callTool).toHaveBeenCalledWith('srv__read', { path: '/tmp/example.txt' }, expect.anything())
+    expect(h.requests[1].tools.map((tool) => tool.function.name)).toContain('srv__read')
   })
 })

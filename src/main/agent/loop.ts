@@ -104,6 +104,9 @@ const MAX_PLAN_ONLY_STREAK = 8
 const FORCE_PLAN_AFTER = 1
 // Looking things up (read-only tools) needs no plan until it has gone on this long.
 const FORCE_PLAN_AFTER_LOOKUPS = 3
+// Forcing a plan drops the reply that was just generated. One carrying this much tool
+// input (a file's content) took too long to produce to be thrown away for that.
+const FORCE_PLAN_MAX_ARG_CHARS = 2000
 
 // Replies whose calls were all held back (see holdsChanges). After this many the
 // model is told to reply with tools off, so it cannot go on trying.
@@ -1302,14 +1305,20 @@ export class Agent {
         // plan-free. Only calls that change things count, so a question that
         // needs looking up is left alone until the look-ups go on for a while.
         // A chat that has a plan is never forced, nor is a turn whose changes are
-        // held or that still owes a reply to a mid-task message. We drop this
-        // un-planned turn , it was never pushed, so no orphaned tool_calls , and
-        // re-ask with a nudge so the model plans first.
+        // held or that still owes a reply to a mid-task message, nor a reply that is
+        // expensive to generate again. We drop this un-planned turn , it was never
+        // pushed, so no orphaned tool_calls , and re-ask with a nudge so the model
+        // plans first.
         const changing = realCalls.filter(
           (c) => c.type === 'function' && !this.isReadOnly(c.function.name)
         ).length
+        const argChars = realCalls.reduce(
+          (sum, c) => sum + (c.type === 'function' ? c.function.arguments.length : 0),
+          0
+        )
         if (
           wantsRealWork &&
+          argChars <= FORCE_PLAN_MAX_ARG_CHARS &&
           !hasPlanned &&
           !forcedPlan &&
           !turn.plan &&
@@ -2395,26 +2404,13 @@ export class Agent {
       this.holdCall(call, messages, emit, turn, qualified)
       return
     }
-    if (allAvailable.includes(qualified) && !available.includes(qualified)) {
-      const message =
-        `Tool ${qualified} is available but has not been loaded. Use discover_tools if needed, ` +
-        'then load_tools with its fully-qualified name before calling it.'
-      this.failCall(
-        call,
-        messages,
-        emit,
-        outcome,
-        turn,
-        { server: qualified.split('__')[0], tool: qualified.split('__').slice(1).join('__') },
-        message,
-        callIdentity(qualified, args)
-      )
-      return
+    // Loaded tools win a loose name; otherwise it may mean one that is not loaded yet.
+    const known = available.length > 0 ? available : allAvailable
+    let resolution = resolveToolName(qualified, known)
+    if (!resolution.name) {
+      const wider = resolveToolName(qualified, allAvailable)
+      if (wider.name) resolution = wider
     }
-    const resolution = resolveToolName(
-      qualified,
-      available.length === 0 && allAvailable.length === 0 ? [qualified] : available
-    )
     const [rawServer, ...rawRest] = qualified.split('__')
     if (!resolution.name) {
       this.failCall(
@@ -2424,7 +2420,7 @@ export class Agent {
         outcome,
         turn,
         { server: rawServer, tool: rawRest.join('__') || qualified },
-        describeUnknownTool(qualified, resolution, available),
+        describeUnknownTool(qualified, resolution, known),
         callIdentity(qualified, args)
       )
       return
@@ -2434,6 +2430,14 @@ export class Agent {
     if (holds(target)) {
       this.holdCall(call, messages, emit, turn, target)
       return
+    }
+    // Loading lasts one turn, so models call a tool they used before without loading
+    // it again. Refusing would throw away the arguments (a whole file, at times), so
+    // load it here. Checks and approval below still apply.
+    if (!available.includes(target)) {
+      activeTools.push(
+        ...allMcpTools.filter((tool) => tool.type === 'function' && tool.function.name === target)
+      )
     }
     const [serverId, ...rest] = target.split('__')
     const toolLabel = rest.join('__') || target
