@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type {
@@ -8,6 +9,7 @@ import type {
   Pitcher
 } from '@shared/types'
 import { DEFAULT_SYSTEM_PROMPT } from './agent/prompt'
+import { hasJsonFile, isJsonObject, readSavedJson, writeSavedJson } from './json-file'
 
 // Minimal .env loader, avoids a dependency. Parses KEY=VALUE lines, ignores
 // comments/blank lines, and does not override variables already in the real
@@ -189,6 +191,8 @@ const PITCHERS_LOCAL_FILE = 'config/pitchers.local.json'
 
 /** User-chosen state that must survive restarts (e.g. the active chat model). */
 export interface AppSettings {
+  globalInstructions?: string
+  projectInstructions?: Record<string, string>
   /** The model the user last loaded as the agent's chat model, if any. */
   model?: string
   /** Base URL of the Lemonade server the user configured in-app, if any.
@@ -220,12 +224,14 @@ export interface AppSettings {
 
 /** Read one settings file's JSON object; null when the file is absent/malformed. */
 function readSettingsFile(cwd: string, file: string): AppSettings | null {
-  try {
-    const raw = readFileSync(resolve(cwd, file), 'utf8')
-    return JSON.parse(raw) as AppSettings
-  } catch {
-    return null
+  const path = resolve(cwd, file)
+  const saved = readSavedJson(path, isJsonObject)
+  if (saved.status === 'recovered') {
+    console.warn(`[config] using the settings backup for ${path} (${saved.reason})`)
+  } else if (saved.status === 'unreadable') {
+    console.error(`[config] cannot read ${path} (${saved.reason}); using other settings or defaults`)
   }
+  return saved.status === 'ok' || saved.status === 'recovered' ? saved.value : null
 }
 
 /** Read persisted UI/app settings, with the gitignored local override
@@ -243,26 +249,24 @@ export function readSettings(cwd: string): AppSettings {
  * don't dirty the tracked config/settings.json; otherwise writes the base file
  * (e.g. the seeded per-user copy in a packaged build). */
 export function writeSettings(cwd: string, settings: AppSettings): void {
-  const target = existsSync(resolve(cwd, SETTINGS_LOCAL_FILE))
+  const target = hasJsonFile(resolve(cwd, SETTINGS_LOCAL_FILE))
     ? SETTINGS_LOCAL_FILE
     : SETTINGS_FILE
   const path = resolve(cwd, target)
-  let existing: Record<string, unknown> = {}
-  try {
-    existing = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
-  } catch {
-    // Fresh file is fine.
-  }
-  writeFileSync(path, JSON.stringify({ ...existing, ...settings }, null, 2) + '\n', 'utf8')
+  const saved = readSavedJson(path, isJsonObject)
+  const existing = saved.status === 'ok' || saved.status === 'recovered' ? saved.value : {}
+  writeSavedJson(path, { ...existing, ...settings }, saved)
 }
 
 // Fallback used when config/phrases.json is missing or malformed, so the
 // "agent is working" indicator always has something to say.
-const DEFAULT_PHRASES = ['Squeezing the lemons', 'Stirring the lemonade']
+const DEFAULT_PHRASES = ['Thinking it through', 'Planning the next step']
 
-/** Playful "agent is working" phrases shown while a turn is in flight. Reads
- * the VS Code-style `chat.agent.thinking.phrases` block from phrases.json. */
-export function loadThinkingPhrases(cwd: string): string[] {
+// SHA-256 of the phrase list shipped up to v1.0. Packaged builds copy
+// phrases.json once, so an upgrade still holds it unless the user edited it.
+const RETIRED_PHRASES_HASH = '608a479c687e61ab8e99acb4a6dbfae6818b4ea1e9e50259bb4ec02b0c5fa12a'
+
+function readPhrases(cwd: string): string[] {
   try {
     const raw = readFileSync(resolve(cwd, PHRASES_FILE), 'utf8')
     const parsed = JSON.parse(raw) as {
@@ -273,6 +277,15 @@ export function loadThinkingPhrases(cwd: string): string[] {
   } catch {
     return DEFAULT_PHRASES
   }
+}
+
+/** "Agent is working" phrases shown while a turn is in flight. Reads the VS
+ * Code-style `chat.agent.thinking.phrases` block from phrases.json, using the
+ * bundled list instead of an unedited copy of the retired one. */
+export function loadThinkingPhrases(cwd: string, bundled = cwd): string[] {
+  const phrases = readPhrases(cwd)
+  const hash = createHash('sha256').update(JSON.stringify(phrases)).digest('hex')
+  return hash === RETIRED_PHRASES_HASH ? readPhrases(bundled) : phrases
 }
 
 /** Read one server-config file's `servers` array; null when the file is absent. */
@@ -408,12 +421,12 @@ const LOCAL_OVERRIDE_SEEDS: Record<string, Record<string, unknown>> = {
 export function seedLocalOverrides(cwd: string): void {
   for (const [file, seed] of Object.entries(LOCAL_OVERRIDE_SEEDS)) {
     const path = resolve(cwd, file)
-    if (existsSync(path)) continue
+    if (file === SETTINGS_LOCAL_FILE ? hasJsonFile(path) : existsSync(path)) continue
     try {
-      writeFileSync(path, JSON.stringify(seed, null, 2) + '\n', 'utf8')
-    } catch {
-      // A failed seed is non-fatal: the app falls back to writing the tracked
-      // default, exactly as before this helper existed.
+      if (file === SETTINGS_LOCAL_FILE) writeSavedJson(path, seed, { status: 'missing' })
+      else writeFileSync(path, JSON.stringify(seed, null, 2) + '\n', 'utf8')
+    } catch (err) {
+      console.warn(`[config] could not seed ${path}:`, err)
     }
   }
 }
@@ -610,4 +623,22 @@ export function withServerPath(
     args[pathSlot(entry, args)] = (entry.args ?? [])[templateIdx].replace(PATH_PLACEHOLDER, path)
   }
   return { ...server, args }
+}
+
+/** Give each server the catalog's read-only list for it. The launcher arguments
+ * have to match too, so another server reusing the id is not trusted by it. */
+export function withReadOnlyTools(
+  catalog: CatalogEntry[],
+  servers: McpServerConfig[]
+): McpServerConfig[] {
+  return servers.map((server) => {
+    if (server.transport !== 'stdio') return server
+    const entry = catalog.find((c) => c.id === server.id && c.command === server.command)
+    const launches = entry?.args?.every(
+      (a) => a.includes(PATH_PLACEHOLDER) || server.args?.includes(a)
+    )
+    return entry?.readOnlyTools && launches
+      ? { ...server, readOnlyTools: entry.readOnlyTools }
+      : server
+  })
 }

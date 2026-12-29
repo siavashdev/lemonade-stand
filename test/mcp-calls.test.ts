@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { createServer } from 'node:http'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -9,21 +10,26 @@ import {
   McpError
 } from '@modelcontextprotocol/sdk/types.js'
 import { DEFAULT_TOOL_TIMEOUT_MS, McpManager } from '../src/main/mcp/manager'
+import type { McpServerConfig } from '@shared/types'
 
 // A manager with one connected server whose client is a stand-in, so the way calls
 // are made (the abort signal, the timeout) can be checked without a real server.
 function managerWith(callTool: (...args: unknown[]) => unknown) {
   const manager = new McpManager()
   const internals = manager as unknown as Record<string, unknown>
-  internals.connected = [{ id: 'srv', client: { callTool }, toolNames: new Map([['srv__read', 'read']]) }]
-  internals.openaiTools = [
+  internals.connected = [
     {
-      type: 'function',
-      function: {
-        name: 'srv__read',
-        description: 'Read a file',
-        parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }
-      }
+      id: 'srv',
+      client: { callTool },
+      toolNames: new Map([['srv__read', 'read']]),
+      openaiTools: [{
+        type: 'function',
+        function: {
+          name: 'srv__read',
+          description: 'Read a file',
+          parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }
+        }
+      }]
     }
   ]
   return manager
@@ -147,6 +153,103 @@ describe('McpManager.callTool against a real MCP server', () => {
       /Timed out after \d+ seconds waiting for work; the outcome is unknown/
     )
     await close()
+  })
+
+  describe('MCP connection recovery', () => {
+    it('removes the crashed server, keeps other tools, and restores the crashed server on the next sweep', async () => {
+      const changed = vi.fn()
+      const manager = new McpManager(changed)
+      const server: McpServerConfig = {
+        id: 'first',
+        enabled: true,
+        transport: 'stdio',
+        command: process.execPath,
+        args: ['--input-type=module', '--eval', `
+          import { Server } from '@modelcontextprotocol/sdk/server/index.js'
+          import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+          import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+          const server = new Server({ name: 'fixture', version: '1' }, { capabilities: { tools: {} } })
+          server.setRequestHandler(ListToolsRequestSchema, async () => ({
+            tools: ['work', 'exit'].map((name) => ({ name, inputSchema: { type: 'object' } }))
+          }))
+          server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+            if (params.name === 'exit') process.exit(1)
+            return { content: [{ type: 'text', text: 'working' }] }
+          })
+          await server.connect(new StdioServerTransport())
+        `]
+      }
+      const servers = [server, { ...server, id: 'second' }]
+      try {
+        await manager.connectAll(servers)
+        await expect(manager.callTool('first__exit', {})).rejects.toThrow(/outcome is unknown/)
+        expect(manager.getRuntime('first')).toMatchObject({ connected: false, toolCount: 0 })
+        expect(manager.getTools().map((tool) => tool.qualifiedName)).toEqual(['second__work', 'second__exit'])
+        expect(manager.getToolSchema('first__work')).toBeUndefined()
+        expect(changed).toHaveBeenCalledTimes(1)
+
+        expect(await manager.connectMissing(servers)).toBe(true)
+        await expect(manager.callTool('first__work', {})).resolves.toMatchObject({ text: 'working' })
+        expect(manager.getTools()).toHaveLength(4)
+
+        await manager.closeAll()
+        expect(manager.getRuntime('first')).toBeUndefined()
+        expect(changed).toHaveBeenCalledTimes(1)
+        expect(await manager.connectMissing([server])).toBe(true)
+      } finally {
+        await manager.closeAll()
+      }
+    })
+
+    it('replaces an expired HTTP session without replaying its failed call', async () => {
+      let session = 0
+      let toolCalls = 0
+      const http = createServer(async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405).end()
+          return
+        }
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(chunk)
+        const { id, method, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        if (method === 'tools/call') toolCalls++
+        if (method !== 'initialize' && req.headers['mcp-session-id'] !== `session-${session}`) {
+          res.writeHead(404).end('Session not found')
+          return
+        }
+        if (method === 'notifications/initialized') {
+          res.writeHead(202).end()
+          return
+        }
+        const result = method === 'initialize'
+          ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+          : method === 'tools/list'
+            ? { tools: [{ name: 'work', inputSchema: { type: 'object' } }] }
+            : { content: [{ type: 'text', text: 'working' }] }
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': `session-${session}` })
+        res.end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+      })
+      await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
+      const addr = http.address()
+      const manager = new McpManager()
+      try {
+        if (!addr || typeof addr === 'string') throw new Error('Expected an HTTP listening port')
+        const servers: McpServerConfig[] = [
+          { id: 'http', enabled: true, transport: 'http', url: `http://127.0.0.1:${addr.port}/mcp` }
+        ]
+        await manager.connectAll(servers)
+        session++
+        await expect(manager.callTool('http__work', {})).rejects.toThrow(/outcome is unknown/)
+        expect(manager.getRuntime('http')).toMatchObject({ connected: false })
+        expect(await manager.connectMissing(servers)).toBe(true)
+        expect(toolCalls).toBe(1)
+        await expect(manager.callTool('http__work', {})).resolves.toMatchObject({ text: 'working' })
+      } finally {
+        await manager.closeAll()
+        http.closeAllConnections()
+        await new Promise<void>((resolve, reject) => http.close((err) => err ? reject(err) : resolve()))
+      }
+    })
   })
 
   it('keeps a call alive for as long as the server reports progress', async () => {

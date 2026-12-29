@@ -30,8 +30,12 @@
   --warn-bg: #3a2d17;
   --warn-text: #e8c88c;
   --warn-border: #5c4622;
+  --caution: #f0a832;
   --ok: #cfcfd6;
   --send-bg: rgba(244, 244, 245, 0.08);
+  --scroll-thumb: #e4e4e7;
+  --scroll-thumb-hover: #ffffff;
+  --scroll-track: rgba(255, 255, 255, 0.1);
   /* Context-usage indicator category palette. */
   --c-system: #6ea8fe;
   --c-tools: #7b8cff;
@@ -68,8 +72,12 @@
   --warn-bg: #fff3d1;
   --warn-text: #7a5a00;
   --warn-border: #e6cf7a;
+  --caution: #a86200;
   --ok: #52525b;
   --send-bg: rgba(24, 24, 27, 0.08);
+  --scroll-thumb: var(--border);
+  --scroll-thumb-hover: var(--muted);
+  --scroll-track: transparent;
   /* Context-usage indicator category palette (tuned for the light theme). */
   --c-system: #3b82c4;
   --c-tools: #6a6fd8;
@@ -126,14 +134,14 @@ body {
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: var(--scroll-track);
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--border);
+  background: var(--scroll-thumb);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--muted);
+  background: var(--scroll-thumb-hover);
 }
 ::-webkit-scrollbar-corner {
   background: transparent;
@@ -284,6 +292,28 @@ body {
   gap: 12px;
   flex: 0 0 auto;
   transform: translateX(-192px);
+}
+
+/* Below this the offset would push the session buttons onto the title, so they
+   sit naturally between the two sides; wrapping covers tiled windows forced
+   under the minimum width. */
+@media (max-width: 1199px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .brand {
+    flex: 1 0 auto;
+  }
+
+  .topbar-center {
+    transform: none;
+  }
+
+  .topbar-right {
+    flex: 1 0 auto;
+  }
 }
 
 /* Segmented control: New Session + History fused into one rounded pill so the
@@ -905,8 +935,9 @@ body {
   }
 }
 
-/* Footer permissions dropdown (Manual permissions / Allow all), pinned to the far
-   left of the status bar. Opens upward, anchored to its left edge. */
+/* Footer permissions dropdown (Manual permissions / Ask once per tool / Allow
+   all), pinned to the far left of the status bar. Opens upward, anchored to its
+   left edge. */
 .permissions-control {
   position: relative;
   display: inline-flex;
@@ -937,8 +968,14 @@ body {
   border-color: var(--accent);
 }
 
-/* Allow all disables the approval guard, so warn with the danger colour. */
-.permissions-toggle.on {
+/* The modes that ask less are coloured by how much they let through: amber for
+   Ask once per tool, the danger colour for Allow all. */
+.permissions-toggle.caution {
+  border-color: var(--caution);
+  color: var(--caution);
+}
+
+.permissions-toggle.danger {
   border-color: var(--danger, #d9534f);
   color: var(--danger, #d9534f);
 }
@@ -989,7 +1026,11 @@ body {
   background: var(--accent-soft);
 }
 
-.permissions-option.warn > svg {
+.permissions-option.caution > svg {
+  color: var(--caution);
+}
+
+.permissions-option.danger > svg {
   color: var(--danger, #d9534f);
 }
 
@@ -1117,6 +1158,7 @@ body {
    context usage, model picker) that used to crowd the top bar. --------------- */
 .statusbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 4px 14px;
@@ -1131,10 +1173,9 @@ body {
   display: inline-flex;
 }
 
-/* The footer must stay a single row at any supported window width: controls never
-   wrap their text or shrink. The model name is the one flexible piece and is
-   truncated instead (see .statusbar-btn-label); the window's minimum width keeps
-   the rest from overflowing. */
+/* Controls never wrap their text or shrink (the model name is truncated instead,
+   see .statusbar-btn-label). When they don't all fit, the footer takes a second
+   row rather than scrolling the window sideways. */
 .statusbar button,
 .statusbar .monitor-pill {
   white-space: nowrap;
@@ -1145,6 +1186,29 @@ body {
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.statusbar-compact {
+  display: none;
+}
+
+/* Compact footer for smaller windows, so it stays on one row: drop the words
+   an icon or dot already conveys, and swap in the shortened model name (the
+   button's tooltip has it in full). */
+@media (max-width: 1279px) {
+  .statusbar,
+  .statusbar .statusbar-right {
+    gap: 6px;
+  }
+
+  .statusbar-optional,
+  .statusbar .monitor-spark {
+    display: none;
+  }
+
+  .statusbar-compact {
+    display: inline;
+  }
 }
 
 .statusbar-item,
@@ -1437,12 +1501,49 @@ body {
   gap: 10px;
 }
 
+/* Floats over the bottom of the transcript without taking any height. */
+.jump-latest {
+  position: relative;
+  height: 0;
+  z-index: 10;
+}
+
+.jump-latest button {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.5);
+}
+
+.jump-latest button:hover {
+  border-color: var(--accent);
+}
+
 .empty {
   color: var(--muted);
   margin: auto;
-  max-width: 420px;
+  width: 100%;
+  max-width: 620px;
   text-align: center;
   line-height: 1.5;
+}
+
+.empty h1 {
+  margin: 0 0 22px;
+  color: var(--text);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .empty code {
@@ -1487,6 +1588,339 @@ body {
   line-height: 1.6;
 }
 
+.chat-markdown {
+  white-space: normal;
+}
+
+.chat-size-18 .transcript .bubble,
+.chat-size-18 .composer textarea { font-size: 18px; }
+.chat-size-20 .transcript .bubble,
+.chat-size-20 .composer textarea { font-size: 20px; }
+
+.reply-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.starter-tasks {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.starter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.starter-chip svg {
+  font-size: 16px;
+  color: var(--muted);
+}
+
+.starter-chip:hover {
+  border-color: var(--accent);
+}
+
+.starter-chip:hover svg {
+  color: var(--accent);
+}
+
+.starter-chip:focus-visible {
+  outline: 2px solid var(--accent-glow);
+  outline-offset: 2px;
+}
+
+/* Help & preferences panel: tabbed, with settings grouped into cards. */
+.help-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 16px 18px;
+}
+
+.help-body .pantry-section {
+  margin: 16px 0 7px;
+  font-weight: 500;
+}
+
+.help-card {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.help-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 13px;
+}
+
+.help-row + .help-row {
+  border-top: 1px solid var(--border);
+}
+
+.help-row > span:first-child {
+  min-width: 0;
+}
+
+.help-body small {
+  display: block;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.help-body code {
+  overflow-wrap: anywhere;
+}
+
+.help-steps {
+  counter-reset: step;
+}
+
+.help-steps li::before {
+  counter-increment: step;
+  content: counter(step);
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--accent);
+  border-radius: 50%;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.help-steps li > span {
+  flex: 1;
+}
+
+.help-keys {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+}
+
+.help-keys kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+
+.help-btn {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 5px 12px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.help-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.help-btn.primary {
+  background: var(--accent-fill);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+
+.help-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.help-seg {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px;
+}
+
+.help-seg button {
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.help-seg button.on {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.switch {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--border);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  transition: left 0.15s ease;
+}
+
+.switch:checked {
+  background: var(--accent);
+}
+
+.switch:checked::after {
+  left: 17px;
+}
+
+.help-btn:focus-visible,
+.help-seg button:focus-visible,
+.switch:focus-visible {
+  outline: 2px solid var(--accent-glow);
+  outline-offset: 2px;
+}
+
+.help-field {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.help-field textarea {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  resize: vertical;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.help-field textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.help-save {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.help-note {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+:root[data-reduce-motion] *, :root[data-reduce-motion] *::before, :root[data-reduce-motion] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-reduce-motion] .thinking-mark * { animation: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+  .thinking-mark * { animation: none !important; }
+}
+
+.chat-markdown p:first-child,
+.chat-markdown h1:first-child,
+.chat-markdown h2:first-child,
+.chat-markdown h3:first-child {
+  margin-top: 0;
+}
+
+.chat-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.chat-markdown pre {
+  overflow-x: auto;
+  white-space: pre;
+  padding: 10px 12px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--tool);
+}
+
+.chat-markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.chat-markdown th,
+.chat-markdown td {
+  border: 1px solid var(--hair);
+  padding: 5px 8px;
+}
+
+.chat-markdown.streaming::after {
+  content: '▋';
+  color: var(--accent);
+  animation: pulse 1s steps(2, start) infinite;
+}
+
 .line.user .bubble {
   padding: 9px 14px;
   border-radius: 16px 16px 4px 16px;
@@ -1506,6 +1940,52 @@ body {
   border: 1px solid var(--hair);
   padding: 7px 11px;
   border-radius: 10px;
+}
+
+.approval-file-preview,
+.tool-file-diff {
+  min-width: 0;
+  width: 100%;
+}
+
+.approval-file-preview summary,
+.tool-file-diff summary {
+  cursor: pointer;
+  color: var(--accent-ink);
+  font-size: 12px;
+}
+
+.file-diff {
+  max-height: 260px;
+  overflow: auto;
+  margin: 7px 0 0;
+  padding: 9px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: 11px/1.5 var(--font-mono);
+  white-space: pre;
+}
+
+.tool-undo {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.tool-undo button {
+  border: 1px solid var(--hair);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.tool-undo span {
+  color: var(--danger);
+  font-size: 11px;
 }
 
 .line.tool::before {
@@ -1792,18 +2272,69 @@ body {
   transition: width 0.25s ease;
 }
 
-.plan-bar-list {
-  margin: 0;
-  padding: 4px 12px 12px;
+.plan-bar-body {
   border-top: 1px solid var(--border);
 }
 
-/* Quiet "Continue" pill above the composer once a turn ended early (step limit,
-   repeated calls, ...). One click sends the canned "carry on" message. */
+.plan-bar-about {
+  margin: 0;
+  padding: 8px 12px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.plan-bar-list {
+  margin: 0;
+  padding: 4px 12px 12px;
+}
+
+/* "Proposed" or "Paused", ahead of the step summary. */
+.plan-bar-tag {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 8px;
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.plan-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+
+/* On the tinted bar the quiet pill would read as disabled. */
+.plan-bar-actions .continue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+/* The row above the composer: the chat's agent mode, and a quiet "Continue" pill
+   once a turn ended early (step limit, repeated calls, ...). One click sends the
+   canned "carry on" message. */
 .continue-row {
   flex: 0 0 auto;
   display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 8px 12px 6px;
+}
+
+.mode-control {
+  position: relative;
+  display: inline-flex;
+}
+
+.mode-control .permissions-toggle:disabled,
+.continue-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .continue-chip {
@@ -1818,7 +2349,7 @@ body {
   cursor: pointer;
 }
 
-.continue-chip:hover {
+.continue-chip:hover:not(:disabled) {
   color: var(--accent);
   border-color: var(--accent);
   background: var(--accent-soft);
@@ -1989,30 +2520,74 @@ body {
   font-size: 13px;
 }
 
-/* The lemon squeezes once, then holds still for the rest of the cycle so the
-   phrase stays readable. When the animation ends the renderer swaps in the next
-   phrase and remounts the lemon, restarting this in sync with the text. */
-.thinking-lemon {
-  display: inline-block;
-  font-size: 16px;
-  line-height: 1;
-  transform-origin: center;
-  animation: thinking-squeeze 1.5s ease-in-out 1;
+/* The L and then the S draw themselves under the awning, hold, and fade. When
+   the fade ends the renderer swaps in the next phrase and remounts the mark,
+   restarting this in sync with the text. */
+.thinking-mark {
+  flex: none;
+  width: 18px;
+  height: 16px;
 }
 
-@keyframes thinking-squeeze {
+.thinking-mark path {
+  stroke: var(--text);
+}
+
+.thinking-mark .monogram-awning {
+  stroke: var(--accent);
+}
+
+.thinking-mark .monogram-letters {
+  animation: monogram-fade 2.2s ease-in-out both;
+}
+
+/* A dash as long as the path: without the animation the letters show whole. */
+.thinking-mark .monogram-letters path {
+  stroke-dasharray: 100 200;
+}
+
+.thinking-mark .monogram-l {
+  animation: monogram-draw-l 2.2s ease-in-out both;
+}
+
+.thinking-mark .monogram-s {
+  animation: monogram-draw-s 2.2s ease-in-out both;
+}
+
+@keyframes monogram-fade {
+  0%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes monogram-draw-l {
   0% {
-    transform: scale(1, 1);
-  }
-  12% {
-    transform: scale(1.18, 0.72);
-  }
-  20% {
-    transform: scale(0.9, 1.1);
+    stroke-dashoffset: 100;
   }
   30%,
   100% {
-    transform: scale(1, 1);
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Hidden until the L is done, so its round cap doesn't show as a stray dot. */
+@keyframes monogram-draw-s {
+  0%,
+  28% {
+    stroke-dashoffset: 100;
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  65%,
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
   }
 }
 
@@ -2076,12 +2651,20 @@ body {
   word-break: break-word;
 }
 
+.approval-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .approval-actions {
   display: flex;
   gap: 8px;
 }
 
 .approval-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: none;
   border-radius: 6px;
   padding: 6px 12px;
@@ -2164,6 +2747,9 @@ body {
 }
 
 .queued-influence-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: 0 0 auto;
   font-weight: 600;
   color: var(--accent-ink);
@@ -2179,14 +2765,10 @@ body {
 .composer button.send-btn.influence-btn {
   width: 36px;
   height: 36px;
-  font-size: 16px;
+  font-size: 18px;
 }
 
-.composer button.send-btn.influence-btn .send-lemon {
-  font-size: 16px;
-}
-
-/* Hold the influence lemon to reveal "Queue until done". */
+/* Hold the influence button to reveal "Queue until done". */
 .influence-wrap {
   position: relative;
   display: inline-flex;
@@ -2205,6 +2787,9 @@ body {
 }
 
 .composer .queue-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   white-space: nowrap;
   padding: 6px 12px;
   border: none;
@@ -2240,6 +2825,7 @@ body {
 }
 
 .attachment-icon {
+  display: inline-flex;
   font-size: 14px;
   padding-left: 2px;
 }
@@ -2351,7 +2937,8 @@ body {
   border-radius: 999px;
   background: var(--send-bg);
   border: 1px solid color-mix(in srgb, var(--accent-ink) 55%, transparent);
-  font-size: 20px;
+  color: var(--text);
+  font-size: 22px;
   line-height: 1;
   display: flex;
   align-items: center;
@@ -2369,7 +2956,7 @@ body {
   transform: scale(0.94);
 }
 
-/* While the agent is working (or audio is being transcribed) the send lemon
+/* While the agent is working (or audio is being transcribed) the send button
    becomes a stop button so the user can halt and start a fresh request. A
    spinning accent arc rings the button to signal "working", while the stop
    glyph stays at full strength so it clearly reads as enabled and clickable. */
@@ -2409,49 +2996,13 @@ body {
   }
 }
 
-.send-lemon {
-  display: inline-block;
-  font-size: 22px;
-  line-height: 1;
-}
-
-/* While waiting for a reply the lemon stays visible but greyed out and
-   animated (spin + squeeze) instead of disappearing. */
-.send-lemon.waiting {
-  opacity: 0.45;
-  filter: grayscale(0.7);
-  transform-origin: center;
-  animation:
-    send-lemon-spin 1.4s linear infinite,
-    send-lemon-squeeze 0.9s ease-in-out infinite;
-}
-
-@keyframes send-lemon-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes send-lemon-squeeze {
-  0%,
-  100% {
-    transform: scale(1, 1);
-  }
-  45% {
-    transform: scale(1.18, 0.72);
-  }
-  60% {
-    transform: scale(0.9, 1.1);
-  }
-}
-
 .composer button:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
 /* Microphone / dictation button , sits between the textarea and the send
-   lemon. Circular to match the send button, but understated until active. */
+   button. Circular to match it, but understated until active. */
 .composer button.mic-btn {
   flex: 0 0 auto;
   width: 33px;
@@ -2566,6 +3117,41 @@ body {
 
 .pantry-close:hover {
   border-color: #e05a5a;
+  color: #e05a5a;
+}
+
+/* Outline icons standing in for text glyphs: sit on the text's baseline, and
+   centre in icon-only buttons. */
+.context-size svg,
+.badge svg,
+.filter-chip svg,
+.napkin-copy svg,
+.jump-latest svg,
+.statusbar-tag svg,
+.card-link svg {
+  vertical-align: -0.125em;
+}
+
+.pantry-close,
+.loaded-pop-x,
+.context-editor-close,
+.attachment-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.context-max-icon,
+.plan-bar-caret {
+  display: inline-flex;
+}
+
+.pour-mark {
+  display: inline-block;
+  margin-right: 6px;
+}
+
+.pour-mark.error {
   color: #e05a5a;
 }
 
@@ -2811,6 +3397,35 @@ body {
   padding: 10px 16px;
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
+}
+
+/* All / Downloaded tabs at the top of the Models panel. */
+.models-tabs {
+  display: flex;
+  gap: 16px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.models-tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  padding: 10px 0 8px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.models-tab:hover {
+  color: var(--text);
+}
+
+.models-tab.on {
+  color: var(--text);
+  border-bottom-color: var(--accent);
 }
 
 /* Free-text search box above the filter chips in the Models panel. */
@@ -3157,26 +3772,8 @@ button.server-status:hover {
   flex-direction: column;
   gap: 12px;
   scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
-}
-
-.history-list::-webkit-scrollbar {
-  width: 10px;
-}
-
-.history-list::-webkit-scrollbar-track {
-  background: transparent;
-  margin: 4px 0;
-}
-
-.history-list::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 8px;
-  border: 2px solid var(--panel);
-}
-
-.history-list::-webkit-scrollbar-thumb:hover {
-  background: var(--muted);
+  /* These override the ::-webkit-scrollbar rules in Chromium. */
+  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
 }
 
 .history-search {
@@ -3304,6 +3901,10 @@ button.server-status:hover {
   line-height: 1.3;
   overflow-wrap: anywhere;
   width: 100%;
+}
+
+.history-title svg {
+  vertical-align: -0.15em;
 }
 
 .history-meta {
@@ -3803,9 +4404,16 @@ button.server-status:hover {
 }
 
 .napkin-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-weight: 600;
   font-size: 13px;
   white-space: nowrap;
+}
+
+.napkin-chip-icon {
+  display: inline-flex;
 }
 
 .napkin-title {

@@ -18,6 +18,8 @@ config/servers.local.json
 # written to this gitignored local override so a dev checkout never commits
 # machine-specific state (mirrors config/servers.local.json).
 config/settings.local.json
+config/settings*.json.bak
+config/settings*.tmp
 
 # Per-developer Pitcher (scheduled task) edits layered over the committed
 # config/pitchers.json default, so a dev checkout never commits local scheduled

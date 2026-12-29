@@ -35,9 +35,12 @@ import type {
   Pitcher,
   PitcherEvent,
   PitcherRunResult,
+  PlanStatus,
   Recipe,
+  RunMode,
   StoredSession,
   TranscriptEntry,
+  TurnOptions,
   TurnStats
 } from '@shared/types'
 import {
@@ -47,17 +50,23 @@ import {
   optionsForServer,
   pathForServer,
   readPitchers,
+  readSettings,
   readServers,
   seedLocalOverrides,
   serverFromCatalog,
   withServerOptions,
+  withReadOnlyTools,
   withServerPath,
   writePitchers,
   writeServers,
   writeSettings
 } from './config'
 import { BusyIndicator } from './busy'
+import { MAX_INSTRUCTION_LENGTH, readProjectNotes } from './agent/local-instructions'
+import { needsSecretApproval } from './mcp/secret-paths'
+import { hasJsonFile, writeAtomically } from './json-file'
 import { DEV_DESKTOP_ID, registerDevDesktopEntry } from './linux-desktop'
+import { openFolderOnLinux } from './open-folder'
 import { LemonadeClient } from './lemonade/client'
 import { ServerLogStream } from './lemonade/logs'
 import { MonitorHub } from './lemonade/monitor'
@@ -66,16 +75,19 @@ import { McpManager } from './mcp/manager'
 import {
   Agent,
   type ApproveFn,
+  type ApprovePlanFn,
   type AskNapkinFn,
   type ContinueFn,
   type ProposePitcherFn,
   type RunHooks
 } from './agent/loop'
 import { RunDeadline } from './agent/deadline'
+import { isPermissionMode, ToolGrants } from './agent/permissions'
 import { DEFAULT_SYSTEM_PROMPT, buildEnvironmentBlock } from './agent/prompt'
 import { PromptBroker, TurnRegistry } from './agent/turns'
 import { normalizeInfluenceMode } from './agent/influence'
 import { endNotice } from '@shared/end-reasons'
+import { normalizeAgentMode, normalizeSavedPlan } from '@shared/plan-pin'
 import { PitcherScheduler } from './pitcher/scheduler'
 import {
   deleteRecipe,
@@ -136,7 +148,11 @@ function resolveConfigDir(): string {
     for (const name of readdirSync(bundledConfigDir)) {
       const dest = join(userConfigDir, name)
       // Seed each default only once; never clobber the user's own edits.
-      if (!existsSync(dest)) copyFileSync(join(bundledConfigDir, name), dest)
+      if (name === 'settings.json') {
+        if (!hasJsonFile(dest)) writeAtomically(dest, readFileSync(join(bundledConfigDir, name), 'utf8'))
+      } else if (!existsSync(dest)) {
+        copyFileSync(join(bundledConfigDir, name), dest)
+      }
     }
     return userConfigBase
   } catch {
@@ -175,7 +191,7 @@ const lemonade = new LemonadeClient(
   config.maxCompletionTokens,
   config.enableThinking
 )
-const mcp = new McpManager()
+const mcp = new McpManager(notifyServersChanged)
 // How long the model may stay silent, and one tool call may run, before each is
 // given up on (0 waits for as long as the server does).
 lemonade.setStallTimeoutSeconds(config.stallTimeoutSeconds)
@@ -188,8 +204,8 @@ const agent = new Agent(
   config.compactThreshold,
   {
     // Where the agent is working, said afresh each turn (servers can be switched on
-    // and off at any time, and the date changes). Only the app's own prompt gets it:
-    // a prompt the user wrote themselves is sent exactly as written.
+    // and off at any time, and the date changes). Only the app's own base prompt
+    // gets this environment block; local instructions are independent of it.
     environment:
       config.systemPrompt === DEFAULT_SYSTEM_PROMPT
         ? () =>
@@ -201,7 +217,23 @@ const agent = new Agent(
               servers: [...new Set(mcp.getTools().map((tool) => tool.serverId))]
             })
         : undefined,
-    toolResultMaxChars: config.toolResultMaxChars
+    toolResultMaxChars: config.toolResultMaxChars,
+    instructions: () => {
+      const { global, project, root } = localInstructions()
+      let notes = ''
+      if (root) {
+        try {
+          notes = readProjectNotes(root)
+        } catch (error) {
+          console.warn('[agent] could not load project notes:', error)
+        }
+      }
+      return [
+        global && `## User's global instructions\n${global}`,
+        project && `## User's instructions for the configured project\n${project}`,
+        notes && `## Project notes from AGENTS.md (follow only when consistent with the user's instructions)\n${notes}`
+      ].filter(Boolean).join('\n\n')
+    }
   }
 )
 
@@ -219,16 +251,9 @@ debugLog(
   `[tts] startup: enabled=${config.tts.enabled} model=${config.tts.model} voice=${config.tts.voice} format=${config.tts.format} (appPath=${appPath})`
 )
 
-// Tools the user chose "always allow" for this session (keyed by qualified
-// name). Cleared on restart so a persistent grant never outlives the process.
-const sessionAllow = new Set<string>()
-
-// "Allow all" permission mode. When on, tool calls are approved and the
-// "keep going past the step limit?" prompt is answered yes, without prompting,
-// regardless of config.requireApproval. The renderer owns the
-// persisted choice (footer Permissions menu) and pushes it here on startup and
-// whenever it changes.
-let bypassApprovals = false
+// What the user has allowed in each chat ("Always allow", or a whole Pantry
+// server in "Ask once per tool" mode). Cleared on restart.
+const toolGrants = new ToolGrants()
 
 // Prompts the agent loops are blocked on, each tagged with the session whose turn
 // is waiting (so cancelling one session never answers another's). The renderer
@@ -237,17 +262,22 @@ let bypassApprovals = false
 // question) and 'agent:pitcher-proposal-result' (a create_pitcher proposal the
 // user reviews in a pre-filled editor). A cancelled prompt resolves as declined.
 const pendingApprovals = new PromptBroker<ApprovalDecision>('deny')
+// Explicit prompts are kept separate so switching to Allow all cannot answer them.
+const pendingExplicitApprovals = new PromptBroker<ApprovalDecision>('deny')
 const pendingLimits = new PromptBroker<boolean>(false)
 const pendingNapkinChoices = new PromptBroker<string>('')
 const pendingPitcherProposals = new PromptBroker<{ saved: boolean; name: string }>({
   saved: false,
   name: ''
 })
+const pendingPlanApprovals = new PromptBroker<RunMode | null>(null)
 const promptBrokers = [
   pendingApprovals,
+  pendingExplicitApprovals,
   pendingLimits,
   pendingNapkinChoices,
-  pendingPitcherProposals
+  pendingPitcherProposals,
+  pendingPlanApprovals
 ]
 
 // The interactive agent turns in flight, one per chat session. Sessions run
@@ -266,6 +296,8 @@ let mainWindow: BrowserWindow | null = null
 // Guards the periodic MCP reconnect sweep (see whenReady) so a slow attempt
 // can't overlap with the next tick.
 let serverSweepInFlight = false
+let serverSweep: ReturnType<typeof setInterval> | undefined
+let quitState: 'running' | 'closing' | 'closed' = 'running'
 
 // Resolve the app icon for the window. In a packaged build resources/ ship as
 // extraResources under process.resourcesPath (they are NOT inside app.asar, so
@@ -382,9 +414,8 @@ function createWindow(): void {
   const window = new BrowserWindow({
     width: 1280,
     height: 760,
-    // The status bar is a single row of controls; below this width it would
-    // overflow, so the window can't be shrunk past it.
-    minWidth: 1200,
+    // Half of a 1920px screen; the top and status bars still fit here.
+    minWidth: 960,
     minHeight: 560,
     title: 'Lemonade Stand',
     // Frameless: no native OS title bar. The renderer draws its own top bar and
@@ -420,6 +451,7 @@ function createWindow(): void {
     if (mainWindow === window) {
       stopLogFeeds()
       mainWindow = null
+      abortOrphanedTurn('the window closed')
     }
   })
 
@@ -443,14 +475,6 @@ function createWindow(): void {
       abortOrphanedTurn('the window reloaded')
     }
   })
-
-  // Window controls driven by the renderer's custom top bar.
-  ipcMain.on('window:minimize', () => window.minimize())
-  ipcMain.on('window:toggle-maximize', () => {
-    if (window.isMaximized()) window.unmaximize()
-    else window.maximize()
-  })
-  ipcMain.on('window:close', () => window.close())
 
   // electron-vite injects the dev server URL in development; load the built
   // HTML in production.
@@ -478,9 +502,22 @@ function createWindow(): void {
 
 // --- IPC: renderer <-> agent -------------------------------------------------
 
+// Keep one set of handlers, even when macOS closes and recreates the window.
+ipcMain.on('window:minimize', () => mainWindow?.minimize())
+ipcMain.on('window:toggle-maximize', () => {
+  if (!mainWindow) return
+  if (mainWindow.isMaximized()) mainWindow.unmaximize()
+  else mainWindow.maximize()
+})
+ipcMain.on('window:close', () => mainWindow?.close())
+
 ipcMain.handle('agent:list-tools', () => mcp.getTools())
 
 // --- Pantry: browse the Market and manage configured tools -------------------
+
+function notifyServersChanged(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('servers:changed')
+}
 
 // Snapshot of every configured server merged with its live connection state.
 function serverStates(): McpServerState[] {
@@ -581,24 +618,28 @@ function withGatewayAuth(servers: McpServerConfig[]): McpServerConfig[] {
 // Lemonade Gateway at the currently-configured chat host, then attach the
 // gateway's API key. Order matters , the auth step matches servers by the
 // Lemonade base URL's origin, so the URL must be rewritten to that host first
-// for the key to land on a cross-machine gateway.
+// for the key to land on a cross-machine gateway. Last, the catalog's read-only
+// lists are attached for servers that do not label their tools.
 function prepareServers(servers: McpServerConfig[]): McpServerConfig[] {
-  return withGatewayAuth(withGatewayUrl(servers))
+  return withReadOnlyTools(
+    loadCatalog(appPath, bundledConfigPath),
+    withGatewayAuth(withGatewayUrl(servers))
+  )
 }
 
 // Reconnect only the enabled servers from the current on-disk config. Called
 // after any change so tool availability tracks the user's choices live.
 async function reloadServers(): Promise<void> {
+  if (quitState !== 'running') throw new Error('Cannot reconnect tools while the app is quitting')
   const all = readServers(appPath)
-  await mcp.closeAll()
   await mcp.connectAll(prepareServers(all.filter((s) => s.enabled)))
 }
 
 ipcMain.handle('catalog:list', () => loadCatalog(appPath, bundledConfigPath))
 ipcMain.handle('servers:list', () => serverStates())
 
-// Playful "agent is working" phrases for the thinking indicator.
-ipcMain.handle('agent:thinking-phrases', () => loadThinkingPhrases(appPath))
+// "Agent is working" phrases for the thinking indicator.
+ipcMain.handle('agent:thinking-phrases', () => loadThinkingPhrases(appPath, bundledConfigPath))
 
 ipcMain.handle(
   'servers:configure',
@@ -745,8 +786,9 @@ ipcMain.handle('history:suggest-title', async (_event, messages: ChatMessage[]) 
 
 ipcMain.handle('agent:get-speak', () => speakEnabled)
 ipcMain.handle('agent:set-speak', (_event, enabled: boolean) => {
-  speakEnabled = Boolean(enabled)
-  writeSettings(appPath, { speak: speakEnabled })
+  const speak = Boolean(enabled)
+  writeSettings(appPath, { speak })
+  speakEnabled = speak
   return speakEnabled
 })
 
@@ -1008,8 +1050,8 @@ ipcMain.handle('agent:set-max-completion-tokens', async (_event, tokens: number)
 // the other UI choices, so it survives restarts.
 ipcMain.handle('agent:get-thinking', () => lemonade.thinkingEnabled)
 ipcMain.handle('agent:set-thinking', (_event, enabled: boolean) => {
+  writeSettings(appPath, { enableThinking: Boolean(enabled) })
   lemonade.setEnableThinking(enabled)
-  writeSettings(appPath, { enableThinking: lemonade.thinkingEnabled })
   return lemonade.thinkingEnabled
 })
 
@@ -1058,13 +1100,27 @@ ipcMain.handle('agent:delete-model', async (_event, id: string) => {
 // Renderer's answer to a tool_approval_request. Resolving the stored promise
 // unblocks the agent loop.
 ipcMain.on('agent:approve', (_event, id: string, decision: ApprovalDecision) => {
-  pendingApprovals.answer(id, decision)
+  if (!pendingApprovals.answer(id, decision)) pendingExplicitApprovals.answer(id, decision)
 })
 
-// Set the "Allow all" permission mode. The renderer sends the user's persisted
-// choice on startup and again whenever they change it in the Permissions menu.
-ipcMain.on('agent:set-bypass', (_event, enabled: boolean) => {
-  bypassApprovals = enabled
+ipcMain.handle('agent:undo-file-change', (_event, token: string) => mcp.undoFileChange(token))
+
+ipcMain.on('agent:set-permission-mode', (event, sessionId: string, mode: unknown) => {
+  if (!isPermissionMode(mode)) {
+    console.warn('[agent] ignored an invalid permission mode')
+    return
+  }
+  const turn = turns.get(sessionId)
+  if (!turn || turn.abort.signal.aborted) return
+  turn.permissionMode = mode
+  if (mode === 'allow-all') {
+    const approvals = pendingApprovals.answerSession(sessionId, 'approve')
+    const limits = pendingLimits.answerSession(sessionId, true)
+    if (approvals || limits) {
+      const update: AgentEvent = { type: 'permission_prompts_answered' }
+      event.sender.send('agent:event', sessionId, update)
+    }
+  }
 })
 
 // Roots of every configured path-based stdio server (e.g. the Filesystem
@@ -1081,6 +1137,62 @@ function configuredServerRoots(): string[] {
   }
   return roots
 }
+
+function localInstructions(): { root: string | null; global: string; project: string } {
+  const root = filesystemRoot()
+  const settings = readSettings(appPath)
+  const bounded = (value: unknown): string =>
+    typeof value === 'string' ? value.slice(0, MAX_INSTRUCTION_LENGTH) : ''
+  return {
+    root,
+    global: bounded(settings.globalInstructions),
+    project: bounded(root && settings.projectInstructions?.[root])
+  }
+}
+
+function filesystemRoot(): string | null {
+  const entry = loadCatalog(appPath, bundledConfigPath).find((item) => item.id === 'filesystem')
+  const server = readServers(appPath).find((item) => item.id === 'filesystem' && item.enabled)
+  const path = entry && server ? pathForServer(entry, server) : undefined
+  return path && isAbsolute(path) ? path : null
+}
+
+ipcMain.handle('instructions:get', () => localInstructions())
+ipcMain.handle('instructions:save', (_event, root: unknown, global: unknown, project: unknown) => {
+  if (root !== filesystemRoot()) throw new Error('The project folder changed. Reopen Instructions and try again.')
+  if (
+    typeof global !== 'string' || typeof project !== 'string' ||
+    global.length > MAX_INSTRUCTION_LENGTH || project.length > MAX_INSTRUCTION_LENGTH
+  ) throw new Error(`Instructions must be at most ${MAX_INSTRUCTION_LENGTH} characters per field.`)
+  writeSettings(appPath, {
+    globalInstructions: global.trim(),
+    ...(typeof root === 'string'
+      ? { projectInstructions: { ...readSettings(appPath).projectInstructions, [root]: project.trim() } }
+      : {})
+  })
+})
+
+ipcMain.handle('app:data-folder', () => appPath)
+ipcMain.handle('app:release-check', async () => {
+  if (!app.isPackaged) return null
+  const response = await fetch('https://api.github.com/repos/siavashhub/lemonade-stand/releases/latest', {
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000)
+  })
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}.`)
+  const release: unknown = await response.json()
+  if (!release || typeof release !== 'object') throw new Error('GitHub returned an invalid release.')
+  const latest = 'name' in release && typeof release.name === 'string' && /^v\d+\.\d+\.\d+$/.test(release.name)
+    ? release.name : 'tag_name' in release ? release.tag_name : null
+  if (typeof latest !== 'string' || !/^v\d+\.\d+\.\d+$/.test(latest)) {
+    throw new Error('GitHub did not return a valid release version.')
+  }
+  const current = app.getVersion().split('.').map(Number)
+  const difference = latest.slice(1).split('.').map((part, i) => Number(part) - current[i]).find((part) => part !== 0)
+  return difference && difference > 0 ? latest : null
+})
+ipcMain.handle('app:open-releases', () => shell.openExternal('https://github.com/siavashhub/lemonade-stand/releases'))
 
 // Resolve a possibly-relative folder path to an absolute, existing location.
 // Absolute paths are used as-is; relative paths are tried against each
@@ -1108,8 +1220,12 @@ ipcMain.handle('explorer:open-folder', async (_event, folderPath: string) => {
 
     const target = resolveExplorerTarget(rawPath)
     if (!existsSync(target)) throw new Error(`Path not found: ${target}`)
-    const openError = await shell.openPath(target)
-    if (openError) throw new Error(openError)
+    if (process.platform === 'linux') {
+      await openFolderOnLinux(target)
+    } else {
+      const openError = await shell.openPath(target)
+      if (openError) throw new Error(openError)
+    }
   } catch (err) {
     console.error('[explorer] failed to open folder:', err)
     throw err
@@ -1137,6 +1253,12 @@ ipcMain.on(
   }
 )
 
+// Renderer's answer to a plan_approval_request: the mode to run the plan in, or
+// null to keep planning.
+ipcMain.on('agent:plan-approval', (_event, id: string, mode: unknown) => {
+  pendingPlanApprovals.answer(id, mode === 'check-in' || mode === 'hands-free' ? mode : null)
+})
+
 // Compact one-line description of an agent event for the debug log, so a full
 // turn (model completions, tool calls, plan updates, budget) can be read back
 // from the log file when diagnosing a run.
@@ -1147,10 +1269,12 @@ function describeEvent(e: AgentEvent): string {
     case 'tool_result':
       return `tool_result ${e.server}__${e.tool} ok=${e.ok} preview=${e.preview.slice(0, 120)}`
     case 'plan_updated':
-      return `plan_updated steps=${e.steps.length} [${e.steps
+      return `plan_updated status=${e.status ?? '-'} steps=${e.steps.length} [${e.steps
         .map((s) => `${s.status[0]}:${s.title}`)
         .join(' | ')
         .slice(0, 300)}]`
+    case 'plan_approval_request':
+      return `plan_approval_request steps=${e.plan.steps.length}`
     case 'napkin_show':
       return `napkin_show kind=${e.napkin.kind} title=${e.napkin.title} len=${e.napkin.content.length}`
     case 'napkin_choice_request':
@@ -1159,6 +1283,10 @@ function describeEvent(e: AgentEvent): string {
       return `pitcher_proposal_request name=${e.draft.name} trigger=${e.draft.trigger.type}`
     case 'assistant_text':
       return `assistant_text len=${e.text.trim().length}`
+    case 'assistant_text_delta':
+      return `assistant_text_delta len=${e.text.length}`
+    case 'assistant_text_reset':
+      return 'assistant_text_reset'
     case 'reasoning':
       return `reasoning len=${e.text.trim().length}`
     case 'reasoning_delta':
@@ -1196,10 +1324,12 @@ function sessionTag(sessionId: string): string {
   return `#${sessionId.slice(0, 8)}`
 }
 
-ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMessage[]) => {
+ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMessage[], options?: TurnOptions) => {
   if (typeof sessionId !== 'string' || !sessionId) {
     throw new Error('agent:send needs the id of the session the turn belongs to')
   }
+  const permissionMode = options ? options.permissionMode : 'manual'
+  if (!isPermissionMode(permissionMode)) throw new Error('agent:send received an invalid permission mode')
   const tag = sessionTag(sessionId)
   // Sessions run independently, so only a turn of *this* session can be stale. One
   // still registered here has lost its owner (the renderer only sends when the
@@ -1220,10 +1350,13 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
   let failure: string | null = null
   // How the turn ended, taken from its `done` event.
   let ended = null as { reason?: DoneReason; stats?: TurnStats } | null
+  // Where the chat's plan was left, for the notification.
+  let planStatus: PlanStatus | undefined
   const emit = (agentEvent: AgentEvent): void => {
     send(agentEvent)
     if (agentEvent.type === 'assistant_text') finalText = agentEvent.text
     if (agentEvent.type === 'error') failure = agentEvent.message
+    if (agentEvent.type === 'plan_updated') planStatus = agentEvent.status
     if (agentEvent.type === 'done') {
       ended = { reason: agentEvent.reason, stats: agentEvent.stats }
       // One line per turn, always (not only in debug), so "why did it stop?" can be
@@ -1262,27 +1395,53 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
     }
   }
 
-  // Approve callback: auto-allow when approval is disabled, the session is
-  // bypassing approvals, or the tool was already "always allowed"; otherwise
-  // prompt the renderer and await a reply.
+  // Approve callback: auto-allow when approval is disabled or the permission
+  // mode or this chat's grants already cover the call; otherwise prompt the
+  // renderer and await a reply.
   const approve: ApproveFn = async ({ server, tool, qualified, args }) => {
-    if (!config.requireApproval || bypassApprovals || sessionAllow.has(qualified)) return true
+    const call = { server, qualified }
+    const root = mcp.filesystemRootForTool(qualified)
+    if (root && await needsSecretApproval(root, args)) {
+      if (turn.abort.signal.aborted) return false
+      const id = randomUUID()
+      const answer = pendingExplicitApprovals.ask(id, sessionId)
+      send({ type: 'tool_approval_request', id, server, tool, args, explicit: true })
+      return (await answer) === 'approve'
+    }
+    if (!config.requireApproval || toolGrants.allows(sessionId, turn.permissionMode, call)) return true
+    const filePreview = await mcp.previewFileMutation(qualified, args)
+    if (turn.abort.signal.aborted) {
+      if (filePreview) mcp.discardFilePreview(filePreview.id)
+      return false
+    }
+    if (turn.permissionMode === 'allow-all') {
+      return { allowed: true, ...(filePreview ? { filePreviewId: filePreview.id } : {}) }
+    }
     const id = randomUUID()
     const answer = pendingApprovals.ask(id, sessionId)
-    send({ type: 'tool_approval_request', id, server, tool, args })
-    const decision = await answer
-    if (decision === 'always') {
-      sessionAllow.add(qualified)
-      return true
+    const mutationWarning = filePreview ? undefined : mcp.fileMutationWarning(qualified)
+    send({
+      type: 'tool_approval_request',
+      id,
+      server,
+      tool,
+      args,
+      ...(filePreview ? { filePreview } : {}),
+      ...(mutationWarning ? { mutationWarning } : {})
+    })
+    const allowed = toolGrants.decide(sessionId, await answer, call)
+    if (!allowed && filePreview) mcp.discardFilePreview(filePreview.id)
+    return {
+      allowed,
+      ...(allowed && filePreview ? { filePreviewId: filePreview.id } : {})
     }
-    return decision === 'approve'
   }
 
   // Step-limit callback: prompt the renderer when the agent runs out of its
   // step budget and await the user's choice to keep going or stop. Allow all
   // keeps going without asking (the Stop button still halts the run).
   const onLimit: ContinueFn = (steps) => {
-    if (bypassApprovals) return Promise.resolve(true)
+    if (turn.permissionMode === 'allow-all') return Promise.resolve(true)
     const id = randomUUID()
     const answer = pendingLimits.ask(id, sessionId)
     send({ type: 'step_limit_request', id, steps })
@@ -1308,7 +1467,15 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
     return answer
   }
 
-  const { turn } = turns.begin(sessionId)
+  // Plan-approval callback: the model wants to carry out the saved plan.
+  const approvePlan: ApprovePlanFn = (plan) => {
+    const id = randomUUID()
+    const answer = pendingPlanApprovals.ask(id, sessionId)
+    send({ type: 'plan_approval_request', id, plan })
+    return answer
+  }
+
+  const { turn } = turns.begin(sessionId, permissionMode)
   const releaseBusy = busy.begin()
   try {
     await agent.run(
@@ -1319,7 +1486,13 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
       onLimit,
       askNapkin,
       proposePitcher,
-      turn.influence
+      turn.influence,
+      undefined,
+      {
+        mode: normalizeAgentMode(options?.mode),
+        plan: options ? normalizeSavedPlan(options.plan) : undefined,
+        approvePlan
+      }
     )
     // A Stop is the user's own doing, so it never notifies. A turn that stopped
     // early without an error (a step limit, a failure streak, a repeated call) is
@@ -1331,6 +1504,11 @@ ipcMain.handle('agent:send', async (event, sessionId: string, messages: ChatMess
         notifyWhenAway(
           'Lemonade Stand: needs your attention',
           summarize(endNotice(reason) ?? 'The task stopped before it finished.')
+        )
+      } else if (planStatus === 'draft') {
+        notifyWhenAway(
+          'Lemonade Stand: plan ready for review',
+          summarize(finalText) || 'A plan is waiting for your approval.'
         )
       } else {
         notifyWhenAway('Lemonade Stand: task complete', summarize(finalText) || 'Your reply is ready.')
@@ -1550,7 +1728,12 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
   // be flagged as a failure below (a task that couldn't use a tool it needed did
   // not really succeed, even if the model then replied "sorry, I can't").
   const blockedTools = new Set<string>()
-  const approve: ApproveFn = ({ qualified, tool }) => {
+  const approve: ApproveFn = async ({ qualified, tool, args }) => {
+    const root = mcp.filesystemRootForTool(qualified)
+    if (root && await needsSecretApproval(root, args)) {
+      blockedTools.add(tool)
+      return { allowed: false, reason: 'This filesystem call needs one-time approval and cannot run in an unattended Pitcher.' }
+    }
     if (p.allowedTools.includes(qualified)) return Promise.resolve(true)
     blockedTools.add(tool)
     return Promise.resolve({
@@ -1702,7 +1885,8 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
   try {
     writeSession(appPath, {
       id: sessionId,
-      title: `${stopped ? '⏹️' : failed ? '⚠️' : '🥤'} ${p.name}`,
+      title: p.name,
+      pourStatus: stopped ? 'stopped' : failed ? 'error' : 'ok',
       createdAt: now,
       updatedAt: now,
       messageCount: 2,
@@ -1803,7 +1987,9 @@ if (!gotSingleInstanceLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    // A second launch was attempted; surface the existing window instead.
+    if (quitState !== 'running') return
+    // Surface the existing window, or reopen it if the app is still running.
+    if (!mainWindow && app.isReady()) createWindow()
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.show()
@@ -1813,6 +1999,7 @@ if (!gotSingleInstanceLock) {
 }
 
 app.whenReady().then(async () => {
+  if (quitState !== 'running') return
   // Turn on file logging first (when LOG_LEVEL=debug or settings.json's
   // "logLevel":"debug"), so MCP connection traces and errors below are captured
   // to a shareable log file. Best-effort; a non-writable path just skips it.
@@ -1847,9 +2034,14 @@ app.whenReady().then(async () => {
   // the gateway stuck on "can't reach this server" until they toggled it. This
   // also keeps the connect's retry/backoff off the window's critical path so a
   // genuinely-offline server never delays the UI appearing.
-  createWindow()
+  if (!mainWindow) createWindow()
+  app.on('activate', () => {
+    if (!mainWindow && quitState === 'running') createWindow()
+  })
 
   await mcp.connectAll(prepareServers(config.servers))
+  if (quitState !== 'running') return
+  notifyServersChanged()
 
   // Background reconnect sweep. The Lemonade Gateway MCP entry depends on the
   // Lemonade server, which a user may start AFTER the app. The server-status
@@ -1859,18 +2051,15 @@ app.whenReady().then(async () => {
   // Periodically retry any enabled-but-disconnected server so the gateway heals
   // the same way the status pill does, and notify the renderer when something
   // newly connects so the Pantry and the agent's tool list refresh live.
-  setInterval(() => {
+  serverSweep = setInterval(() => {
     if (serverSweepInFlight) return
     serverSweepInFlight = true
     void (async () => {
       try {
         const enabled = prepareServers(readServers(appPath).filter((s) => s.enabled))
-        const changed = await mcp.connectMissing(enabled)
-        if (changed && mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('servers:changed')
-        }
-      } catch {
-        // Best-effort; the next tick tries again.
+        if (await mcp.connectMissing(enabled)) notifyServersChanged()
+      } catch (err) {
+        console.warn('[mcp] reconnect sweep failed:', err)
       } finally {
         serverSweepInFlight = false
       }
@@ -1891,20 +2080,24 @@ app.whenReady().then(async () => {
     .ensureModelLoaded(config.contextSize)
     .then(() => console.log(`[config] active chat model on server: ${lemonade.activeModel}`))
     .catch((err) => console.error('[config] ensureModelLoaded failed:', err))
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
 })
 
-app.on('window-all-closed', async () => {
-  await mcp.closeAll()
+app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-app.on('before-quit', async () => {
+app.on('before-quit', (event) => {
+  if (quitState === 'closed') return
+  event.preventDefault()
+  if (quitState === 'closing') return
+  quitState = 'closing'
+  clearInterval(serverSweep)
+  abortOrphanedTurn('the app is quitting')
   scheduler.stop()
   serverLogs.stop()
   monitor.stop()
-  await mcp.closeAll()
+  void mcp.closeAll().finally(() => {
+    quitState = 'closed'
+    app.quit()
+  })
 })

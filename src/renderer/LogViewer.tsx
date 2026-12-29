@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { JSX, UIEvent } from 'react'
 import type { LogEntry } from '@shared/types'
-import { DocumentTextIcon, ServerIcon } from './icons'
+import { DocumentTextIcon, ServerIcon, XMarkIcon } from './icons'
 import {
   LEVEL_FILTERS,
   SEVERITY_LABEL,
@@ -210,7 +210,7 @@ export function LogViewer({
             <p className="pantry-sub">{meta.blurb}</p>
           </div>
           <button className="pantry-close" onClick={onClose} aria-label="Close" title="Close">
-            ✕
+            <XMarkIcon />
           </button>
         </header>
 

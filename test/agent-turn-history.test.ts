@@ -287,8 +287,12 @@ describe('a turn that ends early', () => {
 
     expect(h.done()).toMatchObject({ reason: 'step_limit', stats: { steps: 2, toolCalls: 2 } })
     expect(h.of('error')).toEqual([])
+    expect(h.of('plan_updated').at(-1)).toMatchObject({
+      status: 'paused',
+      steps: [{ title: 'read a', status: 'in-progress' }, { title: 'read b', status: 'pending' }]
+    })
     const saved = h.synced()
-    expect(saved[0]).toEqual({ role: 'system', content: renderPlanPin([{ title: 'read a', status: 'in-progress' }, { title: 'read b', status: 'pending' }]) })
+    expect(saved.some((m) => m.role === 'system')).toBe(false)
     expect(saved.at(-1)).toMatchObject({ role: 'user' })
     expect(saved.at(-1)!.content).toMatch(/ended early \(the step limit was reached\)/)
   })
@@ -368,6 +372,7 @@ describe('a turn that ends early', () => {
 })
 
 describe('a plan carried over from an earlier turn', () => {
+  // As an older version saved it: pinned in the history, with no plan field.
   const unfinished: ChatMessage[] = [
     { role: 'user', content: 'process the five files' },
     { role: 'assistant', content: 'Working on it.' },
@@ -375,30 +380,16 @@ describe('a plan carried over from an earlier turn', () => {
     { role: 'user', content: 'Continue where you left off.' }
   ]
 
-  it('is in front of the model, but does not make it nag about steps it never touched', async () => {
+  it('is read from the old pin as paused, without nagging, and the pin is not saved again', async () => {
     const h = harness({ history: [...unfinished], steps: [say('Nothing more to do.')] })
 
     await h.run()
 
     expect(JSON.stringify(h.requests[0].messages)).toContain('[ ] file 2')
-    expect(h.notes()).toEqual([])
+    expect(h.notes()).toEqual([expect.stringMatching(/This plan is paused/)])
     expect(h.done()).toMatchObject({ reason: 'final' })
-    // Finished business once the turn ends normally.
+    expect(h.of('plan_updated')).toEqual([])
     expect(h.synced().some((m) => m.role === 'system')).toBe(false)
-  })
-
-  it('stays pinned when this turn also ends early', async () => {
-    const h = harness({
-      history: [...unfinished],
-      maxSteps: 1,
-      tools: [READ],
-      onLimit: async () => false,
-      steps: [call('srv__read', { path: 'f2' })]
-    })
-
-    await h.run()
-
-    expect(h.done()).toMatchObject({ reason: 'step_limit' })
-    expect(JSON.stringify(h.synced())).toContain('[ ] file 2')
+    expect(JSON.stringify(h.synced())).not.toContain('This plan is paused')
   })
 })

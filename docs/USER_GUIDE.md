@@ -4,19 +4,58 @@ Lemonade Stand is a desktop agent that runs a local model (served by `lemond`)
 and lets it call **tools** provided by **MCP servers**. You stock those tools
 from the **Pantry** (the Market), then just talk to the agent in plain English and
 it decides when to reach for a tool. Before any tool runs, you'll see an
-**approval card** (Allow once / Always allow / Deny) unless you've turned
-approvals off. To skip the cards entirely, open the **Permissions** menu in the
-footer and choose **Allow all** (⚠): every tool and sub-tool then runs without
-asking, and the agent keeps going past its step limit instead of asking whether
-to continue (the Stop button still halts it). **Manual permissions** is the
-default; the choice is remembered between conversations and restarts.
+**approval card** (Allow once / Always allow in this chat / Deny) unless you've
+turned approvals off. The **Permissions** menu in the footer decides how often
+you're asked:
+
+- **Manual permissions** (the default) asks for every call, except functions you
+  chose to always allow in that chat.
+- **Ask once per tool** (amber) asks the first time a chat uses each Pantry
+  server. **Allow _server_ for this chat** then covers all of its functions, the
+  ones that write or delete too; **Allow once** approves only the call shown.
+- **Allow all** (red) never asks: every tool and sub-tool runs, and the agent
+  keeps going past its step limit instead of asking whether to continue (the
+  Stop button still halts it).
+
+Each new chat starts in **Manual permissions**, including the chat opened at
+startup. Changing modes affects only the current chat, not other chats running
+in the background. The mode and any approvals you granted for a chat are not
+saved across app restarts.
+
+Open **Help & preferences** from the main menu for shortcuts, chat text size,
+reduced motion, and the local data folder. Use **Ctrl/Command+Shift+N** for a new
+chat, **Ctrl/Command+Shift+F** to focus History search, **Escape** to stop, and
+**Up** in an empty, idle composer to browse earlier messages in the current
+chat. With the caret at the end of a recalled message, press **Up** for older
+messages and **Down** for newer ones. Pressing **Down** past the latest message
+returns to the empty composer. Editing a recalled message exits history
+navigation. If your desktop reserves a shortcut, use the **New Session** or
+**History** button instead.
+
+Send `/compact` to compact the chat or `/model` to open Models. Finished replies
+offer copy buttons and the final reply of a turn shows its timing and tool-use
+summary.
+
+Set global instructions and instructions for the chosen Filesystem root in the
+same panel. The agent also reads a root `AGENTS.md` (up to 8 KB); only enable
+and use project folders you trust. Preferences and instructions are local.
+Packaged builds can optionally check GitHub for releases on startup, without
+sending any chat or project data. The check is off by default.
+
+The agent starts with a small built-in tool set and discovers/loads connected
+MCP tool schemas only when a task needs them. Tools and their results stay local.
+Filesystem `write_file` and `edit_file` approval cards include a diff. Existing
+files can be undone from the transcript only while their contents still match
+the agent's change. If a server cannot safely restore a change (for example, it
+has no `delete_file` tool for a new file), the card or result says so.
 
 While the agent is working the chat box stays open, so you can change its
 direction mid-task. Type a message and press **Enter** to **influence** it: the agent
-picks it up after its current step and adjusts its plan. Press **Ctrl+Enter**
-(⌘+Enter on macOS) or click ⚡ to **interrupt now**: the reply being written is
-cut short and thrown away, and the agent carries on with your message right
-away. Press **Alt+Enter**, or hold the 🍋 button and choose **Queue until done**,
+picks it up after its current step and replies; what happens next depends on the
+chat's [mode](#agent-modes). Press **Ctrl+Enter**
+(⌘+Enter on macOS) or click the lightning-bolt button to **interrupt now**: the reply being written is
+cut short and thrown away, and the agent takes your message right
+away. Press **Alt+Enter**, or hold the send (arrow) button and choose **Queue until done**,
 to hold the message until the agent has completely finished (its final answer is
 written and every plan step is done); it then carries on with your message as a
 follow-up, in the same conversation. Your message shows as *Queued* (or *After
@@ -30,6 +69,39 @@ copy‑paste example prompts you can use to test each one.
 > **Tip:** After enabling a server in the Pantry (or editing
 > `config/servers.json`), restart the app so the agent picks up the new tools.
 > Then ask *"What tools do you have?"* to confirm they loaded.
+
+---
+
+## Agent modes
+
+Each chat has its own mode, picked with the button above the message box. The mode
+sets how far the agent goes on its own; **Permissions** still decides whether each
+tool call asks you.
+
+| Mode | A new task | A message you send while it works |
+|---|---|---|
+| **Check in** (the default) | Does it. | Replies first. Changes wait until you say continue, and a **Continue** button appears if work is left. |
+| **Plan first** | Looks things up, proposes a plan and waits. | Replies and keeps planning. |
+| **Hands-free** | Does it. | Replies, then carries on. |
+
+In every mode the agent is told to answer a question rather than turn it into a task.
+A small model may not always manage that; **Plan first** is the mode that guarantees
+nothing changes before you agree.
+
+**What counts as a change.** Any tool its server doesn't mark as read-only: writing or
+deleting files, committing, clicking in a browser and so on. A tool with no label counts
+as one that changes things. Looking things up is always allowed (subject to
+**Permissions**). Check in and Plan first rely on the labels, so only add servers you trust.
+
+**Plan first.** The plan appears above the message box, marked **Proposed**. Choose
+**Run with Check in** or **Run Hands-free** (the chat switches to that mode), or
+**Discard** it. Typing something like "go ahead" asks you the same on a card. Send
+anything else to ask about the plan or change it.
+
+**Saved plans.** Each chat keeps one plan, saved with the conversation. Stop, an error
+or the step limit leaves it **Paused**. Your next message doesn't restart it: the agent
+handles what you asked and leaves the plan alone until you click **Continue plan** or
+ask it to carry on. If the agent makes a plan for a new task, that replaces the old one.
 
 ---
 
@@ -78,6 +150,15 @@ agent work with local documents and code.
 **Tools:** `read_file`, `read_multiple_files`, `write_file`, `edit_file`,
 `create_directory`, `list_directory`, `directory_tree`, `move_file`,
 `search_files`, `get_file_info`, `list_allowed_directories`
+
+After a successful supported write/edit, use **Undo** on its transcript entry to
+restore the prior contents. Undo refuses if the file changed afterward. Other
+filesystem operations are labeled when this build cannot preview or undo them.
+
+Recognized secret paths (for example `.env` files and private-key paths) require
+one-time approval through the bundled Filesystem server, even in **Allow all**.
+Unattended Pitchers refuse these calls. This is a filename-based guard, not
+secret-content detection or protection for third-party tools.
 
 **Try these prompts:**
 
@@ -277,6 +358,7 @@ has to stop, it says so in a line under its last message, and for most of these 
 | *The reply was cut off at the output limit* | A reply needed more room than the **reply length cap** (the button in the status bar) allows, even after the agent raised it. | Raise the cap, or ask for the work in smaller pieces. |
 | *Stopped because the model kept returning empty replies* | The model answered with nothing, several times. | Try again, or load another model. |
 | *Stopped because the request did not fit the model's context window* | The conversation and the tool list are larger than the window, even after trimming. | Raise the context size from the status bar, turn off some tools, or start a new session (no **Continue** here). |
+| *Paused after replying to you* | [Check in](#agent-modes): you sent a message while it worked, and work is left. | Click **Continue**, or say what you want instead. |
 
 **Continue** sends "Continue where you left off." in the same conversation. The agent
 still has its earlier tool calls and results, so it picks up from there instead of
@@ -299,13 +381,13 @@ or 30% of the window height, whichever is smaller. Longer messages scroll inside
 box; deleting text or sending the message shrinks it again.
 
 Each conversation is its own **session**, and sessions run independently. Start a task,
-then click **＋ New Session** (or open another one from **History**) while it is still
+then click **New Session** (or open another one from **History**) while it is still
 working: the first session keeps going in the background, and nothing it does (progress,
 retries, tool calls, its plan or Napkin) shows up in the session you are looking at.
 
 - **History** shows what each session is up to: **Running**, **Needs you** (it is waiting
-  for a tool approval, a clarifying question, a "keep going?" answer or a scheduled-task
-  review) or **New result** (it finished while you were elsewhere). The History button
+  for a tool approval, a clarifying question, a "keep going?" answer, a plan approval or a
+  scheduled-task review) or **New result** (it finished while you were elsewhere). The History button
   carries a count of the other sessions that are running or need you, and turns red when
   one is waiting on you. A prompt from a background session waits in that session until
   you open it.
@@ -349,8 +431,8 @@ Open **Recipes** in the top bar to manage them:
   which splits pasted text into the name, description and instructions.
 - **Import…** to load one or more `.md` files. A file without a header still
   works: its first heading becomes the name and its first paragraph the description.
-- **Export** (download icon) saves a recipe as a `SKILL.md`-style file, **⏸/⏵**
-  turns it off or on without deleting it, and the trash icon deletes it.
+- **Export** (download icon) saves a recipe as a `SKILL.md`-style file, the **pause/play**
+  button turns it off or on without deleting it, and the trash icon deletes it.
 
 How the agent uses them. A recipe is **never used unless you name it**; the agent
 does not see your recipe library and won't pick one on its own:
@@ -404,6 +486,13 @@ folder next to your settings, one folder per recipe.
 
 ## Troubleshooting
 
+- **History shows “Backup copy” or “Unreadable conversation”.** If the main
+  file can't be read, History opens the previous saved copy when available.
+  If neither copy can be opened, the entry stays listed and shows the filename
+  so you can locate it. A failed save offers **Retry save** in the conversation.
+- **A Pantry server disconnected.** Its tools are removed until it reconnects.
+  The app tries again automatically. If a tool lost its connection while making
+  a change, check whether the change happened before retrying it.
 - **The agent stopped before it finished.** The line under its last message says why
   (see [When the agent stops early](#when-the-agent-stops-early)); **Continue** picks up
   where it left off.
@@ -418,9 +507,8 @@ folder next to your settings, one folder per recipe.
   need in the Pantry. The agent shows this once when more than 40% of the window is taken.
 - **"I don't have that tool."** The server isn't enabled, or the app wasn't
   restarted after enabling it. Check `config/servers.json` and restart.
-- **A tool never runs.** You may have denied its approval card, or a
-  session‑scoped *Always allow* was cleared on restart. Try again and choose
-  *Allow once*.
+- **A tool never runs.** You may have denied its approval card. Try again and
+  choose *Allow once*.
 - **`npx` / `uvx` errors.** Node's `npx` ships with Node.js; `uvx` comes from
   [uv](https://github.com/astral-sh/uv). Make sure the relevant one is installed
   and on your PATH, then restart the app.
@@ -442,7 +530,9 @@ folder next to your settings, one folder per recipe.
   client is driving it; unload the model from **Models** (the **Unload** button
   works on the active model too, and it reloads on the next request).
 - **Find loaded models.** Open **Models** in the status bar; models in server
-  memory appear at the top, subject to the search and filter controls.
+  memory appear at the top, subject to the search and filter controls. The
+  **Downloaded** tab lists only the models on disk. Downloads in progress always
+  come first, on either tab.
 - **Confirm what's loaded.** Ask the agent *"What tools do you have?"* at any
   time.
 

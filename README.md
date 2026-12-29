@@ -19,7 +19,9 @@
 </p>
 
 A desktop **MCP client / agent host** that drives local models served by
-[Lemonade](https://github.com/lemonade-sdk/lemonade) (`lemond`).
+[Lemonade](https://github.com/lemonade-sdk/lemonade) (`lemond`). Lemonade Stand
+is an independent project, not affiliated with or endorsed by the Lemonade
+project.
 
 - **Main process (Node)**: runs the agent tool-calling loop, connects to MCP
   servers (stdio + Streamable HTTP), and talks to `lemond`.
@@ -195,6 +197,11 @@ docker run -d \
   --group-add "$(getent group video  | cut -d: -f3)" \
   --group-add "$(getent group render | cut -d: -f3)" \
   ghcr.io/lemonade-sdk/lemonade-server:latest
+```
+
+check access if cache was not writable:
+```
+docker exec lemonade-server sh -c 'id; ls -ldn /opt/lemonade/.cache/huggingface/hub; test -w /opt/lemonade/.cache/huggingface/hub && echo writable || echo not-writable'
 ```
 
 Keep all four volumes. `lemonade-config` holds the server's saved settings,

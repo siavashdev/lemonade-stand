@@ -62,6 +62,33 @@ export interface PlanStep {
   status: 'pending' | 'in-progress' | 'completed'
 }
 
+/** How far the agent goes on its own in a chat. `check-in` answers a message sent
+ * mid-task and then waits, `plan` changes nothing until a plan is approved, and
+ * `hands-free` answers and carries on. */
+export type AgentMode = 'check-in' | 'plan' | 'hands-free'
+
+/** The modes an approved plan can be carried out in. */
+export type RunMode = Exclude<AgentMode, 'plan'>
+
+/** `draft` waits for approval, `running` is being worked on, `paused` waits to be
+ * continued, `done` has every step checked. */
+export type PlanStatus = 'draft' | 'running' | 'paused' | 'done'
+
+/** A chat's current plan, saved with the conversation. */
+export interface SavedPlan {
+  steps: PlanStep[]
+  /** The approach in a sentence or two, shown when the plan is up for approval. */
+  summary?: string
+  status: PlanStatus
+}
+
+/** What a turn is sent with, besides the messages. */
+export interface TurnOptions {
+  mode: AgentMode
+  permissionMode: PermissionMode
+  plan: SavedPlan | null
+}
+
 /** A tool the agent can call, flattened from all connected MCP servers. */
 export interface AgentTool {
   /** Namespaced as `<serverId>__<toolName>` to avoid collisions. */
@@ -114,6 +141,9 @@ export type McpServerConfig =
       env?: Record<string, string>
       enabled: boolean
       note?: string
+      /** Tools that change nothing, for a server that does not label them. Filled
+       * in from the catalog when connecting, never saved. */
+      readOnlyTools?: string[]
     }
   | {
       id: string
@@ -150,6 +180,8 @@ export interface CatalogEntry {
   pathKind?: 'folder' | 'file'
   /** Label shown next to the path input. */
   pathLabel?: string
+  /** Tools that change nothing, for a server that does not label them itself. */
+  readOnlyTools?: string[]
   /** Upstream docs link. */
   homepage?: string
   /** User-adjustable settings shown on the Pantry card. Each one maps to extra
@@ -313,9 +345,13 @@ export interface McpServerState {
   error?: string
 }
 
-/** How the user answered a tool-approval prompt. `always` allow-lists the tool
- * for the rest of the session so it won't prompt again. */
-export type ApprovalDecision = 'approve' | 'deny' | 'always'
+/** How the user answered a tool-approval prompt. `always` allows that function,
+ * and `always-server` every function of its server, for the rest of the chat. */
+export type ApprovalDecision = 'approve' | 'deny' | 'always' | 'always-server'
+
+/** The footer's Permissions menu: ask for every call, ask once per Pantry server
+ * in each chat, or never ask. */
+export type PermissionMode = 'manual' | 'ask-per-tool' | 'allow-all'
 
 /** One rendered line in the chat transcript. Mirrors the renderer's visual
  * stream (chat turns + tool activity + notices) so a saved conversation can be
@@ -323,14 +359,21 @@ export type ApprovalDecision = 'approve' | 'deny' | 'always'
  * processes can persist/round-trip it. */
 export type TranscriptEntry =
   | { kind: 'user'; text: string; attachments?: MessageAttachment[]; recipes?: string[] }
-  | { kind: 'assistant'; text: string }
+  | { kind: 'assistant'; text: string; streaming?: boolean; stats?: TurnStats }
   // The model's chain-of-thought, shown as a live-streaming block that collapses
   // to a one-line summary once the turn moves on. Kept in the visual transcript
   // (so it persists/restores) but not in model history. `streaming` is transient
   // UI state , true only while the thought is still being written; it is absent
   // (falsy) on persisted/restored entries, which always render collapsed.
   | { kind: 'reasoning'; text: string; streaming?: boolean }
-  | { kind: 'tool'; label: string; detail: string; ok?: boolean }
+  | {
+      kind: 'tool'
+      label: string
+      detail: string
+      ok?: boolean
+      undoToken?: string
+      fileDiff?: string
+    }
   | { kind: 'plan'; steps: PlanStep[] }
   | { kind: 'napkin'; napkin: Napkin }
   | { kind: 'warning'; text: string }
@@ -346,6 +389,9 @@ export interface SessionSummary {
   updatedAt: number
   /** Number of model-facing messages, for a rough size hint in the list. */
   messageCount: number
+  storageStatus?: 'recovered' | 'unreadable'
+  /** Set on a conversation saved by a Pitcher run: how the pour ended. */
+  pourStatus?: 'ok' | 'error' | 'stopped'
 }
 
 /** A fully persisted conversation: both what the model sees (`history`) and what
@@ -359,6 +405,11 @@ export interface StoredSession extends SessionSummary {
   entries: TranscriptEntry[]
   /** The most recent compaction summary, if the conversation was compacted. */
   summary?: string
+  /** The chat's agent mode; older files have none (Check in). */
+  mode?: AgentMode
+  /** The chat's plan, null when it has none. Older files have no field at all and
+   * may hold an unfinished plan pinned in `history`. */
+  plan?: SavedPlan | null
 }
 
 /** A saved, reusable procedure ("recipe", SKILL.md-style) the agent can follow
@@ -464,6 +515,10 @@ export type InfluenceMode = 'step' | 'interrupt' | 'followup'
 /** Streamed events the main process pushes to the renderer during a turn. */
 export type AgentEvent =
   | { type: 'assistant_text'; text: string }
+  // User-facing answer text as it arrives. It stays out of history until the
+  // model call returns successfully and is replaced by the authoritative reply.
+  | { type: 'assistant_text_delta'; text: string }
+  | { type: 'assistant_text_reset' }
   // A chunk of the model's chain-of-thought as it streams, surfaced for a live
   // "thinking" preview. Purely for display , never fed back into history.
   | { type: 'reasoning_delta'; text: string }
@@ -472,10 +527,21 @@ export type AgentEvent =
   // model-facing history (would bloat the context window) and never spoken by TTS.
   | { type: 'reasoning'; text: string }
   | { type: 'tool_call'; server: string; tool: string; args: unknown }
-  | { type: 'tool_result'; server: string; tool: string; ok: boolean; preview: string }
-  // The model created or revised its working plan via the built-in `update_plan`
-  // tool. `steps` is the full, current checklist the renderer should display.
-  | { type: 'plan_updated'; steps: PlanStep[] }
+  | {
+      type: 'tool_result'
+      server: string
+      tool: string
+      ok: boolean
+      preview: string
+      fileChange?: { path: string; diff: string; undoToken?: string; warning?: string }
+    }
+  // The chat's plan changed: the model created or revised it via the built-in
+  // `update_plan` tool, the user approved it, or the turn ended with it unfinished.
+  // `steps` is the full, current checklist (empty when the plan was cleared).
+  | { type: 'plan_updated'; steps: PlanStep[]; status?: PlanStatus; summary?: string }
+  // Plan first: the model asked to carry out the saved plan. Main is blocked until
+  // the renderer calls respondPlanApproval(id, ...).
+  | { type: 'plan_approval_request'; id: string; plan: SavedPlan }
   // The agent asked to display a rich artifact in the side Napkin panel via the
   // built-in `show_napkin` tool (code, markdown, a diagram, an SVG, or image).
   | { type: 'napkin_show'; napkin: Napkin }
@@ -496,8 +562,19 @@ export type AgentEvent =
   // awaiting the user's choice; the renderer must call respondStepLimit(id, ...)
   // to either grant another budget or stop.
   | { type: 'step_limit_request'; id: string; steps: number }
+  // Switching to Allow all answered this turn's ordinary approval and limit prompts.
+  | { type: 'permission_prompts_answered' }
   // Main is blocked awaiting a decision; renderer must call respondApproval(id, ...).
-  | { type: 'tool_approval_request'; id: string; server: string; tool: string; args: unknown }
+  | {
+      type: 'tool_approval_request'
+      id: string
+      server: string
+      tool: string
+      args: unknown
+      filePreview?: { id: string; path: string; diff: string; warning?: string }
+      mutationWarning?: string
+      explicit?: boolean
+    }
   // Synthesized speech for an assistant turn (base64-encoded audio bytes).
   | { type: 'audio'; format: string; base64: string }
   // Estimated request size relative to the model's context window. `overflow`
@@ -546,6 +623,8 @@ export type DoneReason =
   | 'length'
   | 'overflow'
   | 'empty_reply'
+  // Check in: the user's message was answered and work is waiting for their go-ahead.
+  | 'paused'
 
 /** What one turn did, for the always-on one-line log and the status notices. */
 export interface TurnStats {
@@ -644,6 +723,11 @@ export interface AppLogsSnapshot {
 
 /** The `window.api` contract exposed by the preload bridge. */
 export interface RendererApi {
+  getInstructions(): Promise<{ root: string | null; global: string; project: string }>
+  saveInstructions(root: string | null, global: string, project: string): Promise<void>
+  getDataFolder(): Promise<string>
+  checkForRelease(): Promise<string | null>
+  openReleases(): Promise<void>
   /** Verbose diagnostic logging flag (LOG_LEVEL=debug), for renderer-side
    * console tracing. Read synchronously at startup. */
   debug: boolean
@@ -651,8 +735,8 @@ export interface RendererApi {
   platform: string
   /** Run an agent turn for `sessionId`. Sessions run independently: several can
    * have a turn in flight at once, and every event the turn produces is tagged
-   * with this id (see `onAgentEvent`). */
-  sendMessage(sessionId: string, messages: ChatMessage[]): Promise<void>
+   * with this id (see `onAgentEvent`). `options` carries the chat's mode and plan. */
+  sendMessage(sessionId: string, messages: ChatMessage[], options: TurnOptions): Promise<void>
   /** Halt the in-flight agent turn of one session. Other sessions keep running. */
   cancelMessage(sessionId: string): void
   /** Send a message into a session's running turn. By `mode` it is applied at the
@@ -683,17 +767,18 @@ export interface RendererApi {
   onServersChanged(handler: () => void): () => void
   /** Answer a pending `tool_approval_request`. */
   respondApproval(id: string, decision: ApprovalDecision): void
-  /** Turn "Allow all" on or off. While on, every tool call (including each
-   * sub-tool of a multi-tool server) is approved, and the agent keeps going
-   * past its step limit, without prompting. The renderer owns the persisted
-   * choice and re-sends it on startup; false restores the
-   * default (env/settings.json) approval behavior. */
-  setBypassApprovals(enabled: boolean): void
+  /** Undo a supported filesystem write/edit made during this app session. */
+  undoFileChange(token: string): Promise<void>
+  /** Change a running turn's permission mode without affecting other chats. */
+  setPermissionMode(sessionId: string, mode: PermissionMode): void
   /** Answer a pending `step_limit_request`: true to let the agent keep going
    * for another budget, false to stop it. */
   respondStepLimit(id: string, cont: boolean): void
   /** Answer a pending `napkin_choice_request` with the chosen option id. */
   respondNapkinChoice(id: string, choiceId: string): void
+  /** Answer a pending `plan_approval_request`: the mode to run the plan in, or
+   * null to keep planning. */
+  respondPlanApproval(id: string, mode: RunMode | null): void
   /** Answer a pending `pitcher_proposal_request`: report whether the user saved
    * the pre-filled scheduled task, unblocking the agent loop. */
   respondPitcherProposal(id: string, result: { saved: boolean; name: string }): void

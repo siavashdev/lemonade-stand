@@ -704,24 +704,68 @@
         font-size: 13px;
         font-style: italic;
       }
-      .thinking-lemon {
-        font-size: 16px;
-        display: inline-block;
-        animation: squeeze 1.5s ease-in-out infinite;
+      .thinking-mark {
+        width: 18px;
+        height: 16px;
+        flex: none;
+        fill: none;
+        stroke: var(--text);
+        stroke-width: 5;
+        stroke-linecap: round;
+        stroke-linejoin: round;
       }
-      @keyframes squeeze {
+      .thinking-mark .awning {
+        stroke: var(--spark);
+        stroke-width: 4;
+      }
+      .thinking-mark g {
+        animation: mono-fade 2.2s ease-in-out infinite;
+      }
+      .thinking-mark g path {
+        stroke-dasharray: 100 200;
+      }
+      .thinking-mark .l {
+        animation: mono-l 2.2s ease-in-out infinite;
+      }
+      .thinking-mark .s {
+        animation: mono-s 2.2s ease-in-out infinite;
+      }
+      @keyframes mono-fade {
         0%,
+        85% {
+          opacity: 1;
+        }
         100% {
-          transform: scale(1, 1);
+          opacity: 0;
         }
-        12% {
-          transform: scale(1.18, 0.72);
+      }
+      @keyframes mono-l {
+        0% {
+          stroke-dashoffset: 100;
         }
-        20% {
-          transform: scale(0.9, 1.1);
+        30%,
+        100% {
+          stroke-dashoffset: 0;
+        }
+      }
+      @keyframes mono-s {
+        0%,
+        28% {
+          stroke-dashoffset: 100;
+          opacity: 0;
         }
         30% {
-          transform: scale(1, 1);
+          opacity: 1;
+        }
+        65%,
+        100% {
+          stroke-dashoffset: 0;
+          opacity: 1;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .thinking-mark * {
+          animation: none !important;
         }
       }
 
@@ -846,6 +890,23 @@
         display: grid;
         place-items: center;
         font-size: 14px;
+      }
+      /* Outline icons, referencing the <symbol> sprite at the top of the body. */
+      .i {
+        width: 1.15em;
+        height: 1.15em;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.6;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        vertical-align: -0.2em;
+      }
+      .arch-node .ico,
+      .pantry-card .emoji,
+      .pitcher-icon {
+        color: var(--accent);
       }
       .feature-list b {
         display: block;
@@ -1550,10 +1611,60 @@
     <div class="backdrop"></div>
     <div class="progress" id="progress"></div>
 
+    <!-- Icon sprite: 24×24 outline icons (mostly Heroicons, MIT), as used in the app. -->
+    <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6l12 12"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4.5v15m7.5-7.5h-15"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.5 12.75 6 6 9-13.5"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 4.5v15L19.5 12 7.5 4.5Z"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"/></symbol>
+      <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M4.5 10.5 12 3m0 0 7.5 7.5M12 3v18"/></symbol>
+      <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M19.5 13.5 12 21m0 0-7.5-7.5M12 21V3"/></symbol>
+      <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="m4.5 19.5 15-15m0 0H8.25m11.25 0v11.25"/></symbol>
+      <symbol id="i-arrows" viewBox="0 0 24 24"><path d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5"/></symbol>
+      <symbol id="i-external" viewBox="0 0 24 24"><path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"/></symbol>
+      <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20.25 8.511c.884.284 1.5 1.128 1.5 2.097v4.286c0 1.136-.847 2.1-1.98 2.193-.34.027-.68.052-1.02.072v3.091l-3-3c-1.354 0-2.694-.055-4.02-.163a2.115 2.115 0 0 1-.825-.242m9.345-8.334a2.126 2.126 0 0 0-.476-.095 48.64 48.64 0 0 0-8.048 0c-1.131.094-1.976 1.057-1.976 2.192v4.286c0 .837.46 1.58 1.155 1.951m9.345-8.334V6.637c0-1.621-1.152-3.026-2.76-3.235A48.455 48.455 0 0 0 11.25 3c-2.115 0-4.198.137-6.24.402-1.608.209-2.76 1.614-2.76 3.235v6.226c0 1.621 1.152 3.026 2.76 3.235.577.075 1.157.14 1.74.194V21l4.155-4.155"/></symbol>
+      <symbol id="i-cog" viewBox="0 0 24 24"><path d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z"/><path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></symbol>
+      <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M12 18v-5.25m0 0a6.01 6.01 0 0 0 1.5-.189m-1.5.189a6.01 6.01 0 0 1-1.5-.189m3.75 7.478a12.06 12.06 0 0 1-4.5 0m3.75 2.383a14.406 14.406 0 0 1-3 0M14.25 18v-.192c0-.983.658-1.823 1.508-2.316a7.5 7.5 0 1 0-7.517 0c.85.493 1.509 1.333 1.509 2.316V18"/></symbol>
+      <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M21.75 6.75a4.5 4.5 0 0 1-4.884 4.484c-1.076-.091-2.264.071-2.95.904l-7.152 8.684a2.548 2.548 0 1 1-3.586-3.586l8.684-7.152c.833-.686.995-1.874.904-2.95a4.5 4.5 0 0 1 6.336-4.486l-3.276 3.276a3.004 3.004 0 0 0 2.25 2.25l3.276-3.276c.256.565.398 1.192.398 1.852Z"/></symbol>
+      <symbol id="i-clip" viewBox="0 0 24 24"><path d="m18.375 12.739-5.683 5.683a4.5 4.5 0 0 1-6.364-6.364l7.955-7.955a3 3 0 0 1 4.243 4.243l-7.956 7.955a1.5 1.5 0 0 1-2.121-2.121l7.425-7.425"/></symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z"/></symbol>
+      <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M19.114 5.636a9 9 0 0 1 0 12.728M16.463 8.288a5.25 5.25 0 0 1 0 7.424"/><path d="M6.75 8.25l4.72-4.72a.75.75 0 0 1 1.28.53v15.88a.75.75 0 0 1-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.009 9.009 0 0 1 2.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75Z"/></symbol>
+      <symbol id="i-bolt" viewBox="0 0 24 24"><path d="m13.5 2.25-9 12h6.75L10.5 21.75l9-12h-6.75l.75-7.5Z"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><path d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285Z"/></symbol>
+      <symbol id="i-pitcher" viewBox="0 0 24 24"><path d="M9.75 3.104v5.714a2.25 2.25 0 0 1-.659 1.591L5 14.5M9.75 3.104c-.251.023-.501.05-.75.082m.75-.082a24.301 24.301 0 0 1 4.5 0m0 0v5.714c0 .597.237 1.17.659 1.591L19.8 15.3M14.25 3.104c.251.023.501.05.75.082M19.8 15.3l-1.57.393A9.065 9.065 0 0 1 12 15a9.065 9.065 0 0 0-6.23-.693L5 14.5m14.8.8 1.402 1.402c1.232 1.232.65 3.318-1.067 3.611A48.309 48.309 0 0 1 12 21c-2.773 0-5.491-.235-8.135-.687-1.718-.293-2.3-2.379-1.067-3.61L5 14.5"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z"/></symbol>
+      <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M3 9.75V6.375c0-.621.504-1.125 1.125-1.125h5.69c.3 0 .585.119.796.33l1.06 1.06c.211.211.497.33.796.33h7.408c.621 0 1.125.504 1.125 1.125v1.655M3 9.75h18l-1.49 7.45a2.25 2.25 0 0 1-2.207 1.8H6.697a2.25 2.25 0 0 1-2.207-1.8L3 9.75Z"/></symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24"><path d="M12 21a9.004 9.004 0 0 0 8.716-6.747M12 21a9.004 9.004 0 0 1-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 0 1 7.843 4.582M12 3a8.997 8.997 0 0 0-7.843 4.582m15.686 0A11.953 11.953 0 0 1 12 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0 1 21 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0 1 12 16.5c-3.162 0-6.133-.815-8.716-2.247m0 0A9.015 9.015 0 0 1 3 12c0-1.605.42-3.113 1.157-4.418"/></symbol>
+      <symbol id="i-branch" viewBox="0 0 24 24"><path d="M6 7.5v9M6 7.5a2.25 2.25 0 1 0 0-4.5 2.25 2.25 0 0 0 0 4.5Zm0 9a2.25 2.25 0 1 0 0 4.5 2.25 2.25 0 0 0 0-4.5Zm12-9a2.25 2.25 0 1 0 0-4.5 2.25 2.25 0 0 0 0 4.5Zm0 0c0 5-6 4.5-10.5 6"/></symbol>
+      <symbol id="i-database" viewBox="0 0 24 24"><path d="M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375m16.5 0v3.75m-16.5-3.75v3.75m16.5 0v3.75C20.25 16.153 16.556 18 12 18s-8.25-1.847-8.25-4.125v-3.75m16.5 0c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125"/></symbol>
+      <symbol id="i-document" viewBox="0 0 24 24"><path d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"/></symbol>
+      <symbol id="i-document-plus" viewBox="0 0 24 24"><path d="M13.5 2.25H6.75A2.25 2.25 0 0 0 4.5 4.5v15A2.25 2.25 0 0 0 6.75 21h6.75M13.5 2.25v5.25a2.25 2.25 0 0 0 2.25 2.25H21M13.5 2.25l7.5 7.5m-12 3.75h3m-3 3h3m5.25-1.5v6m3-3h-6"/></symbol>
+      <symbol id="i-question" viewBox="0 0 24 24"><path d="M8.25 9a3.75 3.75 0 1 1 6.36 2.69c-1.08 1.05-2.61 1.56-2.61 3.31M12 18h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></symbol>
+      <symbol id="i-window" viewBox="0 0 24 24"><path d="M3 8.25V18a2.25 2.25 0 0 0 2.25 2.25h13.5A2.25 2.25 0 0 0 21 18V8.25m-18 0V6a2.25 2.25 0 0 1 2.25-2.25h13.5A2.25 2.25 0 0 1 21 6v2.25m-18 0h18M5.25 6h.008v.008H5.25V6ZM7.5 6h.008v.008H7.5V6Zm2.25 0h.008v.008H9.75V6Z"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><path d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z"/><path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></symbol>
+      <symbol id="i-target" viewBox="0 0 24 24"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-4a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0-4a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6.04c-1.6-1.2-3.7-1.8-6-1.8-1 0-1.9.1-2.8.3-.5.1-.9.6-.9 1.1v11.6c0 .7.7 1.2 1.4 1 .8-.2 1.5-.3 2.3-.3 2.3 0 4.4.6 6 1.8m0-13.7c1.6-1.2 3.7-1.8 6-1.8 1 0 1.9.1 2.8.3.5.1.9.6.9 1.1v11.6c0 .7-.7 1.2-1.4 1-.8-.2-1.5-.3-2.3-.3-2.3 0-4.4.6-6 1.8m0-13.7V19.74"/></symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24"><path d="M14.857 17.082a23.848 23.848 0 0 0 5.454-1.31A8.967 8.967 0 0 1 18 9.75V9A6 6 0 0 0 6 9v.75a8.967 8.967 0 0 1-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 0 1-5.714 0m5.714 0a3 3 0 1 1-5.714 0"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M10.5 6h9.75M10.5 6a1.5 1.5 0 1 1-3 0m3 0a1.5 1.5 0 1 0-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-9.75 0h9.75"/></symbol>
+      <symbol id="i-cpu" viewBox="0 0 24 24"><path d="M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 0 0 2.25-2.25V6.75a2.25 2.25 0 0 0-2.25-2.25H6.75A2.25 2.25 0 0 0 4.5 6.75v10.5a2.25 2.25 0 0 0 2.25 2.25Zm.75-12h9v9h-9v-9Z"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 0 1 3 19.875v-6.75ZM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V8.625ZM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V4.125Z"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M3.75 12h16.5m-16.5 3.75h16.5M3.75 19.5h16.5M5.625 4.5h12.75a1.875 1.875 0 0 1 0 3.75H5.625a1.875 1.875 0 0 1 0-3.75Z"/></symbol>
+      <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 6.75V15m6-6v8.25m.503 3.498 4.875-2.437c.381-.19.622-.58.622-1.006V4.82c0-.836-.88-1.38-1.628-1.006l-3.869 1.934c-.317.159-.69.159-1.006 0L9.503 3.252a1.125 1.125 0 0 0-1.006 0L3.622 5.689C3.24 5.88 3 6.27 3 6.695V19.18c0 .836.88 1.38 1.628 1.006l3.869-1.934c.317-.159.69-.159 1.006 0l4.994 2.497c.317.158.69.158 1.006 0Z"/></symbol>
+      <symbol id="i-cube" viewBox="0 0 24 24"><path d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/></symbol>
+      <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M5 19c0-9 5-14 15-15 0 10-5 15-14 15H5Zm-2 2 11-11"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><path d="M12 3v2.25m6.364.386-1.591 1.591M21 12h-2.25m-.386 6.364-1.591-1.591M12 21v-2.25m-6.364-.386 1.591-1.591M3 12h2.25m.386-6.364 1.591 1.591M12 8.25a3.75 3.75 0 1 0 0 7.5 3.75 3.75 0 0 0 0-7.5Z"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21.752 15.002A9.718 9.718 0 0 1 18 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 0 0 3 12c0 5.385 4.365 9.75 9.75 9.75a9.753 9.753 0 0 0 9.002-6.748Z"/></symbol>
+    </svg>
+
     <!-- =================== VIDEO DEMO MODAL =================== -->
     <div class="demo-modal" id="demoModal" role="dialog" aria-modal="true" aria-label="Demo video">
       <div class="demo-modal-inner">
-        <button class="demo-modal-close" id="demoClose" aria-label="Close demo">✕</button>
+        <button class="demo-modal-close" id="demoClose" aria-label="Close demo"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
         <video id="demoVideo" controls preload="none">
           <source src="demo/lemonade-stand-demo.mp4" type="video/mp4" />
         </video>
@@ -1579,16 +1690,16 @@
         <code>lemond</code>. Stock tools, watch the agent think and keep every token on your machine.
       </p>
       <div class="cta-row reveal d3">
-        <a class="btn btn-download" href="https://github.com/siavashdev/lemonade-stand/releases" target="_blank" rel="noopener">⬇ Download</a>
-        <button class="btn btn-demo" id="demoOpen">▶ Watch demo</button>
-        <a class="btn btn-about" href="https://github.com/lemonade-sdk/lemonade" target="_blank" rel="noopener">About Lemonade ↗</a>
+        <a class="btn btn-download" href="https://github.com/siavashdev/lemonade-stand/releases"         target="_blank" rel="noopener"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg> Download</a>
+                <button class="btn btn-demo" id="demoOpen"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg> Watch demo</button>
+                <a class="btn btn-about" href="https://github.com/lemonade-sdk/lemonade" target="_blank" rel="noopener">About Lemonade <svg class="i" aria-hidden="true"><use href="#i-external"/></svg></a>
       </div>
       <div class="stat-row reveal d3">
         <div class="stat"><b>100%</b><span>on-device inference</span></div>
         <div class="stat"><b>9+</b><span>tool servers in the Pantry</span></div>
         <div class="stat"><b>MCP</b><span>stdio &amp; Streamable HTTP</span></div>
       </div>
-      <div class="scrollcue">Scroll to explore ↓</div>
+      <div class="scrollcue"><span>Scroll to explore <svg class="i" aria-hidden="true"><use href="#i-arrow-down"/></svg></span></div>
     </section>
 
     <!-- =================== WHAT IS IT =================== -->
@@ -1605,17 +1716,17 @@
 
       <div class="arch reveal d1">
         <div class="arch-node">
-          <div class="ico">💬</div>
+          <div class="ico"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg></div>
           <b>Renderer (React)</b>
           <span>Chat UI, streams reasoning &amp; tool activity</span>
         </div>
-        <div class="arch-arrow">⇄</div>
+        <div class="arch-arrow"><svg class="i" aria-hidden="true"><use href="#i-arrows"/></svg></div>
         <div class="arch-node">
-          <div class="ico">⚙️</div>
+          <div class="ico"><svg class="i" aria-hidden="true"><use href="#i-cog"/></svg></div>
           <b>Main (Node)</b>
           <span>Agent loop • MCP manager • approvals</span>
         </div>
-        <div class="arch-arrow">⇄</div>
+        <div class="arch-arrow"><svg class="i" aria-hidden="true"><use href="#i-arrows"/></svg></div>
         <div class="arch-node">
           <div class="ico">🍋</div>
           <b>lemond</b>
@@ -1641,9 +1752,9 @@
             reasoning, see which tools it reaches for and read results as they arrive.
           </p>
           <ul class="feature-list">
-            <li><span class="fi">🧠</span><div><b>Reasoning surface</b><span>Live "thinking" for models that support it.</span></div></li>
-            <li><span class="fi">🔧</span><div><b>Inline tool trace</b><span>Every call and result rendered in the stream.</span></div></li>
-            <li><span class="fi">📎</span><div><b>File processing</b><span>Paste or drag-drop files straight into a turn.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-bulb"/></svg></span><div><b>Reasoning surface</b><span>Live "thinking" for models that support it.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-wrench"/></svg></span><div><b>Inline tool trace</b><span>Every call and result rendered in the stream.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-clip"/></svg></span><div><b>File processing</b><span>Paste or drag-drop files straight into a turn.</span></div></li>
           </ul>
         </div>
         <div class="reveal d1">
@@ -1658,14 +1769,14 @@
               <div class="line user"><div class="role">you</div><div class="bubble">Summarize notes.md and save a TODO list next to it.</div></div>
               <div class="reasoning"><b>Reasoning</b><br />I'll read the file first, extract action items, then write todo.md in the same folder.</div>
               <div class="line tool"><span class="tool-label">filesystem → read_file</span><span class="tool-detail">notes.md · 1.2 KB</span></div>
-              <div class="line tool"><span class="tool-label">filesystem → write_file</span><span class="tool-detail">todo.md · created ✓</span></div>
+              <div class="line tool"><span class="tool-label">filesystem → write_file</span><span class="tool-detail">todo.md · created <svg class="i" aria-hidden="true"><use href="#i-check"/></svg></span></div>
               <div class="line"><div class="role">agent</div><div class="bubble">Done! I pulled 3 action items into <b>todo.md</b> right beside your notes. Want me to prioritize them?</div></div>
-              <div class="thinking"><span class="thinking-lemon">🍋</span><span>Squeezing the freshest tokens…</span></div>
+              <div class="thinking"><svg class="thinking-mark" viewBox="13 22 38 34" aria-hidden="true"><path class="awning" d="M17 25H47"/><g><path class="l" pathLength="100" d="M20 31V50H31"/><path class="s" pathLength="100" d="M46 35C46 31 36 31 36 36C36 40 46 40 46 45C46 50 36 50 36 46"/></g></svg><span>Planning the next step</span></div>
             </div>
             <div class="composer">
               <textarea readonly>What do you need help with?</textarea>
-              <button class="mic-btn">🎙️</button>
-              <button class="send-btn">↑</button>
+              <button class="mic-btn" aria-label="Dictate"><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg></button>
+              <button class="send-btn" aria-label="Send"><svg class="i" aria-hidden="true"><use href="#i-arrow-up"/></svg></button>
             </div>
           </div>
         </div>
@@ -1683,10 +1794,10 @@
             add a detail, change the goal, or ask the agent to take a different approach.
           </p>
           <ul class="feature-list">
-            <li><span class="fi">↗</span><div><b>Enter: influence after this step</b><span>Your message joins the queue and the agent adjusts its plan after its current step.</span></div></li>
-            <li><span class="fi">⚡</span><div><b>Ctrl+Enter: interrupt now</b><span>Or use ⌘+Enter on macOS. The unfinished reply is discarded and the agent continues with your message.</span></div></li>
-            <li><span class="fi">🕓</span><div><b>Alt+Enter: queue until done</b><span>Or hold the 🍋 button. The message waits until the agent has finished everything, then runs as a follow-up.</span></div></li>
-            <li><span class="fi">💬</span><div><b>Keep track of pending messages</b><span>They appear as Queued or After done above the box. If the run ends or you press Stop before they're used, the text returns to the box.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-arrow-up-right"/></svg></span><div><b>Enter: influence after this step</b><span>Your message joins the queue and the agent adjusts its plan after its current step.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-bolt"/></svg></span><div><b>Ctrl+Enter: interrupt now</b><span>Or use ⌘+Enter on macOS. The unfinished reply is discarded and the agent continues with your message.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></span><div><b>Alt+Enter: queue until done</b><span>Or hold the send button. The message waits until the agent has finished everything, then runs as a follow-up.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg></span><div><b>Keep track of pending messages</b><span>They appear as Queued or After done above the box. If the run ends or you press Stop before they're used, the text returns to the box.</span></div></li>
           </ul>
         </div>
         <div class="feature-preview reveal d1">
@@ -1695,7 +1806,7 @@
             <div class="transcript">
               <div class="line user"><div class="role">you</div><div class="bubble">Compare the lemonade menus on these two websites.</div></div>
               <div class="line tool"><span class="tool-label">playwright → browser_snapshot</span><span class="tool-detail">reading the first menu</span></div>
-              <div class="thinking"><span class="thinking-lemon">🍋</span><span>Comparing prices and sizes…</span></div>
+              <div class="thinking"><svg class="thinking-mark" viewBox="13 22 38 34" aria-hidden="true"><path class="awning" d="M17 25H47"/><g><path class="l" pathLength="100" d="M20 31V50H31"/><path class="s" pathLength="100" d="M46 35C46 31 36 31 36 36C36 40 46 40 46 45C46 50 36 50 36 46"/></g></svg><span>Comparing prices and sizes…</span></div>
               <div class="reasoning"><b>Queued</b><br />Focus on sugar-free options and put the comparison in a table.</div>
             </div>
             <div class="composer">
@@ -1712,18 +1823,19 @@
       <div class="grid2 rev">
         <div class="copy reveal">
           <span class="eyebrow">Safety by default</span>
-          <h2>Your call: manual or Self-Serve.</h2>
+          <h2>Your call: manual, once per tool, or Self-Serve.</h2>
           <p class="lead">
-            <strong>Manual permissions</strong> is the default: approval cards show the server, tool
+            Each new chat starts in <strong>Manual permissions</strong>: approval cards show the server, tool
             and arguments. Choose <strong>Allow once</strong>, <strong>Always allow</strong> for that
-            tool during the session, or <strong>Deny</strong>. For Self-Serve, open the footer
-            <strong>Permissions</strong> menu and choose <strong>Allow all</strong>.
+            tool in the chat, or <strong>Deny</strong>. The footer <strong>Permissions</strong> menu
+            also offers <strong>Ask once per tool</strong>, which asks the first time a chat uses
+            each Pantry server, and <strong>Allow all</strong> for Self-Serve.
           </p>
           <ul class="feature-list">
-            <li><span class="fi">🛡️</span><div><b>Per-call approval</b><span>Review args before anything touches your machine.</span></div></li>
-            <li><span class="fi">⚡</span><div><b>Self-Serve (Allow all)</b><span>Every tool and sub-tool runs without asking. Open approval and keep-going prompts are accepted when you switch.</span></div></li>
-            <li><span class="fi">🔁</span><div><b>Keep going, stay in control</b><span>Allow all continues past the step limit without a prompt. Stop still halts the run and your permission mode is remembered across chats and restarts.</span></div></li>
-            <li><span class="fi">🫗</span><div><b>Pitchers keep their whitelist</b><span>Scheduled tasks still run only the tools you explicitly allowed for each task.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg></span><div><b>Per-call approval</b><span>Review args before anything touches your machine.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-bolt"/></svg></span><div><b>Self-Serve (Allow all)</b><span>Switching accepts ordinary approval and keep-going prompts in that chat only. Secret files still require approval.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-repeat"/></svg></span><div><b>Keep going, stay in control</b><span>Allow all continues past the step limit without a prompt. Stop still halts the run, and the permission mode resets when the app restarts.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-pitcher"/></svg></span><div><b>Pitchers keep their whitelist</b><span>Scheduled tasks still run only the tools you explicitly allowed for each task.</span></div></li>
           </ul>
           <div class="callout">Only stock servers you trust: tools run with the app's privileges. Allow all removes the approval checks, not the risks.</div>
         </div>
@@ -1736,7 +1848,7 @@
 }</pre>
             <div class="approval-actions">
               <button class="ok">Allow once</button>
-              <button class="always">Always allow</button>
+              <button class="always">Always allow in this chat</button>
               <button class="deny">Deny</button>
             </div>
           </div>
@@ -1760,66 +1872,66 @@
           <h4>Lemonade Gateway <code>lemonade</code></h4>
           <p>Your local <code>lemond</code>'s own tools: chat, omni, images, transcription.</p>
           <div class="toolchips"><span>chat</span><span>omni</span><span>generate_image</span><span>transcribe</span></div>
-          <div style="margin-top:12px"><span class="stock">✓ Stocked</span></div>
+          <div style="margin-top:12px"><span class="stock"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg> Stocked</span></div>
         </div>
         <div class="pantry-card reveal d1">
-          <div class="emoji">📁</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg></div>
           <h4>Filesystem <code>filesystem</code></h4>
           <p>Read &amp; write files under one root folder you choose.</p>
           <div class="toolchips"><span>read_file</span><span>write_file</span><span>edit_file</span><span>search_files</span></div>
-          <div style="margin-top:12px"><span class="stock">＋ Stock it</span></div>
+          <div style="margin-top:12px"><span class="stock"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg> Stock it</span></div>
         </div>
         <div class="pantry-card reveal d2">
-          <div class="emoji">🌐</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg></div>
           <h4>Web Fetch <code>fetch</code></h4>
           <p>Fetch a URL and convert the page to clean markdown.</p>
           <div class="toolchips"><span>fetch</span></div>
-          <div style="margin-top:12px"><span class="stock">＋ Stock it</span></div>
+          <div style="margin-top:12px"><span class="stock"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg> Stock it</span></div>
         </div>
         <div class="pantry-card reveal">
-          <div class="emoji">🔀</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-branch"/></svg></div>
           <h4>Git <code>git</code></h4>
           <p>Status, diffs, log and commits on a local repo.</p>
           <div class="toolchips"><span>git_status</span><span>git_diff</span><span>git_log</span><span>git_commit</span></div>
-          <div style="margin-top:12px"><span class="stock">＋ Stock it</span></div>
+          <div style="margin-top:12px"><span class="stock"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg> Stock it</span></div>
         </div>
         <div class="pantry-card reveal d1">
-          <div class="emoji">🧠</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-bulb"/></svg></div>
           <h4>Memory <code>memory</code></h4>
           <p>A persistent knowledge graph the agent recalls across restarts.</p>
           <div class="toolchips"><span>create_entities</span><span>search_nodes</span><span>read_graph</span></div>
-          <div style="margin-top:12px"><span class="stock">＋ Stock it</span></div>
+          <div style="margin-top:12px"><span class="stock"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg> Stock it</span></div>
         </div>
         <div class="pantry-card reveal d2">
-          <div class="emoji">⏰</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></div>
           <h4>Time <code>time</code></h4>
           <p>Current time plus timezone conversions.</p>
           <div class="toolchips"><span>get_current_time</span><span>convert_time</span></div>
-          <div style="margin-top:12px"><span class="stock">＋ Stock it</span></div>
+          <div style="margin-top:12px"><span class="stock"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg> Stock it</span></div>
         </div>
         <div class="pantry-card reveal">
-          <div class="emoji">🗃️</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-database"/></svg></div>
           <h4>SQLite <code>sqlite</code></h4>
           <p>Query and modify a local SQLite database file.</p>
           <div class="toolchips"><span>read_query</span><span>write_query</span><span>list_tables</span></div>
-          <div style="margin-top:12px"><span class="stock">＋ Stock it</span></div>
+          <div style="margin-top:12px"><span class="stock"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg> Stock it</span></div>
         </div>
         <div class="pantry-card reveal d1">
-          <div class="emoji">📄</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-document"/></svg></div>
           <h4>Word Documents <code>word</code></h4>
           <p>Turn the agent's Markdown into a Word (.docx) document.</p>
           <div class="toolchips"><span>convert_markdown_to_word</span></div>
-          <div style="margin-top:12px"><span class="stock">＋ Stock it</span></div>
+          <div style="margin-top:12px"><span class="stock"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg> Stock it</span></div>
         </div>
         <div class="pantry-card reveal d2">
-          <div class="emoji">🎭</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-window"/></svg></div>
           <h4>Playwright Browser <code>playwright</code></h4>
           <p>Open pages, click, type, read snapshots and take screenshots in a real browser.</p>
           <div class="toolchips"><span>browser_navigate</span><span>browser_click</span><span>browser_snapshot</span><span>browser_take_screenshot</span></div>
-          <div style="margin-top:12px"><a class="stock" href="#s-playwright">Explore browser settings ↓</a></div>
+          <div style="margin-top:12px"><a class="stock" href="#s-playwright">Explore browser settings <svg class="i" aria-hidden="true"><use href="#i-arrow-down"/></svg></a></div>
         </div>
         <div class="pantry-card reveal d2" style="grid-column:1/-1;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;border-style:dashed">
-          <div class="emoji">➕</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></div>
           <h4 style="justify-content:center">Bring your own</h4>
           <p>Any stdio or Streamable-HTTP MCP server works. Add it to <code>servers.json</code>.</p>
         </div>
@@ -1838,9 +1950,9 @@
             to give it those tools.
           </p>
           <ul class="feature-list">
-            <li><span class="fi">🌐</span><div><b>Use a browser on your machine</b><span>Choose Google Chrome, Microsoft Edge, or Playwright Chromium. Edge is the default on Windows; Chrome elsewhere.</span></div></li>
-            <li><span class="fi">🔒</span><div><b>Private session by default</b><span>An in-memory profile keeps your own browser profile untouched. Cookies and sign-ins disappear when the tool restarts; turn private mode off to keep them.</span></div></li>
-            <li><span class="fi">👀</span><div><b>Watch it work, or run headless</b><span>A visible browser window opens by default. Change Browser, Private session, or Run headless on the Pantry card, then click Apply settings to restart the tool.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg></span><div><b>Use a browser on your machine</b><span>Choose Google Chrome, Microsoft Edge, or Playwright Chromium. Edge is the default on Windows; Chrome elsewhere.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg></span><div><b>Private session by default</b><span>An in-memory profile keeps your own browser profile untouched. Cookies and sign-ins disappear when the tool restarts; turn private mode off to keep them.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg></span><div><b>Watch it work, or run headless</b><span>A visible browser window opens by default. Change Browser, Private session, or Run headless on the Pantry card, then click Apply settings to restart the tool.</span></div></li>
           </ul>
         </div>
         <div class="feature-preview reveal d1">
@@ -1881,9 +1993,9 @@
             .md files. Export, pause, or delete recipes any time.
           </p>
           <ul class="feature-list">
-            <li><span class="fi">📖</span><div><b>Loaded only when needed</b><span>The agent sees enabled recipes' names and descriptions, then loads the full instructions when a task matches. Look for recipe → name in the chat.</span></div></li>
-            <li><span class="fi">📎</span><div><b>Attach a recipe yourself</b><span>Use the book button beside the message box to include instructions in your next message, especially with smaller models.</span></div></li>
-            <li><span class="fi">🫗</span><div><b>Repeat it with a Pitcher</b><span>Select recipes in a scheduled task so every run follows the same procedure. Recipes guide the agent; they don't bypass tool permissions.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg></span><div><b>Loaded only when needed</b><span>The agent sees enabled recipes' names and descriptions, then loads the full instructions when a task matches. Look for recipe → name in the chat.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-clip"/></svg></span><div><b>Attach a recipe yourself</b><span>Use the book button beside the message box to include instructions in your next message, especially with smaller models.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-pitcher"/></svg></span><div><b>Repeat it with a Pitcher</b><span>Select recipes in a scheduled task so every run follows the same procedure. Recipes guide the agent; they don't bypass tool permissions.</span></div></li>
           </ul>
         </div>
         <div class="feature-preview reveal d1">
@@ -1924,10 +2036,10 @@
             markup is sanitized before it renders.
           </p>
           <ul class="feature-list">
-            <li><span class="fi">🖊️</span><div><b><code>show_napkin</code></b><span>Non-blocking, display any artifact type.</span></div></li>
-            <li><span class="fi">❓</span><div><b><code>ask_napkin</code></b><span>Blocking multiple-choice clarifications as buttons.</span></div></li>
-            <li><span class="fi">📌</span><div><b>Reopenable chips</b><span>Napkins persist in the transcript &amp; restore with a saved chat.</span></div></li>
-            <li><span class="fi">📂</span><div><b>Open folder</b><span>Jump straight to files the agent wrote to disk.</span></div></li>
+            <li><span class="fi" aria-hidden="true"><svg class="i"><use href="#i-document-plus"/></svg></span><div><b><code>show_napkin</code></b><span>Non-blocking, display any artifact type.</span></div></li>
+            <li><span class="fi" aria-hidden="true"><svg class="i"><use href="#i-question"/></svg></span><div><b><code>ask_napkin</code></b><span>Blocking multiple-choice clarifications as buttons.</span></div></li>
+            <li><span class="fi" aria-hidden="true"><svg class="i"><use href="#i-document"/></svg></span><div><b>Reopenable chips</b><span>Napkins persist in the transcript &amp; restore with a saved chat.</span></div></li>
+            <li><span class="fi" aria-hidden="true"><svg class="i"><use href="#i-folder-open"/></svg></span><div><b>Open folder</b><span>Jump straight to files the agent wrote to disk.</span></div></li>
           </ul>
         </div>
         <div class="reveal d1">
@@ -1945,12 +2057,12 @@
               <div class="ask-choices">
                 <div style="font-size:12px;color:var(--muted)">ask_napkin · Which theme should the sign use?</div>
                 <button>🍋 Classic Amber</button>
-                <button>🌿 Mint Stand</button>
+                <button><svg class="i" aria-hidden="true"><use href="#i-leaf"/></svg> Mint Stand</button>
               </div>
               <div class="napkin-chips">
-                <span class="napkin-chip">🖊️ pricing.py <span class="kind">code</span></span>
-                <span class="napkin-chip">📊 flow <span class="kind">mermaid</span></span>
-                <span class="napkin-chip">🖼️ sign <span class="kind">image</span></span>
+                <span class="napkin-chip"><svg class="i" aria-hidden="true"><use href="#i-document"/></svg> pricing.py <span class="kind">code</span></span>
+                <span class="napkin-chip"><svg class="i" aria-hidden="true"><use href="#i-document"/></svg> flow <span class="kind">mermaid</span></span>
+                <span class="napkin-chip"><svg class="i" aria-hidden="true"><use href="#i-document"/></svg> sign <span class="kind">image</span></span>
               </div>
             </div>
           </div>
@@ -1970,30 +2082,30 @@
       </div>
       <div style="margin-top:6px">
         <div class="pitcher-row reveal">
-          <div class="pitcher-icon">🫗</div>
+          <div class="pitcher-icon"><svg class="i" aria-hidden="true"><use href="#i-pitcher"/></svg></div>
           <div class="meta"><b>Morning stand report</b><span>Summarize overnight sales from the SQLite DB → Napkin</span></div>
           <span class="trigger-tag">Daily · 08:00</span>
           <div class="switch"></div>
         </div>
         <div class="pitcher-row reveal d1">
-          <div class="pitcher-icon">🫗</div>
+          <div class="pitcher-icon"><svg class="i" aria-hidden="true"><use href="#i-pitcher"/></svg></div>
           <div class="meta"><b>Fetch competitor prices</b><span>Fetch two pages, compare, save as a conversation</span></div>
           <span class="trigger-tag">On open</span>
           <div class="switch"></div>
         </div>
         <div class="pitcher-row reveal d2">
-          <div class="pitcher-icon">🫗</div>
+          <div class="pitcher-icon"><svg class="i" aria-hidden="true"><use href="#i-pitcher"/></svg></div>
           <div class="meta"><b>Weekly inventory memo</b><span>Currently paused</span></div>
           <span class="trigger-tag">Fridays · 18:00</span>
           <div class="switch off"></div>
         </div>
       </div>
       <ul class="feature-list reveal d2" style="grid-template-columns:1fr 1fr;display:grid">
-        <li><span class="fi">🎯</span><div><b>Tool whitelist</b><span>Only allowed tools auto-run during a pour.</span></div></li>
-        <li><span class="fi">📖</span><div><b>Recipes on every run</b><span>Attach saved procedures for consistent, repeatable results.</span></div></li>
-        <li><span class="fi">🔁</span><div><b>Bounded retry</b><span>Flaky tool call? A pour retries once.</span></div></li>
-        <li><span class="fi">🔔</span><div><b>Desktop notifications</b><span>Pinged when results are ready &amp; unfocused.</span></div></li>
-        <li><span class="fi">⏳</span><div><b>Catch-up on launch</b><span>Missed scheduled runs fire when you reopen.</span></div></li>
+        <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-target"/></svg></span><div><b>Tool whitelist</b><span>Only allowed tools auto-run during a pour.</span></div></li>
+        <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg></span><div><b>Recipes on every run</b><span>Attach saved procedures for consistent, repeatable results.</span></div></li>
+        <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-repeat"/></svg></span><div><b>Bounded retry</b><span>Flaky tool call? A pour retries once.</span></div></li>
+        <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg></span><div><b>Desktop notifications</b><span>Pinged when results are ready &amp; unfocused.</span></div></li>
+        <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></span><div><b>Catch-up on launch</b><span>Missed scheduled runs fire when you reopen.</span></div></li>
       </ul>
     </section>
 
@@ -2008,20 +2120,20 @@
             endpoint. Flip the speaker on and the agent reads its replies aloud with text-to-speech.
           </p>
           <ul class="feature-list">
-            <li><span class="fi">🎙️</span><div><b>Speech to text</b><span>Recorded audio re-encoded to 16 kHz mono WAV on device.</span></div></li>
-            <li><span class="fi">🔊</span><div><b>Spoken replies</b><span>Toggle TTS from the top bar or footer.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg></span><div><b>Speech to text</b><span>Recorded audio re-encoded to 16 kHz mono WAV on device.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-speaker"/></svg></span><div><b>Spoken replies</b><span>Toggle TTS from the top bar or footer.</span></div></li>
           </ul>
         </div>
         <div class="reveal d1">
           <div class="window">
             <div class="composer" style="border-top:none">
               <textarea readonly>Listening… click the mic again to stop</textarea>
-              <button class="mic-btn" style="border-color:var(--accent);color:var(--accent)">🎙️</button>
-              <button class="send-btn">↑</button>
+              <button class="mic-btn" style="border-color:var(--accent);color:var(--accent)" aria-label="Stop dictating"><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg></button>
+              <button class="send-btn" aria-label="Send"><svg class="i" aria-hidden="true"><use href="#i-arrow-up"/></svg></button>
             </div>
             <div class="transcript">
               <div class="line user"><div class="role">you · spoken</div><div class="bubble">What time do we open on Saturday?</div></div>
-              <div class="line"><div class="role">agent · 🔊 speaking</div><div class="bubble">The Sour Spot opens at 9 AM on Saturdays. Want me to set a reminder?</div></div>
+              <div class="line"><div class="role">agent · <svg class="i" aria-hidden="true"><use href="#i-speaker"/></svg> speaking</div><div class="bubble">The Sour Spot opens at 9 AM on Saturdays. Want me to set a reminder?</div></div>
             </div>
           </div>
         </div>
@@ -2039,19 +2151,19 @@
             model search. A live context-usage donut breaks down exactly where your window is going.
           </p>
           <ul class="feature-list">
-            <li><span class="fi">⬇️</span><div><b>Download &amp; uninstall</b><span>Manage models right from Lemonade Stand.</span></div></li>
-            <li><span class="fi">🔎</span><div><b>Model search</b><span>Filter the catalog as you type.</span></div></li>
-            <li><span class="fi">🧮</span><div><b>Editable context size</b><span>Set the window; watch the breakdown update.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg></span><div><b>Download &amp; uninstall</b><span>Manage models right from Lemonade Stand.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg></span><div><b>Model search</b><span>Filter the catalog as you type.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg></span><div><b>Editable context size</b><span>Set the window; watch the breakdown update.</span></div></li>
           </ul>
         </div>
         <div class="reveal d1">
           <input class="model-search" value="qwen" readonly />
           <div class="model-row">
-            <span class="cpu">🖥️</span><span class="name">Qwen2.5-7B-Instruct</span><span class="badge on">● loaded</span>
+            <span class="cpu"><svg class="i" aria-hidden="true"><use href="#i-cpu"/></svg></span><span class="name">Qwen2.5-7B-Instruct</span><span class="badge on">● loaded</span>
           </div>
           <div class="model-row">
-            <span class="cpu">🖥️</span><span class="name">Qwen2.5-Coder-3B</span>
-            <div class="dl-bar"><i style="width:62%"></i></div><span class="badge">↓ 62%</span>
+            <span class="cpu"><svg class="i" aria-hidden="true"><use href="#i-cpu"/></svg></span><span class="name">Qwen2.5-Coder-3B</span>
+            <div class="dl-bar"><i style="width:62%"></i></div><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg> 62%</span>
           </div>
           <div style="margin-top:22px" class="usage-pop">
             <div class="usage-top">
@@ -2086,10 +2198,10 @@
             full picture of your Lemonade server.
           </p>
           <ul class="feature-list">
-            <li><span class="fi">⚡</span><div><b>Inference</b><span>Generating or Idle, active requests, tokens per second, last-request speed, time to first token, prompt and cached tokens and totals.</span></div></li>
-            <li><span class="fi">📊</span><div><b>System graphs</b><span>CPU, memory, GPU, GPU memory and NPU usage, with three minutes of history. Unsupported readings show n/a.</span></div></li>
-            <li><span class="fi">🧾</span><div><b>Recent requests</b><span>See completed requests with their speed, time to first token and token counts.</span></div></li>
-            <li><span class="fi">↗</span><div><b>Pop it out beside your chat</b><span>Use the pop-out button or drag Monitoring past the app's edge to open a separate window that follows the app's theme.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-bolt"/></svg></span><div><b>Inference</b><span>Generating or Idle, active requests, tokens per second, last-request speed, time to first token, prompt and cached tokens and totals.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-chart"/></svg></span><div><b>System graphs</b><span>CPU, memory, GPU, GPU memory and NPU usage, with three minutes of history. Unsupported readings show n/a.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg></span><div><b>Recent requests</b><span>See completed requests with their speed, time to first token and token counts.</span></div></li>
+            <li><span class="fi"><svg class="i" aria-hidden="true"><use href="#i-external"/></svg></span><div><b>Pop it out beside your chat</b><span>Use the pop-out button or drag Monitoring past the app's edge to open a separate window that follows the app's theme.</span></div></li>
           </ul>
           <p class="preview-note">
             Updates about once a second while the app is visible; pauses when hidden or minimized.
@@ -2141,22 +2253,22 @@
       </div>
       <div class="pantry-grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">
         <div class="pantry-card reveal">
-          <div class="emoji">🗂️</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></div>
           <h4>Conversation history</h4>
           <p>Every session saves automatically. Reopen any past chat and pick up right where you left off.</p>
         </div>
         <div class="pantry-card reveal d1">
-          <div class="emoji">🗺️</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-map"/></svg></div>
           <h4>Plan bar</h4>
           <p>When the agent plans multi-step work, a collapsible progress bar tracks each step to done.</p>
         </div>
         <div class="pantry-card reveal d2">
-          <div class="emoji">🗃️</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-cpu"/></svg></div>
           <h4>Model Management</h4>
           <p>Manage your models directly from the app, including downloading, loading and uninstalling them.</p>
         </div>
         <div class="pantry-card reveal">
-          <div class="emoji">📦</div>
+          <div class="emoji"><svg class="i" aria-hidden="true"><use href="#i-cube"/></svg></div>
           <h4>Bundled runtimes</h4>
           <p>Ships a bundled <code>uv</code> and a Node resolver so many MCP servers work without extra installs.</p>
         </div>
@@ -2179,7 +2291,7 @@
           data and your tokens never leave the machine.
         </p>
         <div class="cta-row">
-          <a class="btn" href="#s-hero">Back to top ↑</a>
+          <a class="btn" href="#s-hero">Back to top <svg class="i" aria-hidden="true"><use href="#i-arrow-up"/></svg></a>
         </div>
       </div>
     </section>
@@ -2228,7 +2340,8 @@
       const toggle = document.getElementById('themeToggle');
       if (toggle) {
         const applyThemeIcon = () => {
-          toggle.textContent = root.getAttribute('data-theme') === 'light' ? '☀️' : '🌙';
+          const name = root.getAttribute('data-theme') === 'light' ? 'sun' : 'moon';
+          toggle.innerHTML = `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
         };
         toggle.addEventListener('click', () => {
           const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';

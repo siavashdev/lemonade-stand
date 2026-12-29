@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { ModelInfo } from '@shared/types'
-import { groupModels } from '../src/renderer/model-list'
+import type { DownloadJob, ModelInfo } from '@shared/types'
+import { groupModels, splitDownloading } from '../src/renderer/model-list'
 
 function model(id: string, overrides: Partial<ModelInfo> = {}): ModelInfo {
   return {
@@ -32,6 +32,25 @@ describe('groupModels', () => {
     expect(models.map((m) => m.id)).toEqual([
       'normal', 'loaded-audio', 'loaded-chat', 'other-audio', 'recommended'
     ])
+  })
+
+  it('pulls out running and paused downloads, but not finished or failed ones', () => {
+    const job = (status: DownloadJob['status']): DownloadJob => ({
+      id: status,
+      modelName: status,
+      status,
+      running: status === 'downloading',
+      percent: 0,
+      bytesDownloaded: 0,
+      bytesTotal: 0,
+      complete: status === 'completed'
+    })
+    const statuses = ['completed', 'downloading', 'error', 'paused', 'cancelled'] as const
+    const models = statuses.map((status) => model(status, { downloaded: false }))
+    const downloads = Object.fromEntries(statuses.map((status) => [status, job(status)]))
+    const split = splitDownloading(models, downloads)
+    expect(split.downloading.map((m) => m.id)).toEqual(['downloading', 'paused'])
+    expect(split.rest.map((m) => m.id)).toEqual(['completed', 'error', 'cancelled'])
   })
 
   it('moves models between groups as their loaded state changes', () => {

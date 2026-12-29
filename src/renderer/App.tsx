@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { JSX, UIEvent } from 'react'
 import type {
+  AgentMode,
   AgentTool,
   ApprovalDecision,
   CatalogEntry,
@@ -17,17 +18,21 @@ import type {
   NapkinChoice,
   NapkinKind,
   OptionValues,
+  PermissionMode,
   Pitcher,
   PitcherEvent,
   PitcherTrigger,
   PlanStep,
   Recipe,
+  RunMode,
+  SavedPlan,
   SessionSummary,
   ServerActivity,
   TranscriptEntry
 } from '@shared/types'
 import { DAY_NAMES, describeTrigger as describeTriggerLabel } from '@shared/schedule'
-import { CONTINUABLE_REASONS, CONTINUE_MESSAGE } from '@shared/end-reasons'
+import { CONTINUABLE_REASONS, CONTINUE_MESSAGE, RUN_PLAN_MESSAGE } from '@shared/end-reasons'
+import { LocalHelp } from './LocalHelp'
 import {
   buildRecipeAppendix,
   estimateRecipeTokens,
@@ -40,21 +45,39 @@ import {
 } from '@shared/recipes'
 import {
   ArchiveBoxIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
   ArrowDownTrayIcon,
+  PopOutIcon,
   BookOpenIcon,
+  BoltIcon,
+  CompassIcon,
   ClockIcon,
   CpuChipIcon,
+  CheckIcon,
+  ChecklistIcon,
+  ChevronRightIcon,
+  InformationCircleIcon,
+  PlusIcon,
+  StarIcon,
+  XMarkIcon,
   DocumentTextIcon,
   DocumentPlusIcon,
   ChartBarIcon,
   ChevronUpIcon,
   ExclamationTriangleIcon,
+  FolderOpenIcon,
   LightBulbIcon,
   MicrophoneIcon,
   MoonIcon,
+  PaperClipIcon,
+  PauseIcon,
   PitcherIcon,
+  MonogramIcon,
+  PlayIcon,
   ServerIcon,
   ShieldCheckIcon,
+  ShieldExclamationIcon,
   SpeakerWaveIcon,
   SpeakerXMarkIcon,
   StopIcon,
@@ -65,7 +88,8 @@ import {
 import { LogViewer } from './LogViewer'
 import { MonitorPanel } from './MonitorPanel'
 import { MonitorPill } from './MonitorPill'
-import { groupModels } from './model-list'
+import { followsOutput } from './follow-output'
+import { groupModels, isDownloadInFlight, splitDownloading } from './model-list'
 import {
   initSessions,
   otherSessions,
@@ -84,7 +108,64 @@ import DOMPurify from 'dompurify'
 // TranscriptEntry so a conversation can be saved and restored verbatim.
 type Entry = TranscriptEntry
 
-type PermissionMode = 'manual' | 'allow-all'
+// The footer's Permissions menu, from the mode that asks most to the one that
+// never does. `tone` is the CSS class that colours it.
+const PERMISSION_MODES: {
+  mode: PermissionMode
+  name: string
+  /** Used on the footer button in smaller windows. */
+  shortName: string
+  description: string
+  tone: '' | 'caution' | 'danger'
+  Icon: typeof ShieldCheckIcon
+}[] = [
+  {
+    mode: 'manual',
+    name: 'Manual permissions',
+    shortName: 'Manual',
+    description: 'Asks when approval settings don’t apply',
+    tone: '',
+    Icon: ShieldCheckIcon
+  },
+  {
+    mode: 'ask-per-tool',
+    name: 'Ask once per tool',
+    shortName: 'Ask once',
+    description: 'Asks the first time a chat uses each Pantry tool',
+    tone: 'caution',
+    Icon: ShieldExclamationIcon
+  },
+  {
+    mode: 'allow-all',
+    name: 'Allow all',
+    shortName: 'Allow all',
+    description: 'Skips tool approvals and keep-going prompts',
+    tone: 'danger',
+    Icon: ExclamationTriangleIcon
+  }
+]
+
+// How far the agent goes on its own in the chat on screen.
+const AGENT_MODES: { mode: AgentMode; name: string; description: string; Icon: typeof CompassIcon }[] = [
+  {
+    mode: 'check-in',
+    name: 'Check in',
+    description: 'Does the task. If you send a message mid-task, answers and waits',
+    Icon: CompassIcon
+  },
+  {
+    mode: 'plan',
+    name: 'Plan first',
+    description: 'Changes nothing until you approve a plan',
+    Icon: ChecklistIcon
+  },
+  {
+    mode: 'hands-free',
+    name: 'Hands-free',
+    description: 'Answers your messages and carries on by itself',
+    Icon: BoltIcon
+  }
+]
 
 // How long the influence lemon must be held to reveal its extra options.
 const QUEUE_HOLD_MS = 400
@@ -114,9 +195,17 @@ type Panel =
   | 'menu'
   | 'loaded'
   | 'permissions'
+  | 'mode'
   | 'serverlogs'
   | 'applogs'
   | 'monitor'
+  | 'help'
+
+const EXAMPLE_TASKS = [
+  { Icon: LightBulbIcon, label: 'Explain a topic', prompt: 'Explain a topic in plain language' },
+  { Icon: DocumentTextIcon, label: 'Draft a checklist', prompt: 'Help me draft a checklist' },
+  { Icon: FolderOpenIcon, label: 'List my files', prompt: 'List files in my configured folder' }
+]
 
 // Convert base64 audio from lemond's TTS into a playable object URL. Rejects
 // (rather than swallowing) so callers can surface a playback failure instead of
@@ -360,6 +449,9 @@ export function App(): JSX.Element {
     history,
     busy,
     plan,
+    mode,
+    permissionMode,
+    planApproval,
     napkin,
     napkinChoice,
     pitcherProposal,
@@ -375,6 +467,7 @@ export function App(): JSX.Element {
   // item dragged from disk also carries its absolute path so the agent's
   // filesystem tools can open it.
   const input = active.draft.input
+  const recalling = active.draft.recalledEntryIndex !== undefined
   const attachments = active.draft.attachments
   const attachedRecipeIds = active.draft.recipeIds
   // Change one session. Anything that runs after an `await` must pass the id of
@@ -386,7 +479,11 @@ export function App(): JSX.Element {
   const setInput = (value: string | ((prev: string) => string), id: string = sessionId): void =>
     patchSession(id, (s) => ({
       ...s,
-      draft: { ...s.draft, input: typeof value === 'function' ? value(s.draft.input) : value }
+      draft: {
+        ...s.draft,
+        input: typeof value === 'function' ? value(s.draft.input) : value,
+        recalledEntryIndex: undefined
+      }
     }))
   const setAttachments = (
     update: (prev: MessageAttachment[]) => MessageAttachment[],
@@ -417,14 +514,8 @@ export function App(): JSX.Element {
   // True while a synthesized reply is actively playing, so the UI can offer a
   // stop control (spoken replies are otherwise unstoppable once started).
   const [speaking, setSpeaking] = useState(false)
-  // Permission mode picked in the footer. 'manual' keeps the default
-  // (env/settings.json) approval behavior; 'allow-all' runs every tool and
-  // sub-tool without prompting. The choice persists across conversations and
-  // restarts, and is pushed to the main process on startup and on every change.
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>(() =>
-    localStorage.getItem('permissionMode') === 'allow-all' ? 'allow-all' : 'manual'
-  )
-  const allowAll = permissionMode === 'allow-all'
+  const permission = PERMISSION_MODES.find((m) => m.mode === permissionMode)!
+  const agentMode = AGENT_MODES.find((m) => m.mode === mode)!
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   // Whether the sticky plan bar is expanded to show the full checklist.
@@ -442,6 +533,30 @@ export function App(): JSX.Element {
   // panel replaces whatever was showing, so clicking a second control always
   // dismisses the first , no stacking of windows on top of each other.
   const [activePanel, setActivePanel] = useState<Panel | null>(null)
+  const [textSize, setTextSize] = useState(() => {
+    const saved = Number(localStorage.getItem('chatTextSize'))
+    return saved === 18 || saved === 20 ? saved : 16
+  })
+  const [reducedMotion, setReducedMotion] = useState(() => localStorage.getItem('reduceMotion') === 'true')
+  const [updateChecks, setUpdateChecks] = useState(() => localStorage.getItem('releaseChecks') === 'true')
+  const [releaseStatus, setReleaseStatus] = useState<{ update?: string; error?: string }>({})
+  useEffect(() => {
+    document.documentElement.toggleAttribute('data-reduce-motion', reducedMotion)
+    localStorage.setItem('reduceMotion', String(reducedMotion))
+  }, [reducedMotion])
+  useEffect(() => {
+    localStorage.setItem('chatTextSize', String(textSize))
+  }, [textSize])
+  useEffect(() => {
+    localStorage.setItem('releaseChecks', String(updateChecks))
+    setReleaseStatus({})
+    if (!updateChecks) return
+    let active = true
+    window.api.checkForRelease()
+      .then((update) => { if (active && update) setReleaseStatus({ update }) })
+      .catch((error) => { if (active) setReleaseStatus({ error: String(error) }) })
+    return () => { active = false }
+  }, [updateChecks])
   const togglePanel = (p: Panel): void => setActivePanel((cur) => (cur === p ? null : p))
   const closePanel = (): void => setActivePanel(null)
   // Open Monitoring: bring the detached window forward if the user already
@@ -464,6 +579,7 @@ export function App(): JSX.Element {
   const connectionPanelRef = useRef<HTMLDivElement>(null)
   const modelsControlPanelRef = useRef<HTMLDivElement>(null)
   const permissionsPanelRef = useRef<HTMLDivElement>(null)
+  const modePanelRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const refByPanel: Partial<Record<Panel, React.RefObject<HTMLDivElement | null>>> = {
       menu: menuPanelRef,
@@ -472,7 +588,8 @@ export function App(): JSX.Element {
       usage: usagePanelRef,
       connection: connectionPanelRef,
       loaded: modelsControlPanelRef,
-      permissions: permissionsPanelRef
+      permissions: permissionsPanelRef,
+      mode: modePanelRef
     }
     const ref = activePanel ? refByPanel[activePanel] : undefined
     if (!ref) return
@@ -503,6 +620,7 @@ export function App(): JSX.Element {
   // Saved conversations on disk, backing the History panel. The ones open in this
   // window (the store above) are the live truth for those sessions.
   const [sessions, setSessions] = useState<SessionSummary[]>([])
+  const [historyError, setHistoryError] = useState<string | null>(null)
   const [pitchers, setPitchers] = useState<Pitcher[]>([])
   // Saved recipes (SKILL.md-style procedures). The enabled ones are offered in
   // the composer's picker so the user can attach one to the next message.
@@ -558,9 +676,8 @@ export function App(): JSX.Element {
   // pitcher_started / pitcher_finished events. Backs the sticky "pouring…" bar
   // shown above the composer, each row with its own Stop button.
   const [runningPitchers, setRunningPitchers] = useState<string[]>([])
-  // The revision of each session last written to disk (see persist), so a session
-  // is saved only when something worth saving changed. A session loaded from disk
-  // is recorded as saved, so merely viewing an old chat doesn't bump its timestamp.
+  // The revision last sent to disk, so an unsuccessful autosave doesn't loop.
+  // A session loaded from disk already counts as saved.
   const savedRevisionRef = useRef<Record<string, number>>({})
   // The history length each session's title was last requested for, so a failed
   // suggestion is retried only once the conversation has moved on.
@@ -574,7 +691,14 @@ export function App(): JSX.Element {
     activeIdRef.current = sessionId
   }, [sessionId])
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const historySearchRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  // Whether the transcript follows new output; off while the user reads further up.
+  // The ref is what scrolling acts on; the state only shows the jump button.
+  const followRef = useRef(true)
+  const [following, setFollowing] = useState(true)
+  const lastScrollTopRef = useRef(0)
+  const shownSessionRef = useRef(sessionId)
   // Active microphone recorder and the audio chunks it has produced so far.
   // Held in refs (not state) so the MediaRecorder callbacks always see the
   // latest values without re-rendering on every chunk.
@@ -752,7 +876,9 @@ export function App(): JSX.Element {
 
   // Reload the saved-conversation list backing the history sidebar.
   function refreshSessions(): void {
-    window.api.listSessions().then(setSessions).catch(() => setSessions([]))
+    window.api.listSessions().then(setSessions).catch((err) => {
+      setHistoryError(`Could not list saved conversations: ${String(err)}`)
+    })
   }
 
   // Reload the configured Pitchers (scheduled tasks) backing the Pitchers panel.
@@ -785,16 +911,31 @@ export function App(): JSX.Element {
     savedRevisionRef.current[s.id] = s.revision
     window.api
       .saveSession(toStoredSession(s, context?.model))
-      .then(setSessions)
-      .catch(() => {})
+      .then((list) => {
+        setSessions(list)
+        if (savedRevisionRef.current[s.id] === s.revision) {
+          patchSession(s.id, (current) =>
+            current.saveError ? { ...current, saveError: undefined } : current
+          )
+        }
+      })
+      .catch((err) => {
+        console.error('[history] could not save conversation:', err)
+        if (savedRevisionRef.current[s.id] === s.revision) {
+          patchSession(s.id, (current) => ({ ...current, saveError: String(err) }))
+        }
+      })
   }
 
   // Start another conversation. The one on screen is left exactly as it is, still
   // running if a turn is in flight: sessions never stop or clear each other.
   function newSession(): void {
     openRequestRef.current++
-    // A blank session is already on screen; reuse it.
+    // Reuse a blank session (including its draft), but start in Manual.
     if (entries.length === 0 && history.length === 0 && !busy) {
+      if (permissionMode !== 'manual') {
+        patchSession(sessionId, (s) => ({ ...s, permissionMode: 'manual' }))
+      }
       requestAnimationFrame(() => inputRef.current?.focus())
       return
     }
@@ -811,6 +952,7 @@ export function App(): JSX.Element {
   // stays where it is, running if a turn is in flight.
   function openSession(id: string): void {
     const request = ++openRequestRef.current
+    setHistoryError(null)
     if (id === sessionId) {
       closePanel()
       return
@@ -825,28 +967,42 @@ export function App(): JSX.Element {
       .loadSession(id)
       .then((session) => {
         // Ignore a slow load once the user has chosen something else.
-        if (!session || request !== openRequestRef.current) return
+        if (request !== openRequestRef.current) return
+        if (!session) {
+          setHistoryError('Could not open the saved conversation. It may be damaged or missing.')
+          refreshSessions()
+          return
+        }
         savedRevisionRef.current[session.id] = 0
         dispatch({ type: 'open', session })
         closePanel()
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (request === openRequestRef.current) {
+          setHistoryError(`Could not open the conversation: ${String(err)}`)
+        }
+      })
   }
 
   // Delete a saved conversation. A session open here goes with it, and its turn is
   // stopped first so it can't keep working for a conversation that no longer
   // exists. If it's the one on screen, a fresh one takes its place.
   function removeSession(id: string): void {
+    setHistoryError(null)
     if (store.byId[id]?.busy) window.api.cancelMessage(id)
     delete savedRevisionRef.current[id]
     delete titleRequestedRef.current[id]
     dispatch({ type: 'remove', sessionId: id, fallbackId: crypto.randomUUID() })
-    window.api.deleteSession(id).then(setSessions).catch(() => {})
+    window.api.deleteSession(id).then(setSessions).catch((err) => {
+      setHistoryError(`Could not delete the conversation: ${String(err)}`)
+      refreshSessions()
+    })
   }
 
   // Wipe all saved conversations and reset to a fresh, empty session. Every
   // running turn is stopped, since the sessions they belong to are going away.
   function clearHistory(): void {
+    setHistoryError(null)
     for (const s of Object.values(store.byId)) {
       if (s.busy) window.api.cancelMessage(s.id)
     }
@@ -855,7 +1011,10 @@ export function App(): JSX.Element {
     openRequestRef.current++
     dispatch({ type: 'reset', sessionId: crypto.randomUUID() })
     setPlanExpanded(false)
-    window.api.clearSessions().then(setSessions).catch(() => {})
+    window.api.clearSessions().then(setSessions).catch((err) => {
+      setHistoryError(`Could not clear History: ${String(err)}`)
+      refreshSessions()
+    })
   }
 
   useEffect(() => {
@@ -1089,9 +1248,45 @@ export function App(): JSX.Element {
     }
   }
 
+  // A layout effect, so the scroll lands before any scroll event can see the
+  // taller content and mistake it for the user having moved away.
+  useLayoutEffect(() => {
+    if (shownSessionRef.current !== sessionId) {
+      shownSessionRef.current = sessionId
+      setFollow(true)
+    }
+    const el = scrollRef.current
+    if (!el || !followRef.current) return
+    el.scrollTo({ top: el.scrollHeight })
+    lastScrollTopRef.current = el.scrollTop
+  }, [sessionId, entries, approvals, busy, stepLimit, planApproval])
+
+  // A plan put up for approval is opened so its steps can be read.
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
-  }, [entries, approvals, busy, stepLimit])
+    if (plan?.status === 'draft') setPlanExpanded(true)
+  }, [sessionId, plan?.status])
+
+  function onTranscriptScroll(e: UIEvent<HTMLDivElement>): void {
+    const el = e.currentTarget
+    setFollow(followsOutput(followRef.current, lastScrollTopRef.current, el))
+    lastScrollTopRef.current = el.scrollTop
+  }
+
+  function setFollow(next: boolean): void {
+    followRef.current = next
+    setFollowing(next)
+  }
+
+  function jumpToLatest(): void {
+    setFollow(true)
+    const el = scrollRef.current
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight })
+      lastScrollTopRef.current = el.scrollTop
+    }
+    // The button goes away; keep the keyboard somewhere useful.
+    inputRef.current?.focus()
+  }
 
   // The main process reconnects enabled-but-disconnected MCP servers in the
   // background (e.g. the Lemonade Gateway once its server is finally running).
@@ -1166,6 +1361,33 @@ export function App(): JSX.Element {
     patchSession(sessionId, (s) => ({ ...s, stepLimit: null }))
   }
 
+  // Answer the model's request to carry out the plan. Approving it also switches
+  // this chat to the mode picked, so later messages are handled that way too.
+  function decidePlan(mode: RunMode | null): void {
+    if (!planApproval) return
+    window.api.respondPlanApproval(planApproval.id, mode)
+    patchSession(sessionId, (s) => ({ ...s, planApproval: null, ...(mode ? { mode } : {}) }))
+  }
+
+  function chooseAgentMode(mode: AgentMode): void {
+    patchSession(sessionId, (s) => ({ ...s, mode }))
+    closePanel()
+  }
+
+  // Run the saved plan from the plan bar, in the mode picked.
+  function runPlan(mode: RunMode): void {
+    if (plan) void sendText(RUN_PLAN_MESSAGE, { mode, plan: { ...plan, status: 'running' } })
+  }
+
+  // Carry on after an early end. A paused plan goes back to running, except in
+  // Plan first, where it has to be approved.
+  function continueWork(): void {
+    const resumes = plan?.status === 'paused' && active.mode !== 'plan'
+    void sendText(CONTINUE_MESSAGE, resumes ? { plan: { ...plan, status: 'running' } } : {})
+    // The button goes away with the send; keep the keyboard in the composer.
+    inputRef.current?.focus()
+  }
+
   // Answer a pending ask_napkin clarification: send the chosen option id back to
   // the (blocked) agent loop and echo the choice into the transcript as if the
   // user had typed it, so the decision is visible and saved.
@@ -1205,35 +1427,22 @@ export function App(): JSX.Element {
   }
 
   async function toggleSpeak(): Promise<void> {
-    const next = await window.api.setSpeak(!speak)
-    setSpeak(next)
-    // Turning spoken replies off should also silence anything mid-playback.
-    if (!next) stopSpeaking()
+    const id = sessionId
+    try {
+      const next = await window.api.setSpeak(!speak)
+      setSpeak(next)
+      // Turning spoken replies off should also silence anything mid-playback.
+      if (!next) stopSpeaking()
+    } catch (err) {
+      addEntry({ kind: 'error', text: `Could not save the spoken-reply setting: ${String(err)}` }, id)
+    }
   }
 
-  // Switch permission mode. Allow all makes the main process approve every tool
-  // call and continue past the step limit without prompting, so any prompts
-  // already on screen are answered yes too.
   function choosePermissionMode(mode: PermissionMode): void {
-    setPermissionMode(mode)
-    localStorage.setItem('permissionMode', mode)
-    window.api.setBypassApprovals(mode === 'allow-all')
-    if (mode === 'allow-all') {
-      // Answer what is waiting in every session, not just the one on screen.
-      for (const s of Object.values(store.byId)) {
-        for (const p of s.approvals) window.api.respondApproval(p.id, 'approve')
-        if (s.stepLimit) window.api.respondStepLimit(s.stepLimit.id, true)
-      }
-      dispatch({ type: 'prompts_answered' })
-    }
+    patchSession(sessionId, (s) => ({ ...s, permissionMode: mode }))
+    if (busy) window.api.setPermissionMode(sessionId, mode)
     closePanel()
   }
-
-  // The main process starts in manual mode, so push the persisted choice once.
-  useEffect(() => {
-    window.api.setBypassApprovals(permissionMode === 'allow-all')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   // Halt the spoken reply currently playing (if any). Pausing fires the 'pause'
   // listener wired up in the audio handler, which clears the ref and state.
@@ -1367,6 +1576,7 @@ export function App(): JSX.Element {
     const atts = attachments
     if ((!text && atts.length === 0) || !busy) return
     setShowQueueMenu(false)
+    setFollow(true)
     const id = sessionId
     const item: QueuedInfluence = {
       id: crypto.randomUUID(),
@@ -1387,8 +1597,8 @@ export function App(): JSX.Element {
   }
 
   // The "/query" being typed, when it matches at least one enabled recipe. Not
-  // offered while the agent is busy, since typing then steers it instead.
-  const slashToken = busy ? null : findSlashToken(input, caret)
+  // offered when steering a busy agent or browsing earlier messages.
+  const slashToken = busy || recalling ? null : findSlashToken(input, caret)
   const slashMatches =
     slashToken && slashToken.start !== slashDismissedAt ? matchRecipes(recipes, slashToken.query) : []
   const slashOpen = slashToken !== null && slashMatches.length > 0
@@ -1423,20 +1633,37 @@ export function App(): JSX.Element {
     attachments.length === 0
 
   async function send(): Promise<void> {
+    if (!busy && attachments.length === 0 && attachedRecipeIds.length === 0) {
+      const command = input.trim()
+      if (command === '/compact' || command === '/model') {
+        setInput('')
+        if (command === '/model') setActivePanel('models')
+        else await compactNow()
+        return
+      }
+    }
     await sendText(input.trim())
   }
 
   // Sends `text` (the trimmed input, or a canned message) together with the
-  // composer's attachments and attached recipes.
-  async function sendText(text: string): Promise<void> {
+  // composer's attachments and attached recipes. `change` sets the chat's mode or
+  // plan for this turn and after.
+  async function sendText(
+    text: string,
+    change: Partial<Pick<SessionRuntime, 'mode' | 'plan'>> = {}
+  ): Promise<void> {
     const atts = attachments
     const attached = recipes.filter((r) => r.enabled && attachedRecipeIds.includes(r.id))
     if ((!text && atts.length === 0) || busy) return
     // The turn belongs to this session for good: its events are routed back by id,
     // so switching to another session while it runs changes nothing about it.
     const id = sessionId
+    const mode = change.mode ?? active.mode
+    const current = change.plan !== undefined ? change.plan : active.plan
+    const turnPlan = current && current.status !== 'done' ? current : null
     setShowRecipePicker(false)
     setPlanExpanded(false)
+    setFollow(true)
 
     // Attached recipes travel with the message (after what the user typed) so the
     // model follows them this turn and in later turns of the same conversation.
@@ -1460,24 +1687,17 @@ export function App(): JSX.Element {
       recipes: attached.length > 0 ? attached.map((r) => r.name) : undefined
     }
     // Starts the turn: adds the message, locks the session and clears its composer.
-    // The sticky plan bar starts empty unless the last turn left its plan unfinished.
+    // An unfinished plan stays with the chat.
+    patchSession(id, (s) => ({ ...s, mode, plan: turnPlan }))
     dispatch({ type: 'turn_started', sessionId: id, message: userMsg, entry: userEntry })
     // A brand-new session is saved now rather than when its first turn settles, so
     // it is already in History (and can be switched back to) while it runs.
     if (savedRevisionRef.current[id] === undefined) {
-      window.api
-        .saveSession(
-          toStoredSession(
-            { ...active, history: nextHistory, entries: [...entries, userEntry] },
-            context?.model
-          )
-        )
-        .then(setSessions)
-        .catch(() => {})
+      persist({ ...active, mode, plan: turnPlan, history: nextHistory, entries: [...entries, userEntry] })
     }
 
     try {
-      await window.api.sendMessage(id, nextHistory)
+      await window.api.sendMessage(id, nextHistory, { mode, permissionMode, plan: turnPlan })
     } catch (err) {
       dispatch({ type: 'turn_failed', sessionId: id, message: String(err) })
     }
@@ -1501,8 +1721,38 @@ export function App(): JSX.Element {
     .filter(Boolean)
     .join(', ')
 
+  useEffect(() => {
+    function onChatShortcut(event: KeyboardEvent): void {
+      if (
+        event.defaultPrevented || event.isComposing || event.repeat ||
+        !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey
+      ) return
+      const key = event.key.toLowerCase()
+      if (key === 'n' || event.code === 'KeyN') {
+        event.preventDefault()
+        closePanel()
+        newSession()
+      } else if (key === 'f' || event.code === 'KeyF') {
+        event.preventDefault()
+        setActivePanel('history')
+        historySearchRef.current?.focus()
+      }
+    }
+    document.addEventListener('keydown', onChatShortcut)
+    return () => document.removeEventListener('keydown', onChatShortcut)
+  })
+
   return (
-    <div className="app">
+    <div
+      className={`app chat-size-${textSize}`}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing) return
+        if (event.key === 'Escape' && !activePanel && (busy || transcribing)) {
+          event.preventDefault()
+          stop()
+        }
+      }}
+    >
       <header className="topbar">
         <span className="brand">
           <svg
@@ -1553,6 +1803,11 @@ export function App(): JSX.Element {
                 />
               </svg>
             </button>
+            {releaseStatus.update && (
+              <button className="continue-chip" onClick={() => setActivePanel('help')}>
+                Update {releaseStatus.update} available
+              </button>
+            )}
             {activePanel === 'menu' && (
               <div className="brand-menu-popover" role="menu">
                 <span className="brand-menu-label">Theme</span>
@@ -1606,6 +1861,10 @@ export function App(): JSX.Element {
                   <DocumentTextIcon /> Lemonade Stand logs
                 </button>
                 <div className="brand-menu-divider" />
+                <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('help')}>
+                  <BookOpenIcon /> Help &amp; preferences {releaseStatus.update && <span>• {releaseStatus.update}</span>}
+                </button>
+                <div className="brand-menu-divider" />
                 <div className="brand-menu-version">
                   {version ? `Lemonade Stand ${version}` : 'Lemonade Stand'}
                 </div>
@@ -1620,7 +1879,7 @@ export function App(): JSX.Element {
               onClick={newSession}
               title="Start a new chat. This one is saved, and keeps running if it is still working"
             >
-              ＋ New Session
+              <PlusIcon /> New Session
             </button>
             <button
               className="session-seg-btn"
@@ -1731,27 +1990,44 @@ export function App(): JSX.Element {
 
       <div className="stage">
         <div className="chat-col">
-          <div className="transcript" ref={scrollRef}>
+          <div className="transcript" ref={scrollRef} onScroll={onTranscriptScroll}>
         {entries.length === 0 && (
           <div className="empty">
-            Ask something. Open the <strong><ArchiveBoxIcon /> Pantry</strong> to stock tools &amp; skills the
-            agent can use.
+            <h1>What can I do for you?</h1>
+            <div className="starter-tasks">
+              {EXAMPLE_TASKS.map(({ Icon, label, prompt }) => (
+                <button key={label} className="starter-chip" title={prompt} onClick={() => {
+                  setInput(prompt)
+                  inputRef.current?.focus()
+                }}>
+                  <Icon />
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {entries.map((entry, i) => (
           <Line key={i} entry={entry} onOpenNapkin={setNapkin} />
         ))}
+        {active.saveError && (
+          <div className="line warning" role="alert">
+            Could not save this conversation: {active.saveError}{' '}
+            <button className="continue-chip" disabled={busy} onClick={() => persist(active)}>
+              Retry save
+            </button>
+          </div>
+        )}
 
         {(busy || transcribing) && !reasoningActive && (
           <div className="thinking" aria-live="polite">
-            <span
+            <MonogramIcon
               key={thinkingTick}
-              className="thinking-lemon"
-              aria-hidden="true"
-              onAnimationEnd={nextThinkingPhrase}
-            >
-              🍋
-            </span>
+              className="thinking-mark"
+              onAnimationEnd={(e) => {
+                if (e.animationName === 'monogram-fade') nextThinkingPhrase()
+              }}
+            />
             <span className="thinking-text shimmer">{thinkingPhrase || 'Working'}</span>
           </div>
         )}
@@ -1761,14 +2037,34 @@ export function App(): JSX.Element {
             <div className="approval-head">
               Allow <span className="approval-tool">{p.server} → {p.tool}</span> to run?
             </div>
+            {p.filePreview && (
+              <details className="approval-file-preview" open>
+                <summary>Review changes to {p.filePreview.path}</summary>
+                <pre className="file-diff">{p.filePreview.diff}</pre>
+                {p.filePreview.warning && <div className="approval-hint">{p.filePreview.warning}</div>}
+              </details>
+            )}
+            {p.mutationWarning && <div className="approval-hint">{p.mutationWarning}</div>}
+            {p.explicit && <div className="approval-hint">This path may contain secrets. Allow only if you intended the model to access it.</div>}
             <pre className="approval-args">{JSON.stringify(p.args, null, 2)}</pre>
+            {!p.explicit && permissionMode === 'ask-per-tool' && (
+              <div className="approval-hint">
+                Allowing {p.server} for this chat covers all of its functions.
+              </div>
+            )}
             <div className="approval-actions">
               <button className="ok" onClick={() => decide(p.id, 'approve')}>
                 Allow once
               </button>
-              <button className="always" onClick={() => decide(p.id, 'always')}>
-                Always allow
-              </button>
+              {!p.explicit && (permissionMode === 'ask-per-tool' ? (
+                <button className="always" onClick={() => decide(p.id, 'always-server')}>
+                  Allow {p.server} for this chat
+                </button>
+              ) : (
+                <button className="always" onClick={() => decide(p.id, 'always')}>
+                  Always allow in this chat
+                </button>
+              ))}
               <button className="deny" onClick={() => decide(p.id, 'deny')}>
                 Deny
               </button>
@@ -1780,8 +2076,8 @@ export function App(): JSX.Element {
           <div className="approval">
             <div className="approval-head">
               {`The agent has run ${stepLimit.steps} steps without finishing${
-                plan && plan.length > 0
-                  ? ` (${plan.filter((s) => s.status === 'completed').length} of ${plan.length} plan steps done)`
+                plan
+                  ? ` (${plan.steps.filter((s) => s.status === 'completed').length} of ${plan.steps.length} plan steps done)`
                   : ''
               }. Keep going?`}
             </div>
@@ -1795,7 +2091,36 @@ export function App(): JSX.Element {
             </div>
           </div>
         )}
+
+        {planApproval && (
+          <div className="approval">
+            <div className="approval-head">Carry out this plan?</div>
+            {planApproval.plan.summary && <div className="approval-hint">{planApproval.plan.summary}</div>}
+            <PlanSteps steps={planApproval.plan.steps} />
+            <div className="approval-actions">
+              <button className="ok" onClick={() => decidePlan('check-in')}>
+                <CompassIcon /> Run with Check in
+              </button>
+              <button className="ok" onClick={() => decidePlan('hands-free')}>
+                <BoltIcon /> Run Hands-free
+              </button>
+              <button className="deny" onClick={() => decidePlan(null)}>
+                Keep planning
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+
+      {!following && (
+        <div className="jump-latest">
+          <button onClick={jumpToLatest}>
+            {/* An unseen prompt would leave the agent waiting, so say so. */}
+            <ArrowDownIcon />{' '}
+            {approvals.length > 0 || stepLimit || planApproval ? 'Waiting for your answer' : 'Jump to latest'}
+          </button>
+        </div>
+      )}
 
       {runningPitchers.length > 0 && (
         <PourBar
@@ -1806,29 +2131,66 @@ export function App(): JSX.Element {
         />
       )}
 
-      {plan && plan.length > 0 && (
+      {plan && (
         <PlanBar
-          steps={plan}
+          plan={plan}
+          needsApproval={mode === 'plan' || plan.status === 'draft'}
+          showActions={!busy && plan.status !== 'done'}
+          // A plan button sends its own message, which would drop a half-typed one.
+          blocked={input.trim() !== '' || attachments.length > 0}
+          onRun={runPlan}
+          onContinue={continueWork}
+          onDiscard={() => patchSession(sessionId, (s) => ({ ...s, plan: null }))}
           expanded={planExpanded}
           onToggle={() => setPlanExpanded((v) => !v)}
         />
       )}
 
-      {canContinue && (
-        <div className="continue-row">
+      <div className="continue-row">
+        <div className="mode-control" ref={modePanelRef}>
+          <button
+            className="permissions-toggle"
+            onClick={() => togglePanel('mode')}
+            disabled={busy}
+            aria-expanded={activePanel === 'mode'}
+            aria-haspopup="menu"
+            title={`${agentMode.name}: ${agentMode.description}`}
+          >
+            <agentMode.Icon />
+            {agentMode.name}
+            <ChevronUpIcon />
+          </button>
+          {activePanel === 'mode' && (
+            <div className="permissions-pop" role="menu" aria-label="Agent mode">
+              <div className="permissions-pop-head">Mode for this chat</div>
+              {AGENT_MODES.map((option) => (
+                <button
+                  key={option.mode}
+                  className={`permissions-option ${option.mode === mode ? 'active' : ''}`}
+                  role="menuitemradio"
+                  aria-checked={option.mode === mode}
+                  onClick={() => chooseAgentMode(option.mode)}
+                >
+                  <option.Icon />
+                  <span className="permissions-option-text">
+                    <span className="permissions-option-name">{option.name}</span>
+                    <span className="permissions-option-desc">{option.description}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {canContinue && (
           <button
             className="continue-chip"
-            onClick={() => {
-              void sendText(CONTINUE_MESSAGE)
-              // The chip goes away with the send; keep the keyboard in the composer.
-              inputRef.current?.focus()
-            }}
+            onClick={continueWork}
             title="Ask the agent to carry on from where it stopped"
           >
             Continue
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
       <div
         className={`composer ${busy || transcribing ? 'working' : ''} ${dragOver ? 'dragover' : ''}`}
@@ -1855,10 +2217,8 @@ export function App(): JSX.Element {
             {queuedInfluences.map((q) => (
               <div key={q.id} className="queued-influence" title={q.text}>
                 <span className="queued-influence-tag">
-                  {q.mode === 'interrupt'
-                    ? '⚡ Interrupting'
-                    : q.mode === 'followup'
-                      ? '🕓 After done'
+                  {q.mode === 'interrupt' ? <><BoltIcon /> Interrupting</>
+                    : q.mode === 'followup' ? <><ClockIcon /> After done</>
                       : 'Queued'}
                 </span>
                 <span className="queued-influence-text">
@@ -1876,7 +2236,7 @@ export function App(): JSX.Element {
                   <img className="attachment-thumb" src={att.dataUrl} alt={att.name} />
                 ) : (
                   <span className="attachment-icon" aria-hidden="true">
-                    📎
+                    <PaperClipIcon />
                   </span>
                 )}
                 <span className="attachment-name">{att.name}</span>
@@ -1886,7 +2246,7 @@ export function App(): JSX.Element {
                   aria-label={`Remove ${att.name}`}
                   title="Remove"
                 >
-                  ×
+                  <XMarkIcon />
                 </button>
               </div>
             ))}
@@ -1910,7 +2270,7 @@ export function App(): JSX.Element {
                     aria-label={`Remove recipe ${r.name}`}
                     title="Remove"
                   >
-                    ×
+                    <XMarkIcon />
                   </button>
                 </div>
               ))}
@@ -2008,6 +2368,13 @@ export function App(): JSX.Element {
             }
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return
+            if (!busy && e.key === 'Enter' && !e.shiftKey && ['/compact', '/model'].includes(input.trim()) &&
+              attachments.length === 0 && attachedRecipeIds.length === 0) {
+              e.preventDefault()
+              void send()
+              return
+            }
             if (slashOpen) {
               if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                 e.preventDefault()
@@ -2022,9 +2389,22 @@ export function App(): JSX.Element {
               }
               if (e.key === 'Escape' && slashToken) {
                 e.preventDefault()
+                e.stopPropagation()
                 setSlashDismissedAt(slashToken.start)
                 return
               }
+            }
+            if (
+              (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+              !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
+              !busy && !recording && !transcribing &&
+              (recalling
+                ? e.currentTarget.selectionStart === e.currentTarget.textLength
+                : !input && e.key === 'ArrowUp')
+            ) {
+              e.preventDefault()
+              dispatch({ type: 'recall_message', sessionId, direction: e.key === 'ArrowUp' ? 'older' : 'newer' })
+              return
             }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
@@ -2069,7 +2449,7 @@ export function App(): JSX.Element {
                 aria-expanded={showQueueMenu}
                 title="Influence: the agent picks this up after its current step (Enter). Hold for more options."
               >
-                <span className="send-lemon">🍋</span>
+                <ArrowUpIcon />
               </button>
               {showQueueMenu && (
                 <div className="queue-menu" role="menu">
@@ -2079,7 +2459,7 @@ export function App(): JSX.Element {
                     onClick={() => void influence('followup')}
                     title="Wait until the agent has finished everything, then send this as a follow-up (Alt+Enter)"
                   >
-                    🕓 Queue until done
+                    <ClockIcon /> Queue until done
                   </button>
                 </div>
               )}
@@ -2090,7 +2470,7 @@ export function App(): JSX.Element {
               aria-label="Interrupt now"
               title="Interrupt now: cut short the current reply and apply this immediately (Ctrl+Enter)"
             >
-              <span className="send-lemon">⚡</span>
+              <BoltIcon />
             </button>
           </>
         )}
@@ -2111,7 +2491,7 @@ export function App(): JSX.Element {
             aria-label="Send"
             title="Send"
           >
-            <span className="send-lemon">🍋</span>
+            <ArrowUpIcon />
           </button>
         )}
         </div>
@@ -2133,7 +2513,7 @@ export function App(): JSX.Element {
                 window.alert(`Couldn't open folder:\n${path}\n\n${message}`)
               }
             }}
-            isAutoCreated={napkin?.kind === 'markdown' && napkin?.content?.includes('📂 **Saved to:**')}
+            isAutoCreated={Boolean(napkin?.folderPath)}
           />
         )}
         {showNapkinCreator && (
@@ -2152,51 +2532,35 @@ export function App(): JSX.Element {
       <footer className="statusbar">
         <div className="permissions-control" ref={permissionsPanelRef}>
           <button
-            className={`permissions-toggle ${allowAll ? 'on' : ''}`}
+            className={`permissions-toggle ${permission.tone}`}
             onClick={() => togglePanel('permissions')}
             aria-expanded={activePanel === 'permissions'}
             aria-haspopup="menu"
-            title={
-              allowAll
-                ? 'Allow all: every tool and sub-tool runs without asking'
-                : 'Manual permissions: asks when approval settings don\u2019t apply'
-            }
+            title={`${permission.name}: ${permission.description}`}
           >
-            {allowAll ? <ExclamationTriangleIcon /> : <ShieldCheckIcon />}
-            {allowAll ? 'Allow all' : 'Manual permissions'}
+            <permission.Icon />
+            <span className="statusbar-optional">{permission.name}</span>
+            <span className="statusbar-compact">{permission.shortName}</span>
             <ChevronUpIcon />
           </button>
           {activePanel === 'permissions' && (
             <div className="permissions-pop" role="menu" aria-label="Permissions">
               <div className="permissions-pop-head">Permissions</div>
-              <button
-                className={`permissions-option ${!allowAll ? 'active' : ''}`}
-                role="menuitemradio"
-                aria-checked={!allowAll}
-                onClick={() => choosePermissionMode('manual')}
-              >
-                <ShieldCheckIcon />
-                <span className="permissions-option-text">
-                  <span className="permissions-option-name">Manual permissions</span>
-                  <span className="permissions-option-desc">
-                    Asks when approval settings don’t apply
+              {PERMISSION_MODES.map(({ mode, name, description, tone, Icon }) => (
+                <button
+                  key={mode}
+                  className={`permissions-option ${tone} ${mode === permissionMode ? 'active' : ''}`}
+                  role="menuitemradio"
+                  aria-checked={mode === permissionMode}
+                  onClick={() => choosePermissionMode(mode)}
+                >
+                  <Icon />
+                  <span className="permissions-option-text">
+                    <span className="permissions-option-name">{name}</span>
+                    <span className="permissions-option-desc">{description}</span>
                   </span>
-                </span>
-              </button>
-              <button
-                className={`permissions-option warn ${allowAll ? 'active' : ''}`}
-                role="menuitemradio"
-                aria-checked={allowAll}
-                onClick={() => choosePermissionMode('allow-all')}
-              >
-                <ExclamationTriangleIcon />
-                <span className="permissions-option-text">
-                  <span className="permissions-option-name">Allow all</span>
-                  <span className="permissions-option-desc">
-                    Skips tool approvals and keep-going prompts
-                  </span>
-                </span>
-              </button>
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -2213,7 +2577,7 @@ export function App(): JSX.Element {
                 '\nClick to change'
               }
             >
-              {context.contextSize.toLocaleString()} ctx ▴
+              {context.contextSize.toLocaleString()} ctx <ChevronUpIcon />
             </button>
             {activePanel === 'context' && (
               <ContextEditor
@@ -2239,8 +2603,9 @@ export function App(): JSX.Element {
               }
             >
               {context.maxCompletionTokens > 0
-                ? `${context.maxCompletionTokens.toLocaleString()} reply ▴`
-                : '∞ reply ▴'}
+                ? `${context.maxCompletionTokens.toLocaleString()} reply `
+                : '∞ reply '}
+              <ChevronUpIcon />
             </button>
             {activePanel === 'replycap' && (
               <ReplyCapEditor
@@ -2276,16 +2641,19 @@ export function App(): JSX.Element {
             window.api
               .setThinking(!thinking)
               .then(setThinking)
-              .catch(() => {})
+              .catch((err) => {
+                addEntry({ kind: 'error', text: `Could not save the Thinking setting: ${String(err)}` }, sessionId)
+              })
           }}
           aria-pressed={thinking}
+          aria-label="Thinking"
           title={
             thinking
               ? 'Thinking is on: reasoning models think before answering. Click to turn off for faster, cheaper replies on simple tasks.'
               : 'Thinking is off: the model skips its reasoning phase. Click to turn on for harder tasks.'
           }
         >
-          <LightBulbIcon /> Thinking
+          <LightBulbIcon /> <span className="statusbar-optional">Thinking</span>
         </button>
         <MonitorPill onOpen={openMonitoring} />
         <div className="statusbar-right">
@@ -2302,11 +2670,15 @@ export function App(): JSX.Element {
               }
             >
               <span className="server-dot" />
-              {serverStatus === 'online'
-                ? 'Server online'
-                : serverStatus === 'offline'
-                  ? 'Server offline'
-                  : 'Checking…'}
+              {serverStatus === 'online' ? (
+                <span>
+                  Server<span className="statusbar-optional"> online</span>
+                </span>
+              ) : serverStatus === 'offline' ? (
+                'Server offline'
+              ) : (
+                'Checking…'
+              )}
             </button>
             {activePanel === 'connection' && (
               <ConnectionEditor
@@ -2328,15 +2700,23 @@ export function App(): JSX.Element {
                   ? `Downloading ${activeDownloads.length} model${activeDownloads.length > 1 ? 's' : ''}… ${downloadPercent}%`
                   : modelLoading
                     ? 'Loading a model into memory…'
-                    : 'Choose the model the agent runs on'
+                    : 'Choose the model the agent runs on' +
+                      (context?.model ? ` (now ${context.model})` : '')
               }
             >
               <CpuChipIcon />{' '}
               <span className="statusbar-btn-label">
-                Models{context?.model ? ` (${context.model})` : ''}
+                Models
+                {context?.model && (
+                  <>
+                    {' ('}
+                    <span className="statusbar-optional">{context.model}</span>
+                    <span className="statusbar-compact">{shortModelName(context.model)}</span>)
+                  </>
+                )}
               </span>
               {downloadPercent != null && (
-                <span className="statusbar-tag">↓ {downloadPercent}%</span>
+                <span className="statusbar-tag"><ArrowDownTrayIcon /> {downloadPercent}%</span>
               )}
               {downloadPercent == null && modelLoading && (
                 <span className="statusbar-tag">loading…</span>
@@ -2355,7 +2735,8 @@ export function App(): JSX.Element {
                 aria-expanded={activePanel === 'loaded'}
                 title={`${loadedModels.length} models loaded in memory , click to switch or unload`}
               >
-                {loadedModels.length} loaded
+                {loadedModels.length}
+                <span className="statusbar-optional"> loaded</span>
               </button>
             )}
             {activePanel === 'loaded' && (
@@ -2392,13 +2773,29 @@ export function App(): JSX.Element {
       )}
       {activePanel === 'history' && (
         <History
+          searchRef={historySearchRef}
           sessions={sessions}
+          error={historyError}
           activeId={sessionId}
           statusOf={(id) => (store.byId[id] ? sessionStatus(store.byId[id]) : 'idle')}
           onOpen={openSession}
           onDelete={removeSession}
           onClear={clearHistory}
           onClose={closePanel}
+        />
+      )}
+      {activePanel === 'help' && (
+        <LocalHelp
+          onClose={closePanel}
+          textSize={textSize}
+          setTextSize={setTextSize}
+          reducedMotion={reducedMotion}
+          setReducedMotion={setReducedMotion}
+          updateChecks={updateChecks}
+          setUpdateChecks={setUpdateChecks}
+          releaseStatus={releaseStatus}
+          onOpenModels={() => setActivePanel('models')}
+          onOpenPantry={() => setActivePanel('pantry')}
         />
       )}
       {activePanel === 'recipes' && (
@@ -2434,7 +2831,7 @@ export function App(): JSX.Element {
                 aria-label="Close"
                 title="Close"
               >
-                ✕
+                <XMarkIcon />
               </button>
             </header>
             <PitcherEditor
@@ -2525,7 +2922,7 @@ function ConnectionEditor({
       <div className="context-editor-head">
         <strong>Lemonade server</strong>
         <button className="context-editor-close" onClick={onClose} aria-label="Close">
-          ×
+          <XMarkIcon />
         </button>
       </div>
       <p className="context-editor-note">
@@ -2825,7 +3222,7 @@ function ContextEditor({
       <div className="context-editor-head">
         <strong>Context window</strong>
         <button className="context-editor-close" onClick={onClose} aria-label="Close">
-          ×
+          <XMarkIcon />
         </button>
       </div>
       <p className="context-editor-note">
@@ -2835,7 +3232,7 @@ function ContextEditor({
       {max != null && (
         <div className="context-max-chip">
           <span className="context-max-icon" aria-hidden="true">
-            ⓘ
+            <InformationCircleIcon />
           </span>
           <span className="context-max-text">
             Selected model’s max is <strong>{max.toLocaleString()}</strong> tokens
@@ -2903,7 +3300,7 @@ function ContextEditor({
       {overMax && (
         <p className="context-editor-hint">
           <span className="context-editor-hint-icon" aria-hidden="true">
-            ⚠
+            <ExclamationTriangleIcon />
           </span>
           Above the model’s advertised max ({max!.toLocaleString()}). The server may clamp it or
           fail to load.
@@ -2948,7 +3345,7 @@ function ReplyCapEditor({
       <div className="context-editor-head">
         <strong>Reply length cap</strong>
         <button className="context-editor-close" onClick={onClose} aria-label="Close">
-          ×
+          <XMarkIcon />
         </button>
       </div>
       <p className="context-editor-note">
@@ -2991,7 +3388,7 @@ function ReplyCapEditor({
       {info.maxCompletionTokens > 0 && info.maxCompletionTokens >= info.contextSize && (
         <p className="context-editor-hint">
           <span className="context-editor-hint-icon" aria-hidden="true">
-            ⚠
+            <ExclamationTriangleIcon />
           </span>
           The cap is as large as the context window, so it won’t bound the reply
           in practice.
@@ -3014,8 +3411,25 @@ const SESSION_STATUS_LABEL: Record<SessionStatus, string> = {
   idle: ''
 }
 
+const POUR_MARKS = {
+  ok: { label: 'Pitcher run', Icon: PitcherIcon },
+  error: { label: 'Failed Pitcher run', Icon: ExclamationTriangleIcon },
+  stopped: { label: 'Stopped Pitcher run', Icon: StopIcon }
+}
+
+function PourMark({ status }: { status: keyof typeof POUR_MARKS }): JSX.Element {
+  const { label, Icon } = POUR_MARKS[status]
+  return (
+    <span className={`pour-mark ${status}`} role="img" aria-label={label} title={label}>
+      <Icon />
+    </span>
+  )
+}
+
 function History({
+  searchRef,
   sessions,
+  error,
   activeId,
   statusOf,
   onOpen,
@@ -3023,7 +3437,9 @@ function History({
   onClear,
   onClose
 }: {
+  searchRef: React.RefObject<HTMLInputElement | null>
   sessions: SessionSummary[]
+  error: string | null
   activeId: string
   statusOf: (id: string) => SessionStatus
   onOpen: (id: string) => void
@@ -3051,16 +3467,18 @@ function History({
             <p className="pantry-sub">Reopen a past conversation to pick up where you left off</p>
           </div>
           <button className="pantry-close" onClick={onClose} aria-label="Close" title="Close">
-            ✕
+            <XMarkIcon />
           </button>
         </header>
         <div className="history-search">
           <input
+            ref={searchRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search conversations…"
             aria-label="Search conversations"
+            autoFocus
           />
           {sessions.length > 0 &&
             (confirmClear ? (
@@ -3090,6 +3508,7 @@ function History({
             ))}
         </div>
         <div className="history-list">
+          {error && <div className="line error" role="alert">{error}</div>}
           {sessions.length === 0 && (
             <div className="empty">No saved conversations yet. They'll appear here once you chat.</div>
           )}
@@ -3098,20 +3517,36 @@ function History({
           )}
           {filtered.map((s) => {
             const status = statusOf(s.id)
+            const unreadable = s.storageStatus === 'unreadable'
             return (
               <div
                 key={s.id}
                 className={`history-item ${s.id === activeId ? 'active' : ''}`}
               >
-                <button className="history-open" onClick={() => onOpen(s.id)} title="Open this conversation">
-                  <span className="history-title">{s.title || 'Untitled conversation'}</span>
+                <button
+                  className="history-open"
+                  onClick={() => onOpen(s.id)}
+                  disabled={unreadable}
+                  title={unreadable ? `Could not read ${s.id}.json or its backup` : 'Open this conversation'}
+                >
+                  <span className="history-title">
+                    {s.pourStatus && <PourMark status={s.pourStatus} />}
+                    {s.title || 'Untitled conversation'}
+                  </span>
                   <span className="history-meta">
-                    {status !== 'idle' && (
-                      <span className={`history-status ${status}`}>{SESSION_STATUS_LABEL[status]}</span>
+                    {unreadable ? `${s.id}.json` : (
+                      <>
+                        {s.storageStatus === 'recovered' && (
+                          <span className="history-status">Backup copy</span>
+                        )}
+                        {status !== 'idle' && (
+                          <span className={`history-status ${status}`}>{SESSION_STATUS_LABEL[status]}</span>
+                        )}
+                        {new Date(s.updatedAt).toLocaleString()} · {s.messageCount} message
+                        {s.messageCount === 1 ? '' : 's'}
+                        {s.id === activeId ? ' · current' : ''}
+                      </>
                     )}
-                    {new Date(s.updatedAt).toLocaleString()} · {s.messageCount} message
-                    {s.messageCount === 1 ? '' : 's'}
-                    {s.id === activeId ? ' · current' : ''}
                   </span>
                 </button>
                 <button
@@ -3204,7 +3639,7 @@ function Recipes({
             </p>
           </div>
           <button className="pantry-close" onClick={onClose} aria-label="Close" title="Close">
-            ✕
+            <XMarkIcon />
           </button>
         </header>
 
@@ -3229,7 +3664,7 @@ function Recipes({
                   setEditing(blank())
                 }}
               >
-                ＋ New recipe
+                <PlusIcon /> New recipe
               </button>
               <button className="history-confirm-no" onClick={() => void importFiles()}>
                 Import…
@@ -3262,8 +3697,8 @@ function Recipes({
                     }}
                     title="Edit this recipe"
                   >
-                    <span className="history-title">
-                      {r.enabled ? '📖' : '⏸'} {r.name}
+                    <span className="history-title" aria-label={`${r.name}${r.enabled ? '' : ' (paused)'}`}>
+                      {r.enabled ? <BookOpenIcon /> : <PauseIcon />} {r.name}
                     </span>
                     <span className="history-meta">
                       {r.description || 'No description, so the agent can’t tell when to use it'}
@@ -3285,7 +3720,7 @@ function Recipes({
                     aria-label={r.enabled ? 'Disable' : 'Enable'}
                     title={r.enabled ? 'Disable' : 'Enable'}
                   >
-                    {r.enabled ? '⏸' : '⏵'}
+                    {r.enabled ? <PauseIcon /> : <PlayIcon />}
                   </button>
                   <button
                     className="history-del"
@@ -3484,7 +3919,7 @@ function Pitchers({
             </p>
           </div>
           <button className="pantry-close" onClick={onClose} aria-label="Close" title="Close">
-            ✕
+            <XMarkIcon />
           </button>
         </header>
 
@@ -3501,7 +3936,7 @@ function Pitchers({
           <>
             <div className="history-search">
               <button className="pantry-add" onClick={() => setEditing(blank())}>
-                ＋ New Pitcher
+                <PlusIcon /> New Pitcher
               </button>
             </div>
             <div className="history-list">
@@ -3518,20 +3953,20 @@ function Pitchers({
                     onClick={() => setEditing(p)}
                     title="Edit this Pitcher"
                   >
-                    <span className="history-title">
-                      {p.enabled ? '🥤' : '⏸'} {p.name}
+                    <span className="history-title" aria-label={`${p.name}${p.enabled ? '' : ' (paused)'}`}>
+                      {p.enabled ? <PitcherIcon /> : <PauseIcon />} {p.name}
                     </span>
                     <span className="history-meta">
                       {describeTrigger(p)} · serves {p.output}
                       {p.lastStatus === 'error' && (
                         <span className="pitcher-failed">
-                          {' · ⚠ failed'}
+                          {' · failed'}
                           {p.lastError
                             ? `: ${p.lastError.length > 80 ? `${p.lastError.slice(0, 80)}…` : p.lastError}`
                             : ''}
                         </span>
                       )}
-                      {p.lastStatus === 'stopped' && ' · ⏹ stopped'}
+                      {p.lastStatus === 'stopped' && ' · stopped'}
                       {p.lastStatus === 'ok' && p.lastRunAt
                         ? ` · last ${new Date(p.lastRunAt).toLocaleString()}`
                         : ''}
@@ -3548,7 +3983,7 @@ function Pitchers({
                           : "Open the last run's conversation"
                       }
                     >
-                      {p.lastStatus === 'error' ? '⚠' : '🗒'}
+                      {p.lastStatus === 'error' ? <ExclamationTriangleIcon /> : <DocumentTextIcon />}
                     </button>
                   )}
                   {(runningIds.includes(p.id) || pouringId === p.id) ? (
@@ -3570,7 +4005,7 @@ function Pitchers({
                       aria-label="Pour now"
                       title="Pour now"
                     >
-                      ▶
+                      <PlayIcon />
                     </button>
                   )}
                   <button
@@ -3579,7 +4014,7 @@ function Pitchers({
                     aria-label={p.enabled ? 'Disable' : 'Enable'}
                     title={p.enabled ? 'Disable' : 'Enable'}
                   >
-                    {p.enabled ? '⏸' : '⏵'}
+                    {p.enabled ? <PauseIcon /> : <PlayIcon />}
                   </button>
                   <button
                     className="history-del"
@@ -3914,7 +4349,7 @@ function LoadedModelsPopover({
       <div className="loaded-pop-head">
         <span>In memory · {models.length}</span>
         <button className="loaded-pop-x" onClick={onClose} aria-label="Close" title="Close">
-          ✕
+          <XMarkIcon />
         </button>
       </div>
       {ordered.map((m) => {
@@ -4010,6 +4445,7 @@ function Models({
   const [filter, setFilter] = useState<'all' | 'recommended' | 'agent'>('all')
   // Free-text search across model id, capability labels, and Omni components.
   const [search, setSearch] = useState('')
+  const [tab, setTab] = useState<'all' | 'downloaded'>('all')
   // Remembers the last-seen download jobs so we can detect when one finishes
   // (transitions to complete, or disappears from the server list) and refresh
   // the model list so the just-downloaded model flips to a Load action.
@@ -4111,9 +4547,15 @@ function Models({
     return haystack.includes(query)
   }
 
-  const filtered = models.filter((m) => matchesFilter(m) && matchesSearch(m))
+  // Downloads in progress stay on top whatever the tab, filter or search says.
+  const { downloading, rest } = splitDownloading(models, downloads)
+  const inTab = tab === 'downloaded' ? rest.filter((m) => m.downloaded) : rest
+  const filtered = inTab.filter((m) => matchesFilter(m) && matchesSearch(m))
   const { loaded, llms, others } = groupModels(filtered)
-  const nothingMatches = !loading && models.length > 0 && filtered.length === 0
+  const downloadedCount = models.filter((m) => m.downloaded).length
+  const noneDownloaded =
+    !loading && tab === 'downloaded' && models.length > 0 && downloadedCount === 0
+  const nothingMatches = !loading && inTab.length > 0 && filtered.length === 0
 
   const renderModel = (m: ModelInfo): JSX.Element => (
     <ModelCard
@@ -4136,13 +4578,32 @@ function Models({
           <div>
             <h2><CpuChipIcon /> Models</h2>
             <p className="pantry-sub">
-              Download or load a model to run the agent · ★ = great for agentic use
+              Download or load a model to run the agent
             </p>
           </div>
           <button className="pantry-close" onClick={onClose} aria-label="Close" title="Close">
-            ✕
+            <XMarkIcon />
           </button>
         </header>
+
+        <div className="models-tabs" role="tablist" aria-label="Model list">
+          <button
+            className={`models-tab ${tab === 'all' ? 'on' : ''}`}
+            role="tab"
+            aria-selected={tab === 'all'}
+            onClick={() => setTab('all')}
+          >
+            All models
+          </button>
+          <button
+            className={`models-tab ${tab === 'downloaded' ? 'on' : ''}`}
+            role="tab"
+            aria-selected={tab === 'downloaded'}
+            onClick={() => setTab('downloaded')}
+          >
+            Downloaded{!loading && ` (${downloadedCount})`}
+          </button>
+        </div>
 
         <div className="models-search">
           <input
@@ -4169,7 +4630,7 @@ function Models({
             aria-pressed={filter === 'recommended'}
             title="Omni collections — recommended for agentic use"
           >
-            ★ Recommended
+            <StarIcon /> Recommended
           </button>
           <button
             className={`filter-chip ${filter === 'agent' ? 'on' : ''}`}
@@ -4188,6 +4649,16 @@ function Models({
               No models reported. Is the Lemonade server running?
             </div>
           )}
+          {error && <div className="card-status err">{error}</div>}
+
+          {downloading.length > 0 && (
+            <>
+              <div className="pantry-section">Downloading</div>
+              {downloading.map(renderModel)}
+            </>
+          )}
+
+          {noneDownloaded && <div className="pantry-empty">No models downloaded yet.</div>}
           {nothingMatches && (
             <div className="pantry-empty">
               No models match {query ? 'your search' : 'this filter'}.{' '}
@@ -4202,7 +4673,6 @@ function Models({
               </button>
             </div>
           )}
-          {error && <div className="card-status err">{error}</div>}
 
           {loaded.length > 0 && (
             <>
@@ -4211,6 +4681,10 @@ function Models({
             </>
           )}
 
+          {/* Keeps these from reading as part of the Downloading section. */}
+          {downloading.length > 0 && llms.length > 0 && (
+            <div className="pantry-section">Chat models</div>
+          )}
           {llms.map(renderModel)}
 
           {others.length > 0 && (
@@ -4255,18 +4729,16 @@ function ModelCard({
     ? `${(model.maxContextWindow / 1024).toFixed(0)}K ctx`
     : null
   const size = model.sizeGb ? `${model.sizeGb.toFixed(2)} GB` : null
-  // A job is "in flight" until it either completes or errors out.
-  const downloading =
-    !!download && !download.complete && download.status !== 'cancelled' && download.status !== 'error'
+  const downloading = isDownloadInFlight(download)
   const failed = download?.status === 'error'
   return (
     <div className={`pantry-card ${model.active ? 'is-on' : ''}`}>
       <div className="card-main">
         <div className="card-title">
           <span className="card-name">{model.id}</span>
-          {model.omni && <span className="badge rec">★ Omni · recommended</span>}
+          {model.omni && <span className="badge rec"><StarIcon /> Omni · recommended</span>}
           {!model.omni && model.agentReady && (
-            <span className="badge rec">★ Great for agents</span>
+            <span className="badge rec"><StarIcon /> Great for agents</span>
           )}
           {model.active && <span className="badge">Active</span>}
           {model.loaded && model.type !== 'llm' && (
@@ -4276,7 +4748,7 @@ function ModelCard({
               the user knows how much they're about to pull before clicking. */}
           {!model.downloaded && !downloading && size && (
             <span className="badge size" title="Download size">
-              ↓ {size}
+              <ArrowDownTrayIcon /> {size}
             </span>
           )}
         </div>
@@ -4416,6 +4888,10 @@ function ModelCard({
   )
 }
 
+function shortModelName(name: string): string {
+  return name.length > 12 ? `${name.slice(0, 12)}…` : name
+}
+
 // Human-readable byte size for download progress (e.g. "1.34 GB", "512 MB").
 function formatBytes(bytes: number): string {
   if (!bytes || bytes < 0) return '0 B'
@@ -4457,7 +4933,7 @@ function PourBar({
           title="Manage the running pours in the Pitchers panel"
         >
           <span className="pour-bar-emoji" aria-hidden="true">
-            🫗
+            <PitcherIcon />
           </span>
           <span className="pour-bar-label">
             <b>{runningIds.length} Pitchers pouring…</b>
@@ -4475,7 +4951,7 @@ function PourBar({
       <span className="pour-bar-track" aria-hidden="true" />
       <div className="pour-bar-row">
         <span className="pour-bar-emoji" aria-hidden="true">
-          🫗
+          <PitcherIcon />
         </span>
         <span className="pour-bar-label">
           Pouring <b>“{nameFor(id)}”</b>
@@ -4495,15 +4971,41 @@ function PourBar({
   )
 }
 
+function PlanSteps({ steps, className = '' }: { steps: PlanStep[]; className?: string }): JSX.Element {
+  return (
+    <ul className={`plan-list ${className}`}>
+      {steps.map((step, i) => (
+        <li key={i} className={`plan-step ${step.status}`}>
+          <span className="plan-mark" aria-hidden="true" />
+          <span className="plan-step-text">{step.title}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function PlanBar({
-  steps,
+  plan,
+  needsApproval,
+  showActions,
+  blocked,
+  onRun,
+  onContinue,
+  onDiscard,
   expanded,
   onToggle
 }: {
-  steps: PlanStep[]
+  plan: SavedPlan
+  needsApproval: boolean
+  showActions: boolean
+  blocked: boolean
+  onRun: (mode: RunMode) => void
+  onContinue: () => void
+  onDiscard: () => void
   expanded: boolean
   onToggle: () => void
 }): JSX.Element {
+  const { steps } = plan
   const total = steps.length
   const done = steps.filter((s) => s.status === 'completed').length
   const allDone = done === total
@@ -4517,15 +5019,17 @@ function PlanBar({
     return pending !== -1 ? pending : total - 1
   })()
   const active = steps[activeIdx]
-  const inProgress = active?.status === 'in-progress'
+  const working = active?.status === 'in-progress' && plan.status === 'running'
 
   const summary = allDone
     ? 'Plan complete'
-    : `${active?.title ?? 'Working'}${inProgress ? '…' : ''}`
+    : `${active?.title ?? 'Working'}${working ? '…' : ''}`
+  const tag = plan.status === 'draft' ? 'Proposed' : plan.status === 'paused' ? 'Paused' : ''
   // Position shown as (current/total): the active step's place in the list, or
   // total/total once everything is finished.
   const position = allDone ? total : activeIdx + 1
   const fillPct = total > 0 ? Math.round((done / total) * 100) : 0
+  const blockedHint = blocked ? 'Send or clear your message first' : undefined
 
   return (
     <div className={`plan-bar ${expanded ? 'open' : ''} ${allDone ? 'complete' : ''}`}>
@@ -4536,8 +5040,9 @@ function PlanBar({
         title={expanded ? 'Collapse plan' : 'Expand plan'}
       >
         <span className="plan-bar-caret" aria-hidden="true">
-          ▸
+          <ChevronRightIcon />
         </span>
+        {tag && <span className="plan-bar-tag">{tag}</span>}
         <span className="plan-bar-summary">{summary}</span>
         <span className="plan-bar-count">
           ({position}/{total})
@@ -4547,14 +5052,31 @@ function PlanBar({
         </span>
       </button>
       {expanded && (
-        <ul className="plan-list plan-bar-list">
-          {steps.map((step, i) => (
-            <li key={i} className={`plan-step ${step.status}`}>
-              <span className="plan-mark" aria-hidden="true" />
-              <span className="plan-step-text">{step.title}</span>
-            </li>
-          ))}
-        </ul>
+        <div className="plan-bar-body">
+          {plan.summary && <p className="plan-bar-about">{plan.summary}</p>}
+          <PlanSteps steps={steps} className="plan-bar-list" />
+        </div>
+      )}
+      {showActions && (
+        <div className="plan-bar-actions">
+          {needsApproval ? (
+            <>
+              <button className="continue-chip" onClick={() => onRun('check-in')} disabled={blocked} title={blockedHint}>
+                <CompassIcon /> Run with Check in
+              </button>
+              <button className="continue-chip" onClick={() => onRun('hands-free')} disabled={blocked} title={blockedHint}>
+                <BoltIcon /> Run Hands-free
+              </button>
+            </>
+          ) : (
+            <button className="continue-chip" onClick={onContinue} disabled={blocked} title={blockedHint}>
+              Continue plan
+            </button>
+          )}
+          <button className="continue-chip" onClick={onDiscard}>
+            <TrashIcon /> Discard
+          </button>
+        </div>
       )}
     </div>
   )
@@ -4636,6 +5158,84 @@ function ReasoningLine({
   )
 }
 
+function ToolLine({ entry }: { entry: Extract<Entry, { kind: 'tool' }> }): JSX.Element {
+  const [undoing, setUndoing] = useState(false)
+  const [undoStatus, setUndoStatus] = useState('')
+
+  const undo = async (): Promise<void> => {
+    if (!entry.undoToken || undoing) return
+    setUndoing(true)
+    setUndoStatus('')
+    try {
+      await window.api.undoFileChange(entry.undoToken)
+      setUndoStatus('Undone')
+    } catch (error) {
+      setUndoStatus(error instanceof Error ? error.message : String(error))
+    } finally {
+      setUndoing(false)
+    }
+  }
+
+  return (
+    <div className={`line tool ${entry.ok === false ? 'tool-err' : ''}`}>
+      <span className="tool-label">{entry.label}</span>
+      <span className="tool-detail">{entry.detail}</span>
+      {entry.fileDiff && (
+        <details className="tool-file-diff">
+          <summary>View file diff</summary>
+          <pre className="file-diff">{entry.fileDiff}</pre>
+        </details>
+      )}
+      {entry.undoToken && (
+        <div className="tool-undo">
+          <button type="button" disabled={undoing || undoStatus === 'Undone'} onClick={() => void undo()}>
+            {undoing ? 'Undoing…' : undoStatus === 'Undone' ? 'Undone' : 'Undo'}
+          </button>
+          {undoStatus && undoStatus !== 'Undone' && <span role="alert">{undoStatus}</span>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ReplyContent({ entry }: { entry: Extract<Entry, { kind: 'assistant' }> }): JSX.Element {
+  const contentRef = useRef<HTMLDivElement>(null)
+  const [status, setStatus] = useState('')
+  const html = useMemo(() => DOMPurify.sanitize(marked.parse(entry.text, { async: false })), [entry.text])
+  const [blocks, setBlocks] = useState<string[]>([])
+  useEffect(() => {
+    if (!entry.streaming) {
+      setBlocks(Array.from(contentRef.current?.querySelectorAll('pre code') ?? [], (code) => code.textContent ?? ''))
+    }
+  }, [entry.streaming, html])
+  async function copy(text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text)
+      setStatus('Copied')
+    } catch (error) {
+      setStatus(`Copy failed: ${String(error)}`)
+    }
+  }
+  const stats = entry.stats
+  return (
+    <>
+      <div ref={contentRef} dangerouslySetInnerHTML={{ __html: html }} />
+      {!entry.streaming && (
+        <div className="reply-footer">
+          <button className="continue-chip" onClick={() => void copy(entry.text)}>Copy reply</button>
+          {blocks.map((text, i) => (
+            <button key={i} className="continue-chip" onClick={() => void copy(text)}>
+              {blocks.length === 1 ? 'Copy code' : `Copy code ${i + 1}`}
+            </button>
+          ))}
+          {stats && <span>{(stats.durationMs / 1000).toFixed(1)}s · {stats.steps} steps · {stats.toolCalls} tool calls · {stats.modelRetries} retries</span>}
+          {status && <span role="status">{status}</span>}
+        </div>
+      )}
+    </>
+  )
+}
+
 function Line({
   entry,
   onOpenNapkin
@@ -4644,12 +5244,7 @@ function Line({
   onOpenNapkin?: (napkin: Napkin) => void
 }): JSX.Element {
   if (entry.kind === 'tool') {
-    return (
-      <div className={`line tool ${entry.ok === false ? 'tool-err' : ''}`}>
-        <span className="tool-label">{entry.label}</span>
-        <span className="tool-detail">{entry.detail}</span>
-      </div>
-    )
+    return <ToolLine entry={entry} />
   }
   if (entry.kind === 'napkin') {
     const napkin = entry.napkin
@@ -4661,7 +5256,7 @@ function Line({
           title="Reopen on the napkin"
         >
           <span className="napkin-chip-icon" aria-hidden="true">
-            🧾
+            <DocumentTextIcon />
           </span>
           <span className="napkin-chip-title">{napkin.title}</span>
           <span className="napkin-chip-kind">{napkin.kind}</span>
@@ -4703,7 +5298,7 @@ function Line({
   return (
     <div className={`line ${entry.kind}`}>
       <span className="role">{entry.kind === 'user' ? 'You' : 'Agent'}</span>
-      <span className="bubble">
+      <div className={`bubble ${entry.kind === 'assistant' ? 'chat-markdown' : ''} ${entry.kind === 'assistant' && entry.streaming ? 'streaming' : ''}`}>
         {attachments && attachments.length > 0 && (
           <span className="bubble-attachments">
             {attachments.map((att, i) => (
@@ -4712,7 +5307,7 @@ function Line({
                   <img className="attachment-thumb" src={att.dataUrl} alt={att.name} />
                 ) : (
                   <span className="attachment-icon" aria-hidden="true">
-                    📎
+                    <PaperClipIcon />
                   </span>
                 )}
                 <span className="attachment-name">{att.name}</span>
@@ -4720,7 +5315,11 @@ function Line({
             ))}
           </span>
         )}
-        {entry.text}
+        {entry.kind === 'assistant' ? (
+          <ReplyContent entry={entry} />
+        ) : (
+          entry.text
+        )}
         {entry.kind === 'user' && entry.recipes && entry.recipes.length > 0 && (
           <span className="bubble-attachments recipe-bubble-chips">
             {entry.recipes.map((name, i) => (
@@ -4733,7 +5332,7 @@ function Line({
             ))}
           </span>
         )}
-      </span>
+      </div>
     </div>
   )
 }
@@ -4813,7 +5412,7 @@ function Pantry({
             <p className="pantry-sub">Stock your stand with tools &amp; skills · {stockedCount} stocked</p>
           </div>
           <button className="pantry-close" onClick={onClose} aria-label="Close" title="Close">
-            ✕
+            <XMarkIcon />
           </button>
         </header>
 
@@ -4990,7 +5589,7 @@ function PantryCard({
         <div className="card-title">
           <span className="card-name">{entry.name}</span>
           <span className="badge">{entry.category}</span>
-          {entry.recommended && <span className="badge rec">★ Recommended</span>}
+          {entry.recommended && <span className="badge rec"><StarIcon /> Recommended</span>}
         </div>
         <p className="card-blurb">{entry.blurb}</p>
         <ServerStatusRow state={state} />
@@ -5075,7 +5674,7 @@ function PantryCard({
 
         {entry.homepage && (
           <a className="card-link" href={entry.homepage} target="_blank" rel="noreferrer">
-            Learn more ↗
+            Learn more <PopOutIcon />
           </a>
         )}
       </div>
@@ -5159,7 +5758,7 @@ function NapkinPanel({
     <aside className="napkin-panel">
       <header className="napkin-head">
         <div className="napkin-head-titles">
-          <span className="napkin-brand">🧾 Napkin</span>
+          <span className="napkin-brand"><DocumentTextIcon /> Napkin</span>
           {napkin && <span className="napkin-title">{napkin.title}</span>}
         </div>
         <div className="napkin-head-actions">
@@ -5167,9 +5766,10 @@ function NapkinPanel({
             <button
               className="napkin-folder"
               onClick={() => onOpenFolder(napkin.folderPath!)}
+              aria-label="Open folder in explorer"
               title="Open folder in explorer"
             >
-              📁
+              <FolderOpenIcon />
             </button>
           )}
           {canCopy && (
@@ -5178,7 +5778,7 @@ function NapkinPanel({
               onClick={() => void copySource()}
               title="Copy the source"
             >
-              {copied ? 'Copied ✓' : 'Copy'}
+              {copied ? <>Copied <CheckIcon /></> : 'Copy'}
             </button>
           )}
           <button
@@ -5187,13 +5787,19 @@ function NapkinPanel({
             aria-label="Close napkin"
             title="Close"
           >
-            ✕
+            <XMarkIcon />
           </button>
         </div>
       </header>
       <div className="napkin-body">
         {choice && <NapkinChoicePrompt choice={choice} onChoose={onChoose} />}
-        {napkin && <NapkinContent napkin={napkin} theme={theme} />}
+        {napkin && (
+          <NapkinContent
+            // Chats saved by older versions start this napkin with a folder emoji.
+            napkin={isAutoCreated ? { ...napkin, content: napkin.content.replace(/^📂 /, '') } : napkin}
+            theme={theme}
+          />
+        )}
         {!choice && !napkin && <div className="napkin-empty">Nothing on the napkin.</div>}
       </div>
     </aside>
@@ -5372,7 +5978,7 @@ function NapkinCreatorModal({
         <div className="creator-head">
           <h2 className="creator-title">New Napkin</h2>
           <button className="creator-close" onClick={onClose} aria-label="Close">
-            ✕
+            <XMarkIcon />
           </button>
         </div>
 

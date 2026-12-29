@@ -142,6 +142,7 @@ describe('the agent against a server that streams its replies', () => {
   it('asks again with a larger reply cap when a tool call is cut off, and runs the call it gets', async () => {
     const full = JSON.stringify({ path: 'report.md', content: 'x'.repeat(200) })
     stand.script = [
+      { call: { name: 'load_tools', args: JSON.stringify({ names: ['srv__write'] }) } },
       { call: { name: 'srv__write', args: full.slice(0, 90) }, finish: 'length' },
       { call: { name: 'srv__write', args: full } },
       { text: 'The file is written.' }
@@ -150,7 +151,7 @@ describe('the agent against a server that streams its replies', () => {
 
     const events = await run()
 
-    expect(stand.requests.map((r) => r.max_completion_tokens)).toEqual([2048, 4096, 4096])
+    expect(stand.requests.map((r) => r.max_completion_tokens)).toEqual([2048, 2048, 4096, 4096])
     expect(written).toEqual([{ path: 'report.md', content: 'x'.repeat(200) }])
     expect(doneOf(events).reason).toBe('final')
     expect(events.some((e) => e.type === 'agent_notice')).toBe(true)
@@ -162,6 +163,7 @@ describe('the agent against a server that streams its replies', () => {
       JSON.stringify({ steps: [{ title: 'write the files', status }] })
     stand.script = [
       { call: { name: 'update_plan', args: plan('in-progress') } },
+      { call: { name: 'load_tools', args: JSON.stringify({ names: ['srv__write'] }) } },
       // One whole call, then a second that was cut off right after its name.
       {
         calls: [
@@ -178,7 +180,7 @@ describe('the agent against a server that streams its replies', () => {
 
     const events = await run()
 
-    expect(stand.requests.map((r) => r.max_completion_tokens)).toEqual([2048, 2048, 4096, 4096, 4096])
+    expect(stand.requests.map((r) => r.max_completion_tokens)).toEqual([2048, 2048, 2048, 4096, 4096, 4096])
     // Only the call of the complete retry ran, once.
     expect(written).toHaveLength(1)
     expect(doneOf(events).reason).toBe('final')

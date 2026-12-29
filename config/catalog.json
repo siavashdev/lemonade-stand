@@ -1,5 +1,5 @@
 {
-  "$schema-note": "The Pantry's Market: a curated list of MCP servers the user can stock. Enabling one materializes an entry in servers.json. `{{path}}` in args is replaced with a folder/file the user picks. An entry's `options` become settings on its Pantry card, each adding launcher args (a `select` picks one choice's args, a `toggle` adds its args when on). Add your own entries here to grow the Market.",
+  "$schema-note": "The Pantry's Market: a curated list of MCP servers the user can stock. Enabling one materializes an entry in servers.json. `{{path}}` in args is replaced with a folder/file the user picks. An entry's `options` become settings on its Pantry card, each adding launcher args (a `select` picks one choice's args, a `toggle` adds its args when on). `readOnlyTools` names tools that change nothing, for a server that does not label them itself. Add your own entries here to grow the Market.",
   "entries": [
     {
       "id": "lemonade",
@@ -44,6 +44,7 @@
       "transport": "stdio",
       "command": "uvx",
       "args": ["mcp-server-fetch"],
+      "readOnlyTools": ["fetch"],
       "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch"
     },
     {
@@ -109,6 +110,17 @@
       "transport": "stdio",
       "command": "uvx",
       "args": ["mcp-server-git", "--repository", "{{path}}"],
+      "readOnlyTools": [
+        "git_status",
+        "git_diff_unstaged",
+        "git_diff_staged",
+        "git_diff",
+        "git_diff_summary",
+        "git_log",
+        "git_show",
+        "git_branch",
+        "git_remote"
+      ],
       "needsPath": true,
       "pathKind": "folder",
       "pathLabel": "Git repository folder",
@@ -132,6 +144,7 @@
       "transport": "stdio",
       "command": "uvx",
       "args": ["mcp-server-time"],
+      "readOnlyTools": ["get_current_time", "convert_time", "get_time_ago"],
       "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/time"
     },
     {
@@ -142,6 +155,7 @@
       "transport": "stdio",
       "command": "uvx",
       "args": ["--with", "mcp<2", "mcp-server-sqlite", "--db-path", "{{path}}"],
+      "readOnlyTools": ["read_query", "list_tables", "describe_table"],
       "note": "`--with mcp<2` is deliberate: this archived server was never updated for the MCP Python SDK 2.x that uvx otherwise resolves, and it crashes on start with \"'Server' object has no attribute 'list_resources'\". Drop the pin only if the server is replaced or updated.",
       "needsPath": true,
       "pathKind": "file",

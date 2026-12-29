@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { JSX, PointerEvent as ReactPointerEvent } from 'react'
 import type { MonitorSample } from '@shared/types'
-import { ChartBarIcon, PopOutIcon } from './icons'
+import { ChartBarIcon, PopOutIcon, XMarkIcon } from './icons'
 import { subscribeMonitor } from './monitorFeed'
 import {
   MAX_REQUEST_ROWS,
@@ -276,7 +276,7 @@ export function MonitorPanel({
               <PopOutIcon />
             </button>
             <button className="pantry-close" onClick={onClose} aria-label="Close" title="Close">
-              ✕
+              <XMarkIcon />
             </button>
           </div>
         )}

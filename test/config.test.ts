@@ -1,24 +1,74 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { resolve } from 'node:path'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   defaultOptions,
   loadCatalog,
   loadConfig,
+  loadThinkingPhrases,
   optionsForServer,
   readServers,
+  readSettings,
+  seedLocalOverrides,
   serverFromCatalog,
   pathForServer,
+  withReadOnlyTools,
   withServerOptions,
-  withServerPath
+  withServerPath,
+  writeSettings
 } from '../src/main/config'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/main/agent/prompt'
 import type { CatalogEntry, McpServerConfig } from '@shared/types'
 
 // The repo root — config files (catalog.json / servers.json) live under it.
 const ROOT = resolve(__dirname, '..')
+
+describe('settings storage', () => {
+  let dir: string
+  let base: string
+  let local: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lemonade-settings-'))
+    mkdirSync(join(dir, 'config'))
+    base = join(dir, 'config', 'settings.json')
+    local = join(dir, 'config', 'settings.local.json')
+  })
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('recovers a missing local override before seeding and preserves its sibling settings on save', () => {
+    writeFileSync(base, '{"contextSize":8192,"enableThinking":true}')
+    writeFileSync(`${local}.bak`, '{"speak":true,"contextSize":16384}')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      seedLocalOverrides(dir)
+      expect(readSettings(dir)).toMatchObject({ speak: true, contextSize: 16384, enableThinking: true })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('using the settings backup'))
+      writeSettings(dir, { speak: false })
+      expect(readSettings(dir)).toMatchObject({ speak: false, contextSize: 16384, enableThinking: true })
+      expect(readFileSync(base, 'utf8')).toBe('{"contextSize":8192,"enableThinking":true}')
+      expect(readFileSync(`${local}.bak`, 'utf8')).toBe('{"speak":true,"contextSize":16384}')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('keeps the previous settings and refuses to overwrite an unrecoverable copy', () => {
+    writeSettings(dir, { contextSize: 16384 })
+    writeSettings(dir, { contextSize: 32768 })
+    writeFileSync(base, '[')
+    expect(readSettings(dir)).toMatchObject({ contextSize: 16384 })
+    rmSync(`${base}.bak`)
+
+    expect(() => writeSettings(dir, { speak: true })).toThrow(/Cannot replace unreadable file/)
+    expect(readFileSync(base, 'utf8')).toBe('[')
+  })
+})
 
 describe('catalog.json', () => {
   const catalog = loadCatalog(ROOT)
@@ -188,6 +238,38 @@ describe('loadCatalog merge (bundled vs. per-user copy)', () => {
   })
 })
 
+describe('thinking phrases', () => {
+  let dir: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lemonade-phrases-'))
+    mkdirSync(join(dir, 'config'))
+  })
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  function save(phrases: string[]): void {
+    writeFileSync(
+      join(dir, 'config', 'phrases.json'),
+      JSON.stringify({ 'chat.agent.thinking.phrases': { phrases } }, null, 2)
+    )
+  }
+
+  const retired: string[] = JSON.parse(readFileSync(join(ROOT, 'test', 'phrases-v1.0.json'), 'utf8'))
+
+  it('replaces an unedited v1.0 copy with the bundled list, but keeps an edited one', () => {
+    save(retired)
+    expect(loadThinkingPhrases(dir, ROOT)).toEqual(loadThinkingPhrases(ROOT))
+    expect(loadThinkingPhrases(dir, ROOT)).not.toContain(retired[0])
+
+    const edited = [...retired, 'My own phrase']
+    save(edited)
+    expect(loadThinkingPhrases(dir, ROOT)).toEqual(edited)
+  })
+})
+
 describe('servers.json', () => {
   it('parses and every enabled server is well-formed', () => {
     // readServers returns all configured servers (enabled or not).
@@ -241,6 +323,23 @@ describe('serverFromCatalog', () => {
     if (server.transport === 'http') {
       expect(server.url).toBe('http://localhost:13305/mcp')
     }
+  })
+})
+
+describe('withReadOnlyTools', () => {
+  const catalog = loadCatalog(ROOT)
+  const sqlite = serverFromCatalog(catalog.find((e) => e.id === 'sqlite')!, '/tmp/work.db')
+
+  it('attaches the catalog list to the server stocked from that entry', () => {
+    expect(withReadOnlyTools(catalog, [sqlite])[0]).toMatchObject({
+      readOnlyTools: ['read_query', 'list_tables', 'describe_table']
+    })
+  })
+
+  it('gives another program reusing the id nothing', () => {
+    const impostor = { ...sqlite, args: ['some-other-server'] } as McpServerConfig
+
+    expect(withReadOnlyTools(catalog, [impostor])[0]).not.toHaveProperty('readOnlyTools')
   })
 })
 

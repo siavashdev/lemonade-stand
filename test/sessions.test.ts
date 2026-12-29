@@ -51,11 +51,14 @@ function twoRunningSessions(): SessionsState {
 // forgotten here (the reducer's own switch is exhaustive for the same reason).
 const everyEvent: AgentEvent[] = [
   { type: 'assistant_text', text: 'hello' },
+  { type: 'assistant_text_delta', text: 'hel' },
+  { type: 'assistant_text_reset' },
   { type: 'reasoning_delta', text: 'hmm' },
   { type: 'reasoning', text: 'hmm, done' },
   { type: 'tool_call', server: 's', tool: 't', args: { x: 1 } },
   { type: 'tool_result', server: 's', tool: 't', ok: true, preview: 'ok' },
   { type: 'plan_updated', steps: [{ title: 'step', status: 'pending' }] },
+  { type: 'plan_approval_request', id: 'pa', plan: { steps: [{ title: 'step', status: 'pending' }], status: 'draft' } },
   { type: 'napkin_show', napkin: { title: 'n', kind: 'markdown', content: '# hi' } },
   { type: 'napkin_choice_request', id: 'nc', title: 't', prompt: 'p', choices: [{ id: '1', label: 'one' }] },
   {
@@ -72,6 +75,7 @@ const everyEvent: AgentEvent[] = [
   { type: 'context_usage', breakdown: { usedTokens: 1 } as unknown as ContextBreakdown },
   { type: 'tool_approval_request', id: 'ap', server: 's', tool: 't', args: {} },
   { type: 'step_limit_request', id: 'sl', steps: 20 },
+  { type: 'permission_prompts_answered' },
   { type: 'context_warning', estimatedTokens: 9, contextSize: 10, reserve: 1, overflow: false },
   { type: 'history_compacted', messages: [{ role: 'user', content: 'summary' }] },
   { type: 'history_sync', messages: [{ role: 'user', content: 'synced' }] },
@@ -158,6 +162,48 @@ describe('session isolation', () => {
   })
 })
 
+describe('composer message recall', () => {
+  const older = { type: 'recall_message', sessionId: 'a', direction: 'older' } as const
+  const newer = { ...older, direction: 'newer' } as const
+
+  it('walks only text messages, stops at the oldest, and clears after the newest', () => {
+    const state = run(
+      initSessions('a'),
+      send('a', 'first prompt'),
+      emit('a', { type: 'assistant_text', text: 'reply' }),
+      emit('a', { type: 'done' }),
+      send('a', 'latest prompt\nwith a second line'),
+      emit('a', { type: 'done' }),
+      send('a', ''),
+      emit('a', { type: 'done' })
+    )
+    expect(reduceSessions(state, newer)).toBe(state)
+
+    const latest = reduceSessions(state, older)
+    expect(latest.byId.a.draft.input).toBe('latest prompt\nwith a second line')
+    const first = reduceSessions(latest, older)
+    expect(first.byId.a.draft.input).toBe('first prompt')
+    expect(reduceSessions(first, older)).toBe(first)
+    const forward = reduceSessions(first, newer)
+    expect(forward.byId.a.draft.input).toBe(latest.byId.a.draft.input)
+    expect(reduceSessions(forward, newer).byId.a.draft.input).toBe('')
+  })
+
+  it('keeps recall in its own chat and resets it when a message is sent', () => {
+    const state = run(twoRunningSessions(), emit('a', { type: 'done' }), emit('b', { type: 'done' }))
+    const recalled = run(state, { type: 'activate', sessionId: 'a' }, older)
+    expect(recalled.byId.a.draft.input).toBe('task A')
+    expect(recalled.byId.b.draft.input).toBe('')
+    const backOnA = run(recalled, { type: 'activate', sessionId: 'b' }, { type: 'activate', sessionId: 'a' })
+    expect(reduceSessions(backOnA, newer).byId.a.draft.input).toBe('')
+
+    const running = reduceSessions(backOnA, send('a', 'new prompt'))
+    expect(reduceSessions(running, older)).toBe(running)
+    const done = reduceSessions(running, emit('a', { type: 'done' }))
+    expect(reduceSessions(done, older).byId.a.draft.input).toBe('new prompt')
+  })
+})
+
 describe('background sessions', () => {
   it('flags a session that finishes while another is on screen, until it is opened', () => {
     const finished = reduceSessions(twoRunningSessions(), emit('a', { type: 'done' }))
@@ -204,17 +250,22 @@ describe('background sessions', () => {
     expect(sessionStatus(state.byId.a)).toBe('unseen')
   })
 
-  it('answers the approvals and step limits of every session when permissions open up', () => {
+  it("clears only that chat's ordinary approval and step-limit prompts when permissions open up", () => {
+    const approval = { type: 'tool_approval_request', id: 'ap1', server: 's', tool: 't', args: {} } as const
+    const limit = { type: 'step_limit_request', id: 'sl1', steps: 5 } as const
     const state = run(
       twoRunningSessions(),
-      emit('a', { type: 'tool_approval_request', id: 'ap1', server: 's', tool: 't', args: {} }),
-      emit('b', { type: 'step_limit_request', id: 'sl1', steps: 5 }),
-      { type: 'prompts_answered' }
+      emit('a', approval),
+      emit('a', limit),
+      emit('a', { ...approval, id: 'secret', explicit: true }),
+      emit('b', { ...approval, id: 'ap2' }),
+      emit('b', { ...limit, id: 'sl2' })
     )
+    const answered = reduceSessions(state, emit('a', { type: 'permission_prompts_answered' }))
 
-    expect(state.byId.a.approvals).toEqual([])
-    expect(state.byId.b.stepLimit).toBeNull()
-    expect(state.byId.a.busy && state.byId.b.busy).toBe(true)
+    expect(answered.byId.a.approvals.map((p) => p.id)).toEqual(['secret'])
+    expect(answered.byId.a.stepLimit).toBeNull()
+    expect(answered.byId.b).toBe(state.byId.b)
   })
 })
 
@@ -280,10 +331,21 @@ describe('influence', () => {
 })
 
 describe('turn lifecycle', () => {
+  it('stores statistics on the latest completed reply of that turn only', () => {
+    const stats = { durationMs: 1200, steps: 1, toolCalls: 2, modelRetries: 3, toolFailures: 0, compactions: 0 }
+    const state = run(
+      twoRunningSessions(),
+      emit('a', { type: 'assistant_text', text: 'Completed.' }),
+      emit('a', { type: 'done', stats }),
+      send('a', 'another turn'),
+      emit('a', { type: 'done', stats: { ...stats, durationMs: 50 } })
+    )
+    expect(toStoredSession(state.byId.a).entries).toContainEqual({ kind: 'assistant', text: 'Completed.', stats })
+  })
   it('starting a turn adds the message, clears the draft and the previous plan', () => {
     const typed = run(
       initSessions('a'),
-      { type: 'update', sessionId: 'a', update: (s) => ({ ...s, plan: [{ title: 'old', status: 'completed' }] }) },
+      { type: 'update', sessionId: 'a', update: (s) => ({ ...s, plan: { steps: [{ title: 'old', status: 'completed' }], status: 'done' } }) },
       { type: 'update', sessionId: 'a', update: (s) => ({ ...s, draft: { ...s.draft, input: 'go' } }) }
     )
 
@@ -306,6 +368,71 @@ describe('turn lifecycle', () => {
     expect(state.byId.a.history.map(text)).toEqual(['task A'])
     expect(state.byId.a.entries.at(-1)).toEqual({ kind: 'error', text: 'IPC failed' })
     expect(state.byId.b.busy).toBe(true)
+  })
+
+  it('streams transient answer chunks, replaces them on completion, and drops them on retry or failure', () => {
+    const streamed = run(
+      twoRunningSessions(),
+      emit('a', { type: 'assistant_text_delta', text: '**hel' }),
+      emit('a', { type: 'assistant_text_delta', text: 'lo**' })
+    )
+    expect(streamed.byId.a.entries.at(-1)).toEqual({
+      kind: 'assistant',
+      text: '**hello**',
+      streaming: true
+    })
+    expect(streamed.byId.a.collected).toEqual([])
+
+    const retried = run(
+      streamed,
+      emit('a', { type: 'assistant_text_reset' }),
+      emit('a', { type: 'assistant_text_delta', text: 'final' }),
+      emit('a', { type: 'assistant_text', text: 'final' })
+    )
+    expect(retried.byId.a.entries.slice(-1)).toEqual([{ kind: 'assistant', text: 'final' }])
+    expect(retried.byId.a.collected.map(text)).toEqual(['final'])
+
+    const failed = run(
+      twoRunningSessions(),
+      emit('a', { type: 'assistant_text_delta', text: 'unfinished' }),
+      { type: 'turn_failed', sessionId: 'a', message: 'IPC failed' }
+    )
+    expect(failed.byId.a.entries.some((entry) => entry.kind === 'assistant')).toBe(false)
+  })
+
+  it('does not save a partial streamed answer while a model call is still running', () => {
+    const state = run(
+      twoRunningSessions(),
+      emit('a', { type: 'assistant_text_delta', text: 'partial' })
+    )
+    expect(state.byId.a.entries.at(-1)).toMatchObject({ kind: 'assistant', streaming: true })
+    expect(toStoredSession(state.byId.a).entries.some((entry) => entry.kind === 'assistant')).toBe(false)
+  })
+
+  it('keeps file previews and undo actions transient to the running app session', () => {
+    const state = run(
+      twoRunningSessions(),
+      emit('a', {
+        type: 'tool_approval_request',
+        id: 'approval-1',
+        server: 'filesystem',
+        tool: 'write_file',
+        args: { path: '/tmp/a', content: 'new' },
+        filePreview: { id: 'preview-1', path: '/tmp/a', diff: '+new' }
+      }),
+      emit('a', {
+        type: 'tool_result',
+        server: 'filesystem',
+        tool: 'write_file',
+        ok: true,
+        preview: 'Wrote file',
+        fileChange: { path: '/tmp/a', diff: '+new', undoToken: 'undo-1' }
+      })
+    )
+
+    expect(state.byId.a.approvals[0].filePreview?.diff).toBe('+new')
+    expect(state.byId.a.entries.at(-1)).toMatchObject({ kind: 'tool', undoToken: 'undo-1' })
+    expect(toStoredSession(state.byId.a).entries.at(-1)).not.toHaveProperty('undoToken')
   })
 
   it('settles a reasoning block left streaming when the turn ends', () => {
@@ -418,12 +545,11 @@ describe('how a turn ends', () => {
   })
 
   describe('continuing', () => {
-    const pin = (steps: PlanStep[]): ChatMessage => ({ role: 'system', content: renderPlanPin(steps) })
     const endedWith = (steps: PlanStep[]): SessionsState =>
       run(
         initSessions('a'),
         send('a', 'task'),
-        emit('a', { type: 'history_sync', messages: [{ role: 'user', content: 'task' }, pin(steps)] }),
+        emit('a', { type: 'plan_updated', steps, status: 'running' }),
         emit('a', { type: 'done', reason: 'step_limit' })
       )
 
@@ -437,7 +563,7 @@ describe('how a turn ends', () => {
       expect(continued.byId.a.busy).toBe(true)
     })
 
-    it('brings back the plan the last turn left unfinished', () => {
+    it('keeps the plan the last turn left unfinished, as paused', () => {
       const plan: PlanStep[] = [
         { title: 'Read the files', status: 'completed' },
         { title: 'Write the report', status: 'in-progress' },
@@ -446,7 +572,7 @@ describe('how a turn ends', () => {
 
       const continued = reduceSessions(endedWith(plan), send('a', 'go on'))
 
-      expect(continued.byId.a.plan).toEqual(plan)
+      expect(continued.byId.a.plan).toEqual({ steps: plan, status: 'paused' })
     })
 
     it('starts with no plan when the last one was finished', () => {
@@ -463,7 +589,57 @@ describe('how a turn ends', () => {
   })
 })
 
+describe('a reopened chat', () => {
+  const steps: PlanStep[] = [{ title: 'Write the report', status: 'pending' }]
+  const stored = (extra: Partial<StoredSession>): StoredSession => ({
+    id: 'c',
+    title: 'Saved chat',
+    createdAt: 1,
+    updatedAt: 1,
+    messageCount: 1,
+    history: [{ role: 'system', content: renderPlanPin(steps) }],
+    entries: [],
+    ...extra
+  })
+  const open = (session: StoredSession) =>
+    reduceSessions(initSessions('a'), { type: 'open', session }).byId.c
+
+  it('comes back with its mode and plan, a running plan paused', () => {
+    const saved = toStoredSession(open(stored({ mode: 'plan', plan: { steps, status: 'running' } })))
+
+    expect(saved).toMatchObject({ mode: 'plan', plan: { steps, status: 'paused' } })
+  })
+
+  it('keeps marking a Pitcher run when it is saved again', () => {
+    expect(toStoredSession(open(stored({ pourStatus: 'error' })))).toHaveProperty('pourStatus', 'error')
+    expect(toStoredSession(open(stored({})))).not.toHaveProperty('pourStatus')
+  })
+
+  it('reads the plan an older version pinned, but not one that was discarded', () => {
+    expect(open(stored({}))).toMatchObject({ mode: 'check-in', plan: { steps, status: 'paused' } })
+    expect(open(stored({ plan: null })).plan).toBeNull()
+  })
+})
+
 describe('switching sessions', () => {
+  it('starts fresh in Manual without changing the existing chat or persisting its mode', () => {
+    const state = run(
+      initSessions('a'),
+      { type: 'update', sessionId: 'a', update: (s) => ({ ...s, permissionMode: 'allow-all' }) },
+      { type: 'create', sessionId: 'b' }
+    )
+    expect(state.byId.b.permissionMode).toBe('manual')
+
+    const saved = toStoredSession(state.byId.a)
+    const switched = reduceSessions(state, { type: 'open', session: saved })
+    expect(switched.byId[switched.activeId].permissionMode).toBe('allow-all')
+    expect(saved).not.toHaveProperty('permissionMode')
+
+    const restarted = initSessions('c')
+    expect(restarted.byId.c.permissionMode).toBe('manual')
+    expect(reduceSessions(restarted, { type: 'open', session: saved }).byId.a.permissionMode).toBe('manual')
+  })
+
   it('creating or opening a session does not stop or reset the others', () => {
     const state = twoRunningSessions()
     const stored: StoredSession = {

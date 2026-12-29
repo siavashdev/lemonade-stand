@@ -573,6 +573,26 @@ describe('chat() options for one call', () => {
     fake.entries['Qwen3-4B'] = { id: 'Qwen3-4B', recipe: 'llamacpp', downloaded: true }
   })
 
+  describe('chat() user-facing text streaming', () => {
+    it('streams visible content while suppressing inline reasoning across chunk boundaries', async () => {
+      fake.entries['Qwen3-4B'] = { id: 'Qwen3-4B', recipe: 'llamacpp', downloaded: true }
+      fake.chatPieces = ['Hello <thi', 'nk>private thought</thi', 'nk> world']
+      client = new LemonadeClient(fake.url, '', 'Qwen3-4B')
+      const deltas: string[] = []
+
+      await client.chat(
+        [{ role: 'user', content: 'hi' }],
+        [],
+        undefined,
+        undefined,
+        { onTextDelta: (delta) => deltas.push(delta) }
+      )
+
+      expect(deltas.join('')).toBe('Hello  world')
+      expect(deltas.join('')).not.toContain('private thought')
+    })
+  })
+
   it('raises, drops or keeps the reply cap for that call only', async () => {
     client = new LemonadeClient(fake.url, '', 'Qwen3-4B', undefined, 512, 2048)
 

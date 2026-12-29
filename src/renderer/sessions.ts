@@ -10,6 +10,7 @@
 
 import type {
   AgentEvent,
+  AgentMode,
   ChatMessage,
   ContextBreakdown,
   DoneReason,
@@ -17,13 +18,19 @@ import type {
   MessageAttachment,
   Napkin,
   NapkinChoice,
+  PermissionMode,
   PitcherProposal,
-  PlanStep,
+  SavedPlan,
   StoredSession,
   TranscriptEntry
 } from '@shared/types'
 import { endNotice } from '@shared/end-reasons'
-import { unfinishedPlanFrom } from '@shared/plan-pin'
+import {
+  normalizeAgentMode,
+  normalizeSavedPlan,
+  settlePlan,
+  unfinishedPlanFrom
+} from '@shared/plan-pin'
 
 /** A tool call awaiting the user's approval decision. */
 export interface PendingApproval {
@@ -31,6 +38,9 @@ export interface PendingApproval {
   server: string
   tool: string
   args: unknown
+  filePreview?: { id: string; path: string; diff: string; warning?: string }
+  mutationWarning?: string
+  explicit?: boolean
 }
 
 /** A message the user sent while the agent was mid-turn. It sits in the composer's
@@ -48,6 +58,8 @@ export interface Draft {
   input: string
   attachments: MessageAttachment[]
   recipeIds: string[]
+  /** Position in the transcript while browsing earlier messages. */
+  recalledEntryIndex?: number
 }
 
 export interface SessionRuntime {
@@ -55,6 +67,8 @@ export interface SessionRuntime {
   /** The model-suggested title. Empty until one arrives; the saved file then
    * falls back to the start of the first message. */
   title: string
+  /** Kept so continuing a Pitcher run's chat doesn't lose its outcome. */
+  pourStatus?: StoredSession['pourStatus']
   createdAt: number
   /** The visual transcript. */
   entries: TranscriptEntry[]
@@ -62,12 +76,19 @@ export interface SessionRuntime {
   history: ChatMessage[]
   /** A turn is running. */
   busy: boolean
+  turnEntryStart: number
   /** Messages the running turn has produced so far; added to `history` when it ends. */
   collected: ChatMessage[]
   /** Why the last turn ended, or null while one is running (or before the first).
    * Not saved: a conversation reopened from disk offers no one-click Continue. */
   endReason: DoneReason | null
-  plan: PlanStep[] | null
+  /** How far the agent goes on its own in this chat. */
+  mode: AgentMode
+  /** Tool approval mode for this live chat; not saved to History. */
+  permissionMode: PermissionMode
+  plan: SavedPlan | null
+  /** Plan first: the model asked to carry out the plan and waits for the answer. */
+  planApproval: { id: string; plan: SavedPlan } | null
   napkin: Napkin | null
   napkinChoice: { id: string; title: string; prompt: string; choices: NapkinChoice[] } | null
   pitcherProposal: { id: string; draft: PitcherProposal } | null
@@ -80,6 +101,7 @@ export interface SessionRuntime {
   unseen: boolean
   /** Bumped whenever the saved content (transcript, history, title) changes. */
   revision: number
+  saveError?: string
 }
 
 export interface SessionsState {
@@ -96,11 +118,15 @@ export function createRuntime(id: string, createdAt: number = Date.now()): Sessi
     title: '',
     createdAt,
     entries: [],
+    turnEntryStart: 0,
     history: [],
     busy: false,
     collected: [],
     endReason: null,
+    mode: 'check-in',
+    permissionMode: 'manual',
     plan: null,
+    planApproval: null,
     napkin: null,
     napkinChoice: null,
     pitcherProposal: null,
@@ -119,9 +145,20 @@ export function runtimeFromStored(session: StoredSession): SessionRuntime {
   return {
     ...createRuntime(session.id, session.createdAt),
     title: session.title,
+    pourStatus: session.pourStatus,
     entries: settleReasoning(session.entries ?? []),
-    history: session.history ?? []
+    history: session.history ?? [],
+    mode: normalizeAgentMode(session.mode),
+    plan: storedPlan(session)
   }
+}
+
+/** The saved plan, not running any more. An older file has no plan field and keeps
+ * an unfinished one pinned in its history. */
+function storedPlan(session: StoredSession): SavedPlan | null {
+  if (session.plan !== undefined) return settlePlan(normalizeSavedPlan(session.plan))
+  const steps = unfinishedPlanFrom(session.history ?? [])
+  return steps ? { steps, status: 'paused' } : null
 }
 
 export function initSessions(id: string): SessionsState {
@@ -134,7 +171,8 @@ export function needsInput(s: SessionRuntime): boolean {
     s.approvals.length > 0 ||
     s.stepLimit !== null ||
     s.napkinChoice !== null ||
-    s.pitcherProposal !== null
+    s.pitcherProposal !== null ||
+    s.planApproval !== null
   )
 }
 
@@ -177,9 +215,16 @@ export function toStoredSession(s: SessionRuntime, model?: string): StoredSessio
     createdAt: s.createdAt,
     updatedAt: Date.now(),
     messageCount: countMessages(s.history),
+    ...(s.pourStatus ? { pourStatus: s.pourStatus } : {}),
     model,
     history: s.history,
-    entries: settleReasoning(s.entries)
+    mode: s.mode,
+    plan: s.plan,
+    entries: settleReasoning(s.entries.filter((entry) => entry.kind !== 'assistant' || !entry.streaming)).map((entry) => {
+      if (entry.kind !== 'tool' || !entry.undoToken) return entry
+      const { undoToken: _undoToken, ...stored } = entry
+      return stored
+    })
   }
 }
 
@@ -207,6 +252,7 @@ function restoreQueued(s: SessionRuntime, ids?: string[]): SessionRuntime {
     draft: {
       ...s.draft,
       input: text ? [text, s.draft.input.trim()].filter(Boolean).join('\n\n') : s.draft.input,
+      recalledEntryIndex: text ? undefined : s.draft.recalledEntryIndex,
       attachments: [...back.flatMap((q) => q.attachments ?? []), ...s.draft.attachments]
     }
   }
@@ -222,7 +268,7 @@ function addEntry(s: SessionRuntime, entry: TranscriptEntry): SessionRuntime {
 function endTurn(s: SessionRuntime, onScreen: boolean, keepReplies: boolean): SessionRuntime {
   return restoreQueued({
     ...s,
-    entries: settleReasoning(s.entries),
+    entries: settleReasoning(s.entries.filter((e) => e.kind !== 'assistant' || !e.streaming)),
     history: keepReplies ? [...s.history, ...s.collected] : s.history,
     collected: [],
     busy: false,
@@ -230,6 +276,8 @@ function endTurn(s: SessionRuntime, onScreen: boolean, keepReplies: boolean): Se
     stepLimit: null,
     napkinChoice: null,
     pitcherProposal: null,
+    planApproval: null,
+    plan: settlePlan(s.plan),
     unseen: !onScreen
   })
 }
@@ -240,10 +288,32 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
     case 'assistant_text':
       // An empty reply is never an answer: nothing is shown or kept for it.
       if (!event.text.trim()) return s
-      return {
-        ...addEntry(s, { kind: 'assistant', text: event.text }),
-        collected: [...s.collected, { role: 'assistant', content: event.text }]
+      {
+        const last = s.entries[s.entries.length - 1]
+        const entries = last?.kind === 'assistant' && last.streaming ? s.entries.slice(0, -1) : s.entries
+        return {
+          ...s,
+          entries: [...entries, { kind: 'assistant', text: event.text }],
+          collected: [...s.collected, { role: 'assistant', content: event.text }]
+        }
       }
+    case 'assistant_text_delta': {
+      if (!event.text) return s
+      const last = s.entries[s.entries.length - 1]
+      if (last?.kind === 'assistant' && last.streaming) {
+        return {
+          ...s,
+          entries: [...s.entries.slice(0, -1), { ...last, text: last.text + event.text }]
+        }
+      }
+      return addEntry(s, { kind: 'assistant', text: event.text, streaming: true })
+    }
+    case 'assistant_text_reset': {
+      const last = s.entries[s.entries.length - 1]
+      return last?.kind === 'assistant' && last.streaming
+        ? { ...s, entries: s.entries.slice(0, -1) }
+        : s
+    }
     case 'reasoning_delta': {
       // A chunk of live chain-of-thought. Append to the in-progress reasoning
       // block if one is still streaming; otherwise start a fresh one.
@@ -273,13 +343,30 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
       return addEntry(s, {
         kind: 'tool',
         label: `${event.server} ← ${event.tool}`,
-        detail: event.preview,
-        ok: event.ok
+        detail: event.fileChange?.warning
+          ? `${event.preview}\n${event.fileChange.warning}`
+          : event.preview,
+        ok: event.ok,
+        ...(event.fileChange?.undoToken ? { undoToken: event.fileChange.undoToken } : {}),
+        ...(event.fileChange?.diff ? { fileDiff: event.fileChange.diff } : {})
       })
     case 'plan_updated':
       // Drives the sticky plan bar above the composer; it updates in place as the
-      // model works through the steps.
-      return { ...s, plan: event.steps }
+      // model works through the steps. No steps means the plan was cleared.
+      return {
+        ...s,
+        plan:
+          event.steps.length > 0
+            ? {
+                steps: event.steps,
+                status: event.status ?? 'running',
+                ...(event.summary ? { summary: event.summary } : {})
+              }
+            : null
+      }
+    case 'plan_approval_request':
+      // The loop stays blocked until the user decides.
+      return { ...s, planApproval: { id: event.id, plan: event.plan } }
     case 'napkin_show':
       // Open it on the side panel and leave a reopenable chip in the transcript so
       // it persists with the saved conversation.
@@ -304,11 +391,21 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
         ...s,
         approvals: [
           ...s.approvals,
-          { id: event.id, server: event.server, tool: event.tool, args: event.args }
+          {
+            id: event.id,
+            server: event.server,
+            tool: event.tool,
+            args: event.args,
+            ...(event.filePreview ? { filePreview: event.filePreview } : {}),
+            ...(event.mutationWarning ? { mutationWarning: event.mutationWarning } : {}),
+            ...(event.explicit ? { explicit: true } : {})
+          }
         ]
       }
     case 'step_limit_request':
       return { ...s, stepLimit: { id: event.id, steps: event.steps } }
+    case 'permission_prompts_answered':
+      return { ...s, approvals: s.approvals.filter((approval) => approval.explicit), stepLimit: null }
     case 'context_warning': {
       const usable = event.contextSize - event.reserve
       const text = event.overflow
@@ -355,9 +452,13 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
     case 'done': {
       // An early end is explained at the very end of the turn's transcript, unless
       // the turn's last line is already an error that says why.
-      const explained = s.entries.at(-1)?.kind === 'error'
-      const notice = explained ? null : endNotice(event.reason)
-      const noted = notice ? addEntry(s, { kind: 'warning', text: notice }) : s
+      const notice = s.entries.at(-1)?.kind === 'error' ? null : endNotice(event.reason)
+      const last = s.entries.findLastIndex((entry) => entry.kind === 'assistant' && !entry.streaming)
+      const reply = s.entries[last]
+      const completed = event.stats && last >= s.turnEntryStart && reply?.kind === 'assistant'
+        ? { ...s, entries: s.entries.map((entry, i) => i === last ? { ...reply, stats: event.stats } : entry) }
+        : s
+      const noted = notice ? addEntry(completed, { kind: 'warning', text: notice }) : completed
       return { ...endTurn(noted, onScreen, true), endReason: event.reason ?? null }
     }
     case 'audio':
@@ -369,6 +470,7 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean): Se
 export type SessionsAction =
   /** An event from a session's running turn. Unknown sessions are ignored. */
   | { type: 'event'; sessionId: string; event: AgentEvent }
+  | { type: 'recall_message'; sessionId: string; direction: 'older' | 'newer' }
   /** The user sent a message: add it and start the turn. */
   | { type: 'turn_started'; sessionId: string; message: ChatMessage; entry: TranscriptEntry }
   /** The send itself failed (the turn never reported back). */
@@ -393,8 +495,6 @@ export type SessionsAction =
   | { type: 'update'; sessionId: string; update: (s: SessionRuntime) => SessionRuntime }
   /** The same small change to every session. */
   | { type: 'update_all'; update: (s: SessionRuntime) => SessionRuntime }
-  /** Answer the approvals and step-limit prompts of every session. */
-  | { type: 'prompts_answered' }
 
 /** Store `next`, bumping its revision when the saved content changed. */
 function commit(state: SessionsState, next: SessionRuntime): SessionsState {
@@ -402,7 +502,11 @@ function commit(state: SessionsState, next: SessionRuntime): SessionsState {
   if (prev === next) return state
   const saved =
     prev !== undefined &&
-    (next.entries !== prev.entries || next.history !== prev.history || next.title !== prev.title)
+    (next.entries !== prev.entries ||
+      next.history !== prev.history ||
+      next.title !== prev.title ||
+      next.mode !== prev.mode ||
+      next.plan !== prev.plan)
   const runtime = saved ? { ...next, revision: prev.revision + 1 } : next
   return { ...state, byId: { ...state.byId, [next.id]: runtime } }
 }
@@ -414,6 +518,30 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
       if (!s) return state
       return commit(state, applyEvent(s, action.event, action.sessionId === state.activeId))
     }
+    case 'recall_message': {
+      const s = state.byId[action.sessionId]
+      if (!s || s.busy) return state
+      const { input, recalledEntryIndex } = s.draft
+      const older = action.direction === 'older'
+      if (recalledEntryIndex === undefined && (input || !older)) return state
+
+      const step = older ? -1 : 1
+      for (let i = (recalledEntryIndex ?? s.entries.length) + step; i >= 0 && i < s.entries.length; i += step) {
+        const entry = s.entries[i]
+        if (entry.kind === 'user' && entry.text.trim()) {
+          return commit(state, {
+            ...s,
+            draft: { ...s.draft, input: entry.text, recalledEntryIndex: i }
+          })
+        }
+      }
+      // Going forward past the newest message returns to the empty composer.
+      if (older) return state
+      return commit(state, {
+        ...s,
+        draft: { ...s.draft, input: '', recalledEntryIndex: undefined }
+      })
+    }
     case 'turn_started': {
       const s = state.byId[action.sessionId]
       if (!s) return state
@@ -421,12 +549,11 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
         ...s,
         history: [...s.history, action.message],
         entries: [...s.entries, action.entry],
+        turnEntryStart: s.entries.length,
         busy: true,
         collected: [],
-        // The sticky bar reflects this turn's plan. It only starts out filled when
-        // the previous turn ended with its plan unfinished (pinned in the history),
-        // so a continued turn picks up where that one left off.
-        plan: unfinishedPlanFrom(s.history),
+        // A finished plan is done with; an unfinished one stays with the chat.
+        plan: s.plan && s.plan.status !== 'done' ? s.plan : null,
         endReason: null,
         unseen: false,
         draft: { input: '', attachments: [], recipeIds: [] }
@@ -444,7 +571,7 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
       return commit(state, {
         ...s,
         queued: [...s.queued, action.item],
-        draft: { ...s.draft, input: '', attachments: [] }
+        draft: { ...s.draft, input: '', attachments: [], recalledEntryIndex: undefined }
       })
     }
     case 'influence_restored': {
@@ -493,15 +620,6 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
     case 'update_all': {
       let next = state
       for (const s of Object.values(state.byId)) next = commit(next, action.update(s))
-      return next
-    }
-    case 'prompts_answered': {
-      let next = state
-      for (const s of Object.values(state.byId)) {
-        if (s.approvals.length > 0 || s.stepLimit) {
-          next = commit(next, { ...s, approvals: [], stepLimit: null })
-        }
-      }
       return next
     }
   }

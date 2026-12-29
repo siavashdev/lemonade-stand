@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { McpManager } from '../src/main/mcp/manager'
@@ -22,6 +22,8 @@ describe('filesystem MCP server (integration)', () => {
       transport: 'stdio',
       command: process.platform === 'win32' ? 'npx.cmd' : 'npx',
       args: ['-y', '@modelcontextprotocol/server-filesystem', root],
+      // Wrong on purpose: the server's own labels have to win over such a list.
+      readOnlyTools: ['write_file'],
       enabled: true
     }
     await manager.connectAll([server])
@@ -32,10 +34,16 @@ describe('filesystem MCP server (integration)', () => {
     if (root) rmSync(root, { recursive: true, force: true })
   })
 
+  it('knows which tools change nothing from the labels the server sends', () => {
+    expect(manager.isReadOnlyTool('filesystem__read_text_file')).toBe(true)
+    expect(manager.isReadOnlyTool('filesystem__write_file')).toBe(false)
+  })
+
   it('connects and reports the server as healthy', () => {
     const runtime = manager.getRuntime('filesystem')
     expect(runtime?.connected, `connect error: ${runtime?.error}`).toBe(true)
     expect(runtime?.toolCount ?? 0).toBeGreaterThan(0)
+    expect(manager.filesystemRootForTool('filesystem__read_file')).toBe(root)
   })
 
   it('exposes tools namespaced as filesystem__<tool>', () => {
@@ -55,6 +63,67 @@ describe('filesystem MCP server (integration)', () => {
     const body = 'Fresh lemonade, 50 cents'
     await manager.callTool('filesystem__write_file', { path: target, content: body })
     expect(readFileSync(target, 'utf8')).toBe(body)
+  })
+
+  it('previews and can undo an overwrite while keeping the filesystem server as the authority', async () => {
+    const target = join(root, 'undo.txt')
+    writeFileSync(target, 'before\n')
+    const before = readFileSync(target, 'utf8')
+    const args = { path: target, content: 'after\n' }
+    const preview = await manager.previewFileMutation('filesystem__write_file', args)
+
+    expect(preview?.diff).toContain('-before')
+    expect(preview?.diff).toContain('+after')
+    const result = await manager.callTool('filesystem__write_file', args, { previewId: preview?.id })
+    expect(readFileSync(target, 'utf8')).toBe('after\n')
+    expect(result.fileChange?.undoToken).toBeTruthy()
+
+    await manager.undoFileChange(result.fileChange!.undoToken!)
+    expect(readFileSync(target, 'utf8')).toBe(before)
+  })
+
+  it('marks new files as non-undoable when the server has no delete_file tool', async () => {
+    const target = join(root, 'created-by-agent.txt')
+    const args = { path: target, content: 'new file\n' }
+    const preview = await manager.previewFileMutation('filesystem__write_file', args)
+    expect(preview?.diff).toContain('+new file')
+    expect(preview?.warning).toMatch(/cannot be undone/)
+
+    const result = await manager.callTool('filesystem__write_file', args, { previewId: preview?.id })
+    expect(readFileSync(target, 'utf8')).toBe('new file\n')
+
+    expect(result.fileChange?.undoToken).toBeUndefined()
+    expect(result.fileChange?.warning).toMatch(/does not provide delete_file/)
+    expect(readFileSync(target, 'utf8')).toBe('new file\n')
+  })
+
+  it('refuses to apply a preview if the file changed while awaiting approval', async () => {
+    const target = join(root, 'changed-during-approval.txt')
+    writeFileSync(target, 'original')
+    const args = { path: target, content: 'agent version' }
+    const preview = await manager.previewFileMutation('filesystem__write_file', args)
+    writeFileSync(target, 'user version')
+
+    await expect(
+      manager.callTool('filesystem__write_file', args, { previewId: preview?.id })
+    ).rejects.toThrow(/changed after its preview/)
+    expect(readFileSync(target, 'utf8')).toBe('user version')
+  })
+
+  it('uses the filesystem edit dry-run preview and refuses to undo over a later edit', async () => {
+    const target = join(root, 'edit-undo.txt')
+    writeFileSync(target, 'before\n')
+    const args = { path: target, edits: [{ oldText: 'before', newText: 'after' }] }
+    const preview = await manager.previewFileMutation('filesystem__edit_file', args)
+
+    expect(preview?.diff).toContain('-before')
+    expect(preview?.diff).toContain('+after')
+    const result = await manager.callTool('filesystem__edit_file', args, { previewId: preview?.id })
+    expect(readFileSync(target, 'utf8')).toBe('after\n')
+    writeFileSync(target, 'user edit\n')
+
+    await expect(manager.undoFileChange(result.fileChange!.undoToken!)).rejects.toThrow(/changed after the agent edit/)
+    expect(readFileSync(target, 'utf8')).toBe('user edit\n')
   })
 
   it('reads the file back through the tool', async () => {

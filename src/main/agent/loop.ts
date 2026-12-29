@@ -6,6 +6,7 @@ import type {
 } from 'openai/resources/chat/completions'
 import type {
   AgentEvent,
+  AgentMode,
   ChatMessage,
   ContextBreakdown,
   DoneReason,
@@ -14,9 +15,16 @@ import type {
   PitcherOutput,
   PitcherTrigger,
   PlanStep,
+  RunMode,
+  SavedPlan,
   TurnStats
 } from '@shared/types'
-import { PLAN_PIN_PREFIX, hasUnfinishedSteps, renderPlanPin, unfinishedPlanFrom } from '@shared/plan-pin'
+import {
+  PLAN_PIN_PREFIX,
+  hasUnfinishedSteps,
+  settlePlan,
+  unfinishedPlanFrom
+} from '@shared/plan-pin'
 import { normalizeTrigger } from '@shared/schedule'
 import type { LemonadeClient } from '../lemonade/client'
 import { RepetitionError, StallError } from '../lemonade/errors'
@@ -26,7 +34,7 @@ import { compactConversation, estimateMessageTokens, type CompactionDeps } from 
 import { errorHint } from './error-hints'
 import { LoopGuard, looksLikeUnfinishedAnnouncement, stableStringify } from './guards'
 import { sanitizeHistory, sanitizeInPlace } from './history'
-import { wrapInfluence, type InfluenceChannel } from './influence'
+import { wrapInfluence, type InfluenceChannel, type InfluenceItem } from './influence'
 import * as notes from './notes'
 import { INTERRUPTED_RESULT, neutralizeNoteLabel } from './notes'
 import { isBasePromptMessage } from './prompt'
@@ -45,7 +53,7 @@ import { dirname } from 'path'
 // because it isn't in the task's allow-list (not "denied by the user"). The main
 // process implements this by prompting the renderer; a non-interactive caller
 // can pass a function that always resolves true.
-export type ApproveResult = boolean | { allowed: boolean; reason?: string }
+export type ApproveResult = boolean | { allowed: boolean; reason?: string; filePreviewId?: string }
 export type ApproveFn = (params: {
   server: string
   tool: string
@@ -94,6 +102,12 @@ const MAX_PLAN_ONLY_STREAK = 8
 // as soon as the model takes a second action without a plan, while a task that
 // finishes in a single tool call stays plan-free.
 const FORCE_PLAN_AFTER = 1
+// Looking things up (read-only tools) needs no plan until it has gone on this long.
+const FORCE_PLAN_AFTER_LOOKUPS = 3
+
+// Replies whose calls were all held back (see holdsChanges). After this many the
+// model is told to reply with tools off, so it cannot go on trying.
+const MAX_HELD_TURNS = 3
 
 // If the model tries to stop while its plan still has unfinished steps (e.g.
 // after a mid-task compaction confused it), nudge it to keep going. Bounded so
@@ -187,6 +201,15 @@ interface ToolOutcome {
   calls: string[]
 }
 
+// A message the app put in to tell the model about the chat's plan: a pin (ours
+// after a fold, or one an older version saved) or this turn's note. Never saved.
+function isPlanMessage(m: ChatCompletionMessageParam): boolean {
+  if (typeof m.content !== 'string') return false
+  return m.role === 'system'
+    ? m.content.startsWith(PLAN_PIN_PREFIX)
+    : m.role === 'user' && m.content.startsWith(notes.PLAN_CONTEXT_PREFIX)
+}
+
 // Identifies a call by what it is asked to do, so the same call is the same call
 // whatever the error says and a different page or file is a different one.
 function callIdentity(tool: string, args: unknown): string {
@@ -224,9 +247,19 @@ interface TurnState {
   resumeNotes: number
   announced: boolean
   guard: LoopGuard
-  plan: PlanStep[]
-  /** The model itself set the plan during this turn, so unfinished steps are its own. */
-  planOwned: boolean
+  mode: AgentMode
+  /** The chat's plan as it stands now, null when there is none. */
+  plan: SavedPlan | null
+  /** Plan first: the model was already asked to save its plan. */
+  askedForPlan: boolean
+  /** The user sent a message mid-turn: Check in holds changes back from then on. */
+  messaged: boolean
+  /** A message sent mid-turn has not had its reply yet. */
+  replyOwed: boolean
+  /** Calls not run because changes are held back, and replies holding only those. */
+  heldCalls: number
+  heldTurns: number
+  approvePlan?: ApprovePlanFn
   failedTurns: number
   /** How many times each call has failed in this run of failures. */
   failedCalls: Map<string, number>
@@ -251,6 +284,62 @@ interface TurnState {
 // loop synthesizes it, handles its calls internally, and surfaces the plan to
 // the UI. Kept flat (no `__` namespace) so it can't collide with a server tool.
 const PLAN_TOOL = 'update_plan'
+// Offered in Plan first only: asks the user to approve carrying out the saved plan.
+const START_PLAN_TOOL = 'start_plan'
+const DISCOVER_TOOLS = 'discover_tools'
+const LOAD_TOOLS = 'load_tools'
+
+const START_PLAN_TOOL_DEF: ChatCompletionTool = {
+  type: 'function',
+  function: {
+    name: START_PLAN_TOOL,
+    description:
+      'Ask the user to approve carrying out the saved plan. Call it only when they ask you to ' +
+      'run the plan (for example "go ahead"). They choose how it runs.',
+    parameters: { type: 'object', properties: {} }
+  }
+}
+
+const DISCOVER_TOOLS_TOOL_DEF: ChatCompletionTool = {
+  type: 'function',
+  function: {
+    name: DISCOVER_TOOLS,
+    description:
+      'Find local MCP tools by server, name or description. Use this before attempting a task ' +
+      'that may need a tool that is not already available. Discovery returns names only; ' +
+      'call load_tools with the qualified names before using them.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Optional words to match against tool names and descriptions.'
+        }
+      }
+    }
+  }
+}
+
+const LOAD_TOOLS_TOOL_DEF: ChatCompletionTool = {
+  type: 'function',
+  function: {
+    name: LOAD_TOOLS,
+    description:
+      'Load one or more discovered local MCP tools so they can be used in this turn. ' +
+      'Pass their fully-qualified names exactly as returned by discover_tools.',
+    parameters: {
+      type: 'object',
+      properties: {
+        names: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Fully-qualified names of the tools to load.'
+        }
+      },
+      required: ['names']
+    }
+  }
+}
 
 // Schema for the built-in planning tool, appended to the MCP tool catalogue so
 // the model can optionally lay out , and revise , a short todo list for
@@ -286,6 +375,10 @@ const PLAN_TOOL_DEF: ChatCompletionTool = {
             },
             required: ['title', 'status']
           }
+        },
+        summary: {
+          type: 'string',
+          description: 'One or two sentences on the approach, shown to the user with the plan.'
         }
       },
       required: ['steps']
@@ -310,9 +403,12 @@ const CREATE_PITCHER_TOOL = 'create_pitcher'
 // whether to force a planning round-trip.
 const BUILTIN_TOOLS = new Set([
   PLAN_TOOL,
+  START_PLAN_TOOL,
   SHOW_NAPKIN_TOOL,
   ASK_NAPKIN_TOOL,
-  CREATE_PITCHER_TOOL
+  CREATE_PITCHER_TOOL,
+  DISCOVER_TOOLS,
+  LOAD_TOOLS
 ])
 
 // Schema for `show_napkin`: lets the model display a rich artifact in the side
@@ -658,10 +754,25 @@ export interface RunHooks {
   onModelCall?: (inFlight: boolean) => void
 }
 
+// Asks the user to approve the saved plan. Resolves with the mode to carry it out
+// in, or null to keep planning.
+export type ApprovePlanFn = (plan: SavedPlan) => Promise<RunMode | null>
+
+/** What the chat behind a run asks of it. A scheduled run passes none: it carries
+ * on by itself and saves no plan. */
+export interface SessionContext {
+  /** Unset is hands-free. */
+  mode?: AgentMode
+  /** The chat's saved plan. Unset reads one an older version pinned in the history. */
+  plan?: SavedPlan | null
+  approvePlan?: ApprovePlanFn
+}
+
 export interface AgentOptions {
   /** Facts about where the agent works (today's date, the platform, the folders it
    * may use), appended to the system prompt each turn. */
   environment?: () => string
+  instructions?: () => string
   /** Largest tool result (characters) kept whole in the conversation. Unset picks a
    * size from the context window; 0 keeps every result whole. */
   toolResultMaxChars?: number
@@ -672,7 +783,10 @@ const FINALIZE_FALLBACK: Partial<Record<DoneReason, string>> = {
   failure_streak:
     'I stopped because my last few tool calls kept failing. Check the tool results above for the error.',
   step_limit:
-    'I reached the step limit for this run before finishing. The tool results above show what was done.'
+    'I reached the step limit for this run before finishing. The tool results above show what was done.',
+  paused: 'I have paused here. Say "continue" when you want me to carry on.',
+  // Reached only when Plan first had to stop the model trying to change things.
+  final: 'Nothing was changed: in Plan first mode the work starts once you approve a plan.'
 }
 
 export class Agent {
@@ -706,15 +820,23 @@ export class Agent {
       // goes on without them.
       console.warn('[agent] could not describe the environment:', err)
     }
-    return environment ? `${this.systemPrompt}\n\n${environment}` : this.systemPrompt
+    return [this.systemPrompt, environment, this.options.instructions?.()].filter(Boolean).join('\n\n')
   }
 
-  // Set the turn up: the app's own prompt is never kept in a conversation, so drop
-  // any copy an older version saved, repair what an interrupted turn left behind,
-  // and put the current prompt first.
-  private beginTurn(messages: ChatCompletionMessageParam[], hooks?: RunHooks): TurnState {
+  // Set the turn up: the app's own prompt and plan notes are never kept in a
+  // conversation, so drop any copy, repair what an interrupted turn left behind, put
+  // the current prompt first and tell the model where the chat's plan stands.
+  private beginTurn(
+    messages: ChatCompletionMessageParam[],
+    hooks?: RunHooks,
+    session?: SessionContext
+  ): TurnState {
+    // Read before the pins are dropped: older versions kept the plan nowhere else.
+    const pinned = unfinishedPlanFrom(messages)
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (isBasePromptMessage(messages[i], this.systemPrompt)) messages.splice(i, 1)
+      if (isBasePromptMessage(messages[i], this.systemPrompt) || isPlanMessage(messages[i])) {
+        messages.splice(i, 1)
+      }
     }
     sanitizeInPlace(messages)
     const prompt = this.currentSystemPrompt()
@@ -722,6 +844,16 @@ export class Agent {
       ? { role: 'system', content: prompt }
       : null
     if (base) messages.unshift(base)
+    const mode = session?.mode ?? 'hands-free'
+    let plan: SavedPlan | null =
+      session?.plan !== undefined
+        ? session.plan
+        : pinned
+          ? { steps: pinned, status: 'paused' }
+          : null
+    if (plan?.status === 'done') plan = null
+    const context = notes.planContextNote(mode, plan)
+    if (context) messages.push({ role: 'user', content: context })
     return {
       startedAt: Date.now(),
       stats: { steps: 0, toolCalls: 0, toolFailures: 0, modelRetries: 0, compactions: 0, durationMs: 0 },
@@ -735,8 +867,14 @@ export class Agent {
       resumeNotes: 0,
       announced: false,
       guard: new LoopGuard(),
-      plan: unfinishedPlanFrom(messages) ?? [],
-      planOwned: false,
+      mode,
+      plan,
+      askedForPlan: false,
+      messaged: false,
+      replyOwed: false,
+      heldCalls: 0,
+      heldTurns: 0,
+      approvePlan: session?.approvePlan,
       failedTurns: 0,
       failedCalls: new Map(),
       reflections: 0,
@@ -758,12 +896,16 @@ export class Agent {
     askNapkin?: AskNapkinFn,
     proposePitcher?: ProposePitcherFn,
     influence?: InfluenceChannel,
-    hooks?: RunHooks
+    hooks?: RunHooks,
+    session?: SessionContext
   ): Promise<void> {
     const messages = history as ChatCompletionMessageParam[]
-    // Expose the MCP tools plus the built-in planning + napkin tools for this turn.
+    // Keep MCP schemas out of the initial prompt. Discovery returns compact names
+    // and descriptions; loaded schemas are appended once and stay stable for this turn.
+    const allMcpTools = this.mcp.getOpenAiTools()
     const tools = [
-      ...this.mcp.getOpenAiTools(),
+      DISCOVER_TOOLS_TOOL_DEF,
+      LOAD_TOOLS_TOOL_DEF,
       PLAN_TOOL_DEF,
       SHOW_NAPKIN_TOOL_DEF,
       ASK_NAPKIN_TOOL_DEF
@@ -772,10 +914,11 @@ export class Agent {
     // tasks. A headless pour never gets the tool, so a scheduled task can't
     // create or steer other scheduled tasks (no privilege escalation).
     if (proposePitcher) tools.push(CREATE_PITCHER_TOOL_DEF)
+    if (session?.mode === 'plan' && session.approvePlan) tools.push(START_PLAN_TOOL_DEF)
 
     let turn: TurnState
     try {
-      turn = this.beginTurn(messages, hooks)
+      turn = this.beginTurn(messages, hooks, session)
     } catch (err) {
       // The conversation could not be prepared (an unreadable history). There is no
       // turn to finish properly, but it still ends with an error and a reason.
@@ -795,6 +938,11 @@ export class Agent {
     // something to continue from) and the reason the turn ended.
     const finish = (reason: DoneReason): void => {
       turn.stats.durationMs = Date.now() - turn.startedAt
+      // Nothing is working on the plan any more, so it is not left as running.
+      if (turn.plan?.status === 'running') {
+        turn.plan = settlePlan(turn.plan)
+        this.emitPlan(turn, emit)
+      }
       let synced: ChatMessage[] | null = null
       try {
         synced = this.syncMessages(messages, turn, reason)
@@ -828,11 +976,17 @@ export class Agent {
         // Fold in anything the user typed while the agent was working, so the
         // next model call sees the new direction. A message from the user also
         // wipes the slate for the guards that watch for repetition and failure.
-        if (this.applyInfluences(messages, emit, influence)) {
+        const applied = this.applyInfluences(turn.mode, messages, emit, influence)
+        if (applied.length > 0) {
           finishNudges = 0
           turn.guard.reset()
           this.forgetFailures(turn)
           turn.emptyRetries = 0
+          turn.replyOwed = true
+          // A follow-up is a new request once the work is done; anything else may
+          // change what is being done.
+          turn.messaged = applied.some((item) => !item.followUp)
+          turn.heldTurns = 0
         }
         // Keep long conversations inside the context window: trim old tool
         // output, then summarize older messages, before they overflow. Runs each
@@ -900,6 +1054,7 @@ export class Agent {
         // allowance of cap escalations (the raised cap itself stays for the turn).
         if (finishReason !== 'length') turn.escalations = 0
         const toolCalls = message.tool_calls ?? []
+        if (toolCalls.length > 0) emit({ type: 'assistant_text_reset' })
         // Split off the chain-of-thought once, right after the completion and
         // before any branch. Emitting the final `reasoning` here finalizes the
         // live-streamed preview (collapsing its panel) for every path , including
@@ -1028,25 +1183,49 @@ export class Agent {
             continue
           }
 
-          // If the model is trying to stop while its own plan still has unfinished
+          // A reply to a message the user sent mid-turn is always shown and kept: it
+          // is what they are waiting for, whatever is left to do.
+          const owed = turn.replyOwed
+          // Check in: once that reply is given, what is left waits for the user.
+          const waits = turn.mode === 'check-in' && turn.messaged
+
+          // If the model is trying to stop while the running plan still has unfinished
           // steps (often after a mid-task compaction muddled its state), nudge it
           // to keep going instead of ending.
           const unfinished = this.openSteps(turn)
-          if (
+          const nudge =
             unfinished.length > 0 &&
             finishNudges < MAX_PLAN_FINISH_NUDGES &&
             turn.resumeNotes < MAX_RESUME_NOTES &&
             !influence?.hasPending()
-          ) {
+          if (nudge && !owed) {
             finishNudges++
             turn.resumeNotes++
             messages.push({ role: 'user', content: notes.planUnfinishedNote(unfinished) })
             continue
           }
 
+          // Plan first ends with a saved plan: a task answered in words gets one ask.
+          if (
+            this.lacksPlan(turn, cleaned, step) &&
+            turn.resumeNotes < MAX_RESUME_NOTES &&
+            !influence?.hasPending()
+          ) {
+            turn.askedForPlan = true
+            turn.replyOwed = false
+            turn.resumeNotes++
+            liftImages()
+            messages.push(stripReasoningForHistory(message, cleaned))
+            emit({ type: 'assistant_text', text: cleaned.trim() })
+            messages.push({ role: 'user', content: notes.savePlanNote() })
+            continue
+          }
+
           // A turn that already did work should not end on "I will now ...": show
           // the announcement, then ask for the action (once per turn).
           if (
+            turn.mode !== 'plan' &&
+            !waits &&
             !turn.announced &&
             step > 0 &&
             turn.resumeNotes < MAX_RESUME_NOTES &&
@@ -1054,6 +1233,7 @@ export class Agent {
             looksLikeUnfinishedAnnouncement(cleaned)
           ) {
             turn.announced = true
+            turn.replyOwed = false
             turn.resumeNotes++
             liftImages()
             messages.push(stripReasoningForHistory(message, cleaned))
@@ -1071,6 +1251,16 @@ export class Agent {
             continue
           }
           emit({ type: 'assistant_text', text: cleaned })
+          turn.replyOwed = false
+          if (nudge) {
+            finishNudges++
+            turn.resumeNotes++
+            messages.push({ role: 'user', content: notes.planUnfinishedNote(unfinished) })
+            continue
+          }
+          if (waits && (turn.heldCalls > 0 || this.unfinishedSteps(turn).length > 0)) {
+            return finish('paused')
+          }
           // Everything is finished: only now do messages queued "after done" run.
           if (!signal?.aborted && influence?.hasFollowUp()) {
             influence.promoteFollowUps()
@@ -1109,13 +1299,25 @@ export class Agent {
         // (one-tool-per-turn models), or (b) this single completion batches 2+
         // tool calls (models that request everything at once). A genuinely
         // single-step task never hits either, so trivial requests stay
-        // plan-free. We drop this un-planned turn , it was never pushed, so no
-        // orphaned tool_calls , and re-ask with a nudge so the model plans first.
+        // plan-free. Only calls that change things count, so a question that
+        // needs looking up is left alone until the look-ups go on for a while.
+        // A chat that has a plan is never forced, nor is a turn whose changes are
+        // held or that still owes a reply to a mid-task message. We drop this
+        // un-planned turn , it was never pushed, so no orphaned tool_calls , and
+        // re-ask with a nudge so the model plans first.
+        const changing = realCalls.filter(
+          (c) => c.type === 'function' && !this.isReadOnly(c.function.name)
+        ).length
         if (
           wantsRealWork &&
           !hasPlanned &&
           !forcedPlan &&
-          (step >= FORCE_PLAN_AFTER || realCalls.length >= 2)
+          !turn.plan &&
+          !this.holdsChanges(turn) &&
+          !(turn.replyOwed && turn.messaged) &&
+          (changing >= 2 ||
+            (changing > 0 && step >= FORCE_PLAN_AFTER) ||
+            step >= FORCE_PLAN_AFTER_LOOKUPS)
         ) {
           forcedPlan = true
           messages.push({ role: 'user', content: notes.forcePlanNote() })
@@ -1128,26 +1330,32 @@ export class Agent {
         // never re-enters the model-facing context. So is any inline picture: the
         // text next to a tool call is not shown, and a blob must not be kept.
         messages.push(stripReasoningForHistory(message, cleaned))
+        // The exception: after a message from the user, that text is the reply to
+        // them. The reply stays owed until one arrives on its own, so a "let me
+        // check" here does not cost them the answer that follows.
+        if (turn.replyOwed && cleaned.trim()) {
+          liftImages()
+          emit({ type: 'assistant_text', text: cleaned.trim() })
+        }
 
         // Execute every requested call. A turn "did real work" if it invoked at
         // least one non-planning tool; a plan-only turn stays free. Once a call
         // ends the turn (a repeat stop, a Stop) the rest of the batch is not run,
         // but each still gets a result so no tool call is left unanswered.
         let didRealWork = false
+        const heldBefore = turn.heldCalls
         const outcome: ToolOutcome = { ok: 0, failed: 0, calls: [] }
         for (const call of toolCalls) {
           if (turn.halt || signal?.aborted) {
             this.skipCall(call, messages)
             continue
           }
-          if (call.type === 'function' && call.function.name === PLAN_TOOL) {
-            hasPlanned = true
-          } else {
-            didRealWork = true
-          }
-          const planned = await this.executeCall(
+          const held = turn.heldCalls
+          await this.executeCall(
             call,
             messages,
+            tools,
+            allMcpTools,
             emit,
             approve,
             askNapkin,
@@ -1156,10 +1364,14 @@ export class Agent {
             turn,
             signal
           )
-          // Track the latest plan so a premature stop can be detected against it.
-          if (planned) {
-            turn.plan = planned
-            turn.planOwned = true
+          if (call.type === 'function') {
+            if (call.function.name === PLAN_TOOL) hasPlanned = true
+            if (
+              turn.heldCalls === held &&
+              ![PLAN_TOOL, START_PLAN_TOOL, DISCOVER_TOOLS, LOAD_TOOLS].includes(call.function.name)
+            ) {
+              didRealWork = true
+            }
           }
         }
         if (turn.halt) {
@@ -1182,6 +1394,14 @@ export class Agent {
           step++
           turn.stats.steps = step
           planOnlyStreak = 0
+        } else if (turn.heldCalls > heldBefore) {
+          // Nothing ran because changes are held back. A model that keeps trying is
+          // told to reply instead.
+          if (++turn.heldTurns >= MAX_HELD_TURNS) {
+            turn.finalizing = turn.mode === 'plan' ? 'final' : 'paused'
+            messages.push({ role: 'user', content: notes.heldStopNote() })
+          }
+          continue
         } else {
           // Free plan-only turn , but guard against a model that loops forever
           // revising its plan without ever acting on it.
@@ -1226,10 +1446,111 @@ export class Agent {
     }
   }
 
-  // Titles of the plan steps the model set itself and has not finished.
+  // Whether calls that change things are held back: always in Plan first, and in
+  // Check in once the user has said something mid-turn.
+  private holdsChanges(turn: TurnState): boolean {
+    return turn.mode === 'plan' || (turn.mode === 'check-in' && turn.messaged)
+  }
+
+  private isReadOnly(tool: string): boolean {
+    return this.mcp.isReadOnlyTool?.(tool) ?? false
+  }
+
+  // Titles of the steps of the running plan that are not finished.
+  private unfinishedSteps(turn: TurnState): string[] {
+    if (turn.plan?.status !== 'running') return []
+    return turn.plan.steps.filter((s) => s.status !== 'completed').map((s) => s.title)
+  }
+
+  // The unfinished steps the model should be pushed to do now.
   private openSteps(turn: TurnState): string[] {
-    if (!turn.planOwned) return []
-    return turn.plan.filter((s) => s.status !== 'completed').map((s) => s.title)
+    return this.holdsChanges(turn) ? [] : this.unfinishedSteps(turn)
+  }
+
+  // Plan first, there is no plan, and the reply about to end the turn looks like one
+  // for a task rather than a question.
+  private lacksPlan(turn: TurnState, reply: string, step: number): boolean {
+    if (turn.mode !== 'plan' || turn.plan || turn.askedForPlan) return false
+    return (
+      turn.heldCalls > 0 ||
+      (turn.replyOwed && step > 0) ||
+      looksLikeUnfinishedAnnouncement(reply)
+    )
+  }
+
+  private emitPlan(turn: TurnState, emit: (event: AgentEvent) => void): void {
+    const plan = turn.plan
+    emit(
+      plan
+        ? {
+            type: 'plan_updated',
+            steps: plan.steps,
+            status: plan.status,
+            ...(plan.summary ? { summary: plan.summary } : {})
+          }
+        : { type: 'plan_updated', steps: [] }
+    )
+  }
+
+  // Take the plan the model sent. Sending a paused plan back unchanged is not
+  // carrying on with it.
+  private updatePlan(turn: TurnState, args: Record<string, unknown>): string {
+    const steps = this.normalizePlan(args)
+    if (steps.length === 0) {
+      turn.plan = null
+      return 'Plan cleared.'
+    }
+    const summary =
+      typeof args.summary === 'string' && args.summary.trim()
+        ? args.summary.trim().slice(0, 500)
+        : turn.plan?.summary
+    const unchanged =
+      turn.plan?.status === 'paused' && stableStringify(turn.plan.steps) === stableStringify(steps)
+    turn.plan = {
+      steps,
+      ...(summary ? { summary } : {}),
+      status: !hasUnfinishedSteps(steps)
+        ? 'done'
+        : turn.mode === 'plan'
+          ? 'draft'
+          : unchanged
+            ? 'paused'
+            : 'running'
+    }
+    if (turn.mode === 'plan') {
+      return (
+        `Plan saved for the user to approve (${steps.length} steps). Do not carry it out: say ` +
+        'briefly what it does and stop.'
+      )
+    }
+    if (this.holdsChanges(turn)) {
+      return `Plan updated (${steps.length} steps). Changes wait until the user says to continue: reply to them now.`
+    }
+    if (unchanged) return 'The plan is unchanged and still paused.'
+    return `Plan updated (${steps.length} steps). Continue working through it.`
+  }
+
+  // A call that changes things while changes are held back: not run, not asked about.
+  private holdCall(
+    call: ChatCompletionMessageToolCall,
+    messages: ChatCompletionMessageParam[],
+    emit: (event: AgentEvent) => void,
+    turn: TurnState,
+    name: string
+  ): void {
+    turn.heldCalls++
+    const [server, ...rest] = name.split('__')
+    emit({
+      type: 'tool_result',
+      server: rest.length > 0 ? server : 'lemonade-stand',
+      tool: rest.join('__') || name,
+      ok: false,
+      preview:
+        turn.mode === 'plan'
+          ? 'Not run: Plan first changes nothing until you approve a plan.'
+          : 'Not run: waiting for you to say continue.'
+    })
+    messages.push({ role: 'tool', tool_call_id: call.id, content: notes.heldCallResult(turn.mode) })
   }
 
   // The model's own failure to act on what failed: count turns where every real
@@ -1321,26 +1642,18 @@ export class Agent {
     return true
   }
 
-  // The conversation as it is saved: without the app's own prompt, structurally
-  // valid, with old tool output trimmed, the plan kept while steps are open, and
-  // a note when the turn stopped between a tool call and its answer.
+  // The conversation as it is saved: without the app's own prompt and plan notes,
+  // structurally valid, with old tool output trimmed, and a note when the turn
+  // stopped between a tool call and its answer. The plan is saved apart from it.
   private syncMessages(
     messages: ChatCompletionMessageParam[],
     turn: TurnState,
     reason: DoneReason
   ): ChatMessage[] {
-    const live = messages.filter((m) => m !== turn.base && !isBasePromptMessage(m, this.systemPrompt))
-    const kept = trimForStorage(sanitizeHistory(live).messages).filter(
-      (m) => !(m.role === 'system' && typeof m.content === 'string' && m.content.startsWith(PLAN_PIN_PREFIX))
+    const live = messages.filter(
+      (m) => m !== turn.base && !isBasePromptMessage(m, this.systemPrompt) && !isPlanMessage(m)
     )
-    // A plan carried over from an earlier turn that the model never touched is
-    // finished business once the turn ends normally.
-    const keepPlan = hasUnfinishedSteps(turn.plan) && !(reason === 'final' && !turn.planOwned)
-    if (keepPlan) {
-      let at = 0
-      while (at < kept.length && kept[at].role === 'system') at++
-      kept.splice(at, 0, { role: 'system', content: renderPlanPin(turn.plan) })
-    }
+    const kept = trimForStorage(sanitizeHistory(live).messages)
     if (reason !== 'final' && kept.at(-1)?.role === 'tool') {
       kept.push({ role: 'user', content: notes.interruptionNote(reason) })
     }
@@ -1371,6 +1684,12 @@ export class Agent {
   // The messages as the renderer should store them: the app's own prompt left out.
   private publishable(messages: ChatCompletionMessageParam[], turn: TurnState): ChatMessage[] {
     return messages.filter((m) => m !== turn.base) as unknown as ChatMessage[]
+  }
+
+  // Only a plan being worked on is worth pinning over a fold: the pin tells the
+  // model to finish it.
+  private planToPin(turn: TurnState): PlanStep[] | undefined {
+    return turn.plan?.status === 'running' ? turn.plan.steps : undefined
   }
 
   /**
@@ -1407,7 +1726,7 @@ export class Agent {
       const folded = await compactConversation(messages, this.compactionDeps(turn.hooks), {
         budgetTokens: budget.budget,
         overheadTokens: this.overheadTokens(messages, budget.estimatedTokens),
-        plan: turn.plan,
+        plan: this.planToPin(turn),
         signal,
         aggressive
       })
@@ -1440,7 +1759,7 @@ export class Agent {
     const folded = await compactConversation(messages, this.compactionDeps(turn.hooks), {
       budgetTokens: budget.budget,
       overheadTokens: this.overheadTokens(messages, budget.estimatedTokens),
-      plan: turn.plan,
+      plan: this.planToPin(turn),
       signal,
       force: true,
       aggressive: true
@@ -1573,6 +1892,7 @@ export class Agent {
           : controller.signal
       try {
         turn.hooks?.onModelCall?.(true)
+        emit({ type: 'assistant_text_reset' })
         return await this.lemonade.chat(
           messages,
           tools,
@@ -1580,7 +1900,11 @@ export class Agent {
           (delta) => emit({ type: 'reasoning_delta', text: delta }),
           // The reply cap and the thinking switch of this turn only: raised after a
           // cut-off reply, off for a retry, without touching the shared settings.
-          { maxTokens: turn.replyCap, enableThinking: turn.thinkingOff ? false : undefined }
+          {
+            maxTokens: turn.replyCap,
+            enableThinking: turn.thinkingOff ? false : undefined,
+            onTextDelta: (text) => emit({ type: 'assistant_text_delta', text })
+          }
         )
       } finally {
         influence?.bindCompletion(null)
@@ -1598,24 +1922,25 @@ export class Agent {
   }
 
   /**
-   * Inject queued influences as user messages. Returns whether any were applied.
+   * Inject queued influences as user messages. Returns the ones applied.
    * Safe at the top of an iteration: every earlier tool call already has its
    * result, so the new user message never splits a tool_calls/tool pair.
    */
   private applyInfluences(
+    mode: AgentMode,
     messages: ChatCompletionMessageParam[],
     emit: (event: AgentEvent) => void,
     influence?: InfluenceChannel
-  ): boolean {
+  ): InfluenceItem[] {
     const items = influence?.drain() ?? []
     for (const item of items) {
       messages.push({
         role: 'user',
-        content: item.followUp ? item.content : wrapInfluence(item.content)
+        content: item.followUp ? item.content : wrapInfluence(item.content, mode)
       } as ChatCompletionMessageParam)
       emit({ type: 'influence_applied', id: item.id })
     }
-    return items.length > 0
+    return items
   }
 
   /**
@@ -1842,6 +2167,8 @@ export class Agent {
   private async executeCall(
     call: ChatCompletionMessageToolCall,
     messages: ChatCompletionMessageParam[],
+    activeTools: ChatCompletionTool[],
+    allMcpTools: ChatCompletionTool[],
     emit: (event: AgentEvent) => void,
     approve: ApproveFn,
     askNapkin: AskNapkinFn | undefined,
@@ -1849,7 +2176,7 @@ export class Agent {
     outcome: ToolOutcome,
     turn: TurnState,
     signal?: AbortSignal
-  ): Promise<PlanStep[] | undefined> {
+  ): Promise<void> {
     if (call.type !== 'function') return
     const qualified = call.function.name
 
@@ -1873,21 +2200,90 @@ export class Agent {
       return
     }
 
-    // The built-in planning tool is handled in-process: no MCP server owns it
-    // and it never needs user approval. Surface the plan to the UI and hand a
-    // short acknowledgement back to the model so it keeps working.
-    if (qualified === PLAN_TOOL) {
-      const steps = this.normalizePlan(args)
-      emit({ type: 'plan_updated', steps })
+    if (qualified === DISCOVER_TOOLS) {
+      const query = typeof args.query === 'string' ? args.query.trim().toLocaleLowerCase() : ''
+      const matches = this.mcp
+        .getTools()
+        .filter((tool) => !query || `${tool.qualifiedName} ${tool.description}`.toLocaleLowerCase().includes(query))
+        .slice(0, 100)
+        .map((tool) => `${tool.qualifiedName}: ${tool.description.slice(0, 240)}`)
       messages.push({
         role: 'tool',
         tool_call_id: call.id,
         content:
-          steps.length > 0
-            ? `Plan updated (${steps.length} steps). Continue working through it.`
-            : 'Plan cleared.'
+          matches.length > 0
+            ? `Available local tools (load a tool before calling it):\n${matches.join('\n')}`
+            : query
+              ? `No available tools matched "${query}". Try broader search terms.`
+              : 'No local MCP tools are currently connected.'
       })
-      return steps
+      return
+    }
+
+    if (qualified === LOAD_TOOLS) {
+      const requested = Array.isArray(args.names)
+        ? [...new Set(args.names.filter((name): name is string => typeof name === 'string'))]
+        : []
+      const byName = new Map(
+        allMcpTools.flatMap((tool) =>
+          tool.type === 'function' ? [[tool.function.name, tool] as const] : []
+        )
+      )
+      const unknown = requested.filter((name) => !byName.has(name))
+      const loaded = requested.filter((name) => byName.has(name) && !activeTools.some(
+        (tool) => tool.type === 'function' && tool.function.name === name
+      ))
+      activeTools.push(...loaded.map((name) => byName.get(name)!))
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        content:
+          loaded.length > 0
+            ? `Loaded ${loaded.join(', ')}${unknown.length > 0 ? `; unavailable: ${unknown.join(', ')}` : ''}. These tools are now available for the rest of this turn.`
+            : unknown.length > 0
+              ? `No tools were loaded. These names are not available: ${unknown.join(', ')}. Use discover_tools to find valid names.`
+              : 'Those tools are already loaded for this turn.'
+      })
+      return
+    }
+
+    // The built-in planning tool is handled in-process: no MCP server owns it
+    // and it never needs user approval. Surface the plan to the UI and hand a
+    // short acknowledgement back to the model so it keeps working.
+    if (qualified === PLAN_TOOL) {
+      const content = this.updatePlan(turn, args)
+      this.emitPlan(turn, emit)
+      messages.push({ role: 'tool', tool_call_id: call.id, content })
+      return
+    }
+
+    // `start_plan`: block on the user's approval of the saved plan. Approved, the
+    // rest of the turn runs in the mode they picked.
+    if (qualified === START_PLAN_TOOL) {
+      let content: string
+      if (turn.mode !== 'plan' || !turn.approvePlan) {
+        content = 'No approval is needed here; do what the user asked.'
+      } else if (!turn.plan) {
+        content = 'There is no saved plan yet. Save one with update_plan first.'
+      } else {
+        const runAs = await turn.approvePlan(turn.plan)
+        if (signal?.aborted) {
+          this.skipCall(call, messages)
+          return
+        }
+        if (runAs) {
+          turn.mode = runAs
+          turn.messaged = false
+          turn.plan = { ...turn.plan, status: 'running' }
+          this.emitPlan(turn, emit)
+          content =
+            'The user approved the plan. Carry it out now, step by step, and update it as you go.'
+        } else {
+          content = 'The user has not approved the plan. Change nothing; ask what they want changed.'
+        }
+      }
+      messages.push({ role: 'tool', tool_call_id: call.id, content })
+      return
     }
 
     // `show_napkin`: display a rich artifact in the side panel. Handled in
@@ -1948,6 +2344,10 @@ export class Agent {
     // callback (i.e. during a pour) the tool isn't even exposed, but guard
     // anyway so a stray call is refused rather than silently creating a task.
     if (qualified === CREATE_PITCHER_TOOL) {
+      if (this.holdsChanges(turn)) {
+        this.holdCall(call, messages, emit, turn, qualified)
+        return
+      }
       const draft = this.normalizePitcherDraft(args)
       if (!proposePitcher || !draft) {
         messages.push({
@@ -1981,10 +2381,40 @@ export class Agent {
     // From here on it is a real tool. A slightly wrong name (another case, a missing
     // server prefix) is resolved to the tool meant; an unknown one is answered with
     // the closest names, before anything is put in front of the user for approval.
-    const available = this.mcp
-      .getOpenAiTools()
-      .flatMap((tool) => (tool.type === 'function' ? [tool.function.name] : []))
-    const resolution = resolveToolName(qualified, available)
+    const available = activeTools.flatMap((tool) =>
+      tool.type === 'function' && !BUILTIN_TOOLS.has(tool.function.name)
+        ? [tool.function.name]
+        : []
+    )
+    const allAvailable = allMcpTools.flatMap((tool) =>
+      tool.type === 'function' ? [tool.function.name] : []
+    )
+    // Held calls stop here, before loading, validation or approval: they will not run.
+    const holds = (name: string): boolean => this.holdsChanges(turn) && !this.isReadOnly(name)
+    if (allAvailable.includes(qualified) && holds(qualified)) {
+      this.holdCall(call, messages, emit, turn, qualified)
+      return
+    }
+    if (allAvailable.includes(qualified) && !available.includes(qualified)) {
+      const message =
+        `Tool ${qualified} is available but has not been loaded. Use discover_tools if needed, ` +
+        'then load_tools with its fully-qualified name before calling it.'
+      this.failCall(
+        call,
+        messages,
+        emit,
+        outcome,
+        turn,
+        { server: qualified.split('__')[0], tool: qualified.split('__').slice(1).join('__') },
+        message,
+        callIdentity(qualified, args)
+      )
+      return
+    }
+    const resolution = resolveToolName(
+      qualified,
+      available.length === 0 && allAvailable.length === 0 ? [qualified] : available
+    )
     const [rawServer, ...rawRest] = qualified.split('__')
     if (!resolution.name) {
       this.failCall(
@@ -2000,6 +2430,11 @@ export class Agent {
       return
     }
     const target = resolution.name
+    // A slightly wrong name only turns out to be a change once it is resolved.
+    if (holds(target)) {
+      this.holdCall(call, messages, emit, turn, target)
+      return
+    }
     const [serverId, ...rest] = target.split('__')
     const toolLabel = rest.join('__') || target
     turn.stats.toolCalls++
@@ -2056,6 +2491,9 @@ export class Agent {
     // A Stop declines the open approval; that is not the user's decision, so it is
     // not recorded as one.
     if (signal?.aborted) {
+      if (typeof decision !== 'boolean' && decision.filePreviewId) {
+        this.mcp.discardFilePreview(decision.filePreviewId)
+      }
       this.skipCall(call, messages)
       return
     }
@@ -2083,11 +2521,26 @@ export class Agent {
 
     let resultText: string
     let resultImages: { data: string; mimeType: string }[] = []
+    let resultFileChange: { path: string; diff: string; undoToken?: string; warning?: string } | undefined
     let ok = true
     try {
-      const result = await this.mcp.callTool(target, args, { signal })
+      const filePreviewId = typeof decision === 'boolean' ? undefined : decision.filePreviewId
+      const result = await this.mcp.callTool(target, args, {
+        signal,
+        ...(filePreviewId ? { previewId: filePreviewId } : {})
+      })
       resultText = result.text
       resultImages = result.images
+      const mutationWarning = this.mcp.fileMutationWarning?.(target)
+      resultFileChange =
+        result.fileChange ??
+        (mutationWarning
+          ? {
+              path: typeof args.path === 'string' ? args.path : target,
+              diff: '',
+              warning: mutationWarning
+            }
+          : undefined)
     } catch (err) {
       ok = false
       resultText = signal?.aborted
@@ -2096,7 +2549,14 @@ export class Agent {
     }
     // Stop pressed while the call ran: it was cancelled, and the turn ends.
     if (signal?.aborted) {
-      emit({ type: 'tool_result', server: serverId, tool: toolLabel, ok: false, preview: resultText.slice(0, 280) })
+      emit({
+        type: 'tool_result',
+        server: serverId,
+        tool: toolLabel,
+        ok: false,
+        preview: resultText.slice(0, 280),
+        ...(resultFileChange ? { fileChange: resultFileChange } : {})
+      })
       messages.push({ role: 'tool', tool_call_id: call.id, content: resultText })
       return
     }
@@ -2146,7 +2606,7 @@ export class Agent {
         const napkin: Napkin = {
           title: `Files saved to ${folderPath.split(/[\\\\/]/).pop()}`,
           kind: 'markdown',
-          content: `📂 **Saved to:** ${folderPath}\n\nClick the folder icon in the napkin header to open this location in explorer.`,
+          content: `**Saved to:** ${folderPath}\n\nClick the folder icon in the napkin header to open this location in explorer.`,
           folderPath
         }
         emit({ type: 'napkin_show', napkin })
@@ -2158,7 +2618,8 @@ export class Agent {
       server: serverId,
       tool: toolLabel,
       ok,
-      preview: resultText.slice(0, 280)
+      preview: resultText.slice(0, 280),
+      ...(resultFileChange ? { fileChange: resultFileChange } : {})
     })
 
     // What the model reads next to the result: a hint for a failure, and a note

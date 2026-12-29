@@ -110,6 +110,29 @@ export function PitcherIcon(props: IconProps): JSX.Element {
   )
 }
 
+// The "LS" monogram and awning from resources/icon.svg (not a Heroicon). The
+// class names let styles.css draw the letters while the agent works.
+export function MonogramIcon(props: IconProps): JSX.Element {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="13 22 38 34"
+      fill="none"
+      strokeWidth={5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
+    >
+      <path className="monogram-awning" d="M17 25H47" strokeWidth={4} />
+      <g className="monogram-letters">
+        <path className="monogram-l" pathLength={100} d="M20 31V50H31" />
+        <path className="monogram-s" pathLength={100} d="M46 35C46 31 36 31 36 36C36 40 46 40 46 45C46 50 36 50 36 46" />
+      </g>
+    </svg>
+  )
+}
+
 // microphone , dictate a message with the mic
 export function MicrophoneIcon(props: IconProps): JSX.Element {
   return (
@@ -182,6 +205,15 @@ export function ShieldCheckIcon(props: IconProps): JSX.Element {
   )
 }
 
+// shield-exclamation , the "Ask once per tool" permission mode
+export function ShieldExclamationIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M12 9v3.75m0-10.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285ZM12 15.75h.008v.008H12v-.008Z" />
+    </Icon>
+  )
+}
+
 // exclamation-triangle , warning marker for the "Allow all" permission mode
 export function ExclamationTriangleIcon(props: IconProps): JSX.Element {
   return (
@@ -241,6 +273,130 @@ export function DocumentPlusIcon(props: IconProps): JSX.Element {
   return (
     <Icon {...props}>
       <path d="M13.5 2.25H6.75A2.25 2.25 0 0 0 4.5 4.5v15A2.25 2.25 0 0 0 6.75 21h6.75M13.5 2.25v5.25a2.25 2.25 0 0 0 2.25 2.25H21M13.5 2.25l7.5 7.5m-12 3.75h3m-3 3h3m5.25-1.5v6m3-3h-6" />
+    </Icon>
+  )
+}
+
+export function PaperClipIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="m18.375 12.739-5.683 5.683a4.5 4.5 0 0 1-6.364-6.364l7.955-7.955a3 3 0 0 1 4.243 4.243l-7.956 7.955a1.5 1.5 0 0 1-2.121-2.121l7.425-7.425" />
+    </Icon>
+  )
+}
+
+export function FolderOpenIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M3 9.75V6.375c0-.621.504-1.125 1.125-1.125h5.69c.3 0 .585.119.796.33l1.06 1.06c.211.211.497.33.796.33h7.408c.621 0 1.125.504 1.125 1.125v1.655M3 9.75h18l-1.49 7.45a2.25 2.25 0 0 1-2.207 1.8H6.697a2.25 2.25 0 0 1-2.207-1.8L3 9.75Z" />
+    </Icon>
+  )
+}
+
+export function PauseIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M9 5.25v13.5m6-13.5v13.5" />
+    </Icon>
+  )
+}
+
+export function PlayIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M7.5 4.5v15L19.5 12 7.5 4.5Z" />
+    </Icon>
+  )
+}
+
+export function CompassIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <>
+        <path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z" />
+        <path d="m15.75 8.25-2.25 5.25-5.25 2.25 2.25-5.25 5.25-2.25Z" />
+      </>
+    </Icon>
+  )
+}
+
+export function ChecklistIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="m3 5.5 1.5 1.5L7 4.5M10 6h11M3 11.5 4.5 13 7 10.5M10 12h11M3 17.5 4.5 19 7 16.5M10 18h11" />
+    </Icon>
+  )
+}
+
+// arrow-up , send a message
+export function ArrowUpIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M5 11l7-7 7 7M12 4v16" />
+    </Icon>
+  )
+}
+
+export function ArrowDownIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M19.5 13.5 12 21m0 0-7.5-7.5M12 21V3" />
+    </Icon>
+  )
+}
+
+export function XMarkIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M6 18 18 6M6 6l12 12" />
+    </Icon>
+  )
+}
+
+export function PlusIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M12 4.5v15m7.5-7.5h-15" />
+    </Icon>
+  )
+}
+
+export function CheckIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="m4.5 12.75 6 6 9-13.5" />
+    </Icon>
+  )
+}
+
+export function ChevronRightIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="m8.25 4.5 7.5 7.5-7.5 7.5" />
+    </Icon>
+  )
+}
+
+export function InformationCircleIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="m11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z" />
+    </Icon>
+  )
+}
+
+export function StarIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" />
+    </Icon>
+  )
+}
+
+export function BoltIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="m13.5 2.25-9 12h6.75L10.5 21.75l9-12h-6.75l.75-7.5Z" />
     </Icon>
   )
 }

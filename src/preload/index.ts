@@ -7,16 +7,24 @@ import type {
   LogEntry,
   MonitorSample,
   OptionValues,
+  PermissionMode,
   PitcherEvent,
   RendererApi,
+  RunMode,
   ServerActivity,
-  ServerLogEvent
+  ServerLogEvent,
+  TurnOptions
 } from '@shared/types'
 
 // The only bridge between the sandboxed renderer and the Node-privileged main
 // process. Keep this surface small and explicit , the renderer can do nothing
 // the methods below don't allow.
 const api: RendererApi = {
+  getInstructions: () => ipcRenderer.invoke('instructions:get'),
+  saveInstructions: (root, global, project) => ipcRenderer.invoke('instructions:save', root, global, project),
+  getDataFolder: () => ipcRenderer.invoke('app:data-folder'),
+  checkForRelease: () => ipcRenderer.invoke('app:release-check'),
+  openReleases: () => ipcRenderer.invoke('app:open-releases'),
   // Read from the --app-debug=<0|1> argument injected via webPreferences
   // additionalArguments, so the renderer knows the debug flag synchronously.
   debug: process.argv.some((a) => a === '--app-debug=1'),
@@ -24,8 +32,8 @@ const api: RendererApi = {
   // The OS the app runs on, so the Pantry can show platform-specific defaults.
   platform: process.platform,
 
-  sendMessage(sessionId: string, messages: ChatMessage[]): Promise<void> {
-    return ipcRenderer.invoke('agent:send', sessionId, messages)
+  sendMessage(sessionId: string, messages: ChatMessage[], options: TurnOptions): Promise<void> {
+    return ipcRenderer.invoke('agent:send', sessionId, messages, options)
   },
 
   cancelMessage(sessionId: string): void {
@@ -69,8 +77,12 @@ const api: RendererApi = {
     ipcRenderer.send('agent:approve', id, decision)
   },
 
-  setBypassApprovals(enabled: boolean): void {
-    ipcRenderer.send('agent:set-bypass', enabled)
+  undoFileChange(token: string): Promise<void> {
+    return ipcRenderer.invoke('agent:undo-file-change', token)
+  },
+
+  setPermissionMode(sessionId: string, mode: PermissionMode): void {
+    ipcRenderer.send('agent:set-permission-mode', sessionId, mode)
   },
 
   respondStepLimit(id: string, cont: boolean): void {
@@ -79,6 +91,10 @@ const api: RendererApi = {
 
   respondNapkinChoice(id: string, choiceId: string): void {
     ipcRenderer.send('agent:napkin-choice', id, choiceId)
+  },
+
+  respondPlanApproval(id: string, mode: RunMode | null): void {
+    ipcRenderer.send('agent:plan-approval', id, mode)
   },
 
   respondPitcherProposal(id: string, result: { saved: boolean; name: string }): void {
