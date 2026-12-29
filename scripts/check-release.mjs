@@ -8,7 +8,9 @@
 //   2. When a tag is supplied (CI passes the pushed tag, or you can pass one as
 //      the first CLI arg / RELEASE_TAG env var), it equals `v<version>` so the
 //      tag and the package version can never drift apart.
-//   3. A minor/major release (patch == 0) needs releases/vX.Y.md, non-empty.
+//   3. A minor/major release (patch == 0) needs releases/vX.Y.md, non-empty, and a
+//      releases/whats-new.html (the in-app What's new pop-up) with visible changes
+//      since the previous release tag, so CI checkouts need the tags.
 //      A patch release (patch > 0) needs nothing else.
 //
 // Releases made before this layout have one file per version
@@ -24,6 +26,7 @@
 //
 // The GitHub Actions release workflow runs this first.
 
+import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
@@ -63,12 +66,46 @@ if (tag) {
 const line = `v${major}.${minor}`
 const lineNotes = `releases/${line}.md`
 const legacyNotes = `releases/v${version}.md`
+const whatsNew = 'releases/whats-new.html'
 
 function readNotes(relPath) {
   try {
     return readFileSync(join(root, relPath), 'utf8')
   } catch {
     return null
+  }
+}
+
+function git(...args) {
+  try {
+    return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    return null
+  }
+}
+
+// The same comparison as whatsNewKey in src/renderer/whats-new.ts: comments and
+// whitespace don't count.
+const visible = (html) => html.replace(/<!--[\s\S]*?-->/g, '').replace(/\s+/g, ' ').trim()
+
+function checkWhatsNew() {
+  const page = visible(readNotes(whatsNew) ?? '')
+  if (!page) fail(`missing ${whatsNew}, the What's new pop-up. Fill it with this release's highlights.`)
+
+  const order = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
+  const previous = (git('tag', '--list', 'v*') ?? '')
+    .split('\n')
+    .map((name) => ({ name: name.trim(), parts: /^v(\d+)\.(\d+)\.(\d+)$/.exec(name.trim())?.slice(1).map(Number) }))
+    .filter(({ parts }) => parts && order(parts, [major, minor, patch]) < 0)
+    .sort((a, b) => order(b.parts, a.parts))[0]
+  if (!previous) {
+    console.warn(`! no earlier release tag found, so changes to ${whatsNew} were not checked (git fetch --tags).`)
+    return
+  }
+  // Releases from before the pop-up have no page to compare with.
+  const before = git('show', `${previous.name}:${whatsNew}`)
+  if (before !== null && visible(before) === page) {
+    fail(`${whatsNew} has not changed since ${previous.name}. Update it with this release's highlights.`)
   }
 }
 
@@ -87,6 +124,7 @@ if (patch === 0) {
     )
   }
   if (text.trim().length === 0) fail(`release notes ${lineNotes} is empty.`)
+  checkWhatsNew()
 } else if (existsSync(join(root, lineNotes))) {
   kind = 'patch'
   notes = lineNotes

@@ -33,6 +33,8 @@ import { CONTINUABLE_REASONS, CONTINUE_MESSAGE, RUN_PLAN_MESSAGE } from '@shared
 import type { SessionBroadcast, SessionCommand } from '@shared/session-protocol'
 import { LocalHelp } from './LocalHelp'
 import { RemoteAccess } from './RemoteAccess'
+import { WhatsNew } from './WhatsNew'
+import { hasUnseenWhatsNew } from './whats-new'
 import { ApprovalDiff, PlanSteps, ReasoningLine, ReplyContent, ToolLine } from '../ui/transcript'
 import { BrandLogo } from '../ui/logo'
 import { NapkinContent } from '../ui/napkin'
@@ -221,6 +223,7 @@ type Panel =
   | 'monitor'
   | 'remote'
   | 'help'
+  | 'whatsnew'
   | 'developer'
 
 const EXAMPLE_TASKS = [
@@ -393,7 +396,8 @@ export function App(): JSX.Element {
   // Exactly one overlay (popover or modal) can be open at a time. Opening any
   // panel replaces whatever was showing, so clicking a second control always
   // dismisses the first , no stacking of windows on top of each other.
-  const [activePanel, setActivePanel] = useState<Panel | null>(null)
+  // What's new opens by itself after an install, or an upgrade that changed it.
+  const [activePanel, setActivePanel] = useState<Panel | null>(() => (hasUnseenWhatsNew() ? 'whatsnew' : null))
   const [textSize, setTextSize] = useState(() => {
     const saved = Number(localStorage.getItem('chatTextSize'))
     return saved === 18 || saved === 20 ? saved : 16
@@ -2551,8 +2555,10 @@ export function App(): JSX.Element {
           releaseStatus={releaseStatus}
           onOpenModels={() => setActivePanel('models')}
           onOpenPantry={() => setActivePanel('pantry')}
+          onOpenWhatsNew={() => setActivePanel('whatsnew')}
         />
       )}
+      {activePanel === 'whatsnew' && <WhatsNew onClose={closePanel} />}
       {activePanel === 'recipes' && (
         <Recipes recipes={recipes} onChanged={updateRecipes} onClose={closePanel} />
       )}

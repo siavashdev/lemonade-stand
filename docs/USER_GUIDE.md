@@ -31,6 +31,9 @@ risk of skipping normal approval prompts. Secret-file approvals still apply.
 When **Allow all** is locked, paired phones can still read chats but cannot
 send messages or steer turns.
 
+After installing or upgrading, a **What's new** page shows the latest features.
+It appears once; reopen it from **Help & preferences → Data & updates**.
+
 Open **Help & preferences** from the main menu for shortcuts, chat text size,
 reduced motion, and the local data folder. Use **Ctrl/Command+Shift+N** for a new
 chat, **Ctrl/Command+Shift+F** to focus History search, **Escape** to stop, and

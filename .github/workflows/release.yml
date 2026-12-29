@@ -5,7 +5,8 @@
 # Release per line, created for vX.Y.0. The flow is:
 #
 #   gate    → scripts/check-release.mjs: the tag must match package.json, and a
-#             minor/major release (X.Y.0) needs releases/vX.Y.md. A patch release
+#             minor/major release (X.Y.0) needs releases/vX.Y.md and an updated
+#             releases/whats-new.html (the in-app pop-up). A patch release
 #             (X.Y.Z, Z > 0) needs nothing more, but the vX.Y.0 GitHub Release
 #             must already exist because the patch is attached to it. Also runs a
 #             type-check.
@@ -56,6 +57,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.RELEASE_TAG }}
+          # Tags, to compare the What's new page with the previous release's.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22

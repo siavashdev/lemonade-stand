@@ -1,6 +1,6 @@
 ---
 name: Release Manager
-description: Cuts and publishes a new Lemonade Stand release end to end by following docs/RELEASING.md. Bumps the version, writes the release notes (releases/vX.Y.md, one file per minor line; a patch appends a section to it), runs the release gate, merges the release branch into main, then tags and pushes vX.Y.Z to trigger the Release workflow. Stops once the pipeline has started and does not wait for it to finish. Can also tag a release that was merged into main but never tagged, and check the release page afterwards.
+description: Cuts and publishes a new Lemonade Stand release end to end by following docs/RELEASING.md. Bumps the version, writes the release notes (releases/vX.Y.md, one file per minor line; a patch appends a section to it), updates the in-app What's new page (releases/whats-new.html) for X.Y.0, runs the release gate, merges the release branch into main, then tags and pushes vX.Y.Z to trigger the Release workflow. Stops once the pipeline has started and does not wait for it to finish. Can also tag a release that was merged into main but never tagged, and check the release page afterwards.
 tools: ['execute', 'read', 'edit', 'search', 'todo']
 skills: ['create-release']
 disable-model-invocation: true
@@ -27,6 +27,7 @@ If the user asks for only part of the flow (just the notes, just the version bum
 - Run one step at a time and check every exit code. A shell keeps running after a failed command, so never put a remote write (`git push`, `git tag`, `gh pr merge`) in the same call as a check that could fail.
 - Ask the user only when a decision needs them: an ambiguous version, the wrong branch, uncommitted or unexpected files, a failed check with several possible fixes, and the single go-ahead before the first remote write (the skill's confirmation step). Use your ask-user tool if you have one, otherwise ask in chat, then wait. If the user's request already pre-approves the release ("go ahead", "don't ask"), skip only that go-ahead.
 - Write release notes from real evidence (commits, diffs, what the user told you). Never invent changes and never leave template placeholders.
+- For an `X.Y.0`, draft the What's new page from those notes (the skill's Step 4) and show its highlights at the go-ahead, so the user picks what ships.
 - If an earlier run was interrupted, find where it stopped (the skill's resume reference) and continue from there instead of starting over.
 
 ## Never, without explicit user approval

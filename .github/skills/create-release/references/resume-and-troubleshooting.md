@@ -22,7 +22,7 @@ Re-run Step 5 on the state you are about to ship, and get a fresh go-ahead (Step
 
 | Failure | What to do |
 | --- | --- |
-| `check-release` fails | Read its message. Missing or empty notes: Step 4. Tag and version differ: fix the version (Step 3) or the tag you passed. |
+| `check-release` fails | Read its message. Missing or empty notes: Step 4. What's new page missing or unchanged: Step 4, "The What's new pop-up". Tag and version differ: fix the version (Step 3) or the tag you passed. |
 | `npm run audit` fails (high or critical) | Show the advisories (`npm audit --audit-level=high`). Propose `npm audit fix` (never `--force`) or an `overrides` pin in `package.json` (precedent: brace-expansion), apply only with the user's OK, re-run Step 5 and include `package.json` and `package-lock.json` in the commit. If the registry is unreachable, say so; the pipeline's audit job still runs. |
 | `typecheck` or `npm test` fails | Stop and report the failing output. A release must not ship with a red gate; fixing is the user's call. |
 | Push rejected, or merge refused by `--match-head-commit` | The branch moved. Back to Step 2 (fetch and integrate), Step 5, push again. Never force. |

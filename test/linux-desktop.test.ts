@@ -31,7 +31,7 @@ describe('registerDevDesktopEntry', () => {
   it('points at a copy of the icon rather than the source file', () => {
     const line = iconLine(register())
     expect(line).not.toBe(`Icon=${iconPath}`)
-    expect(line).toMatch(new RegExp(`Icon=.*${DEV_DESKTOP_ID}/icon-\\d+\\.png$`))
+    expect(line.replaceAll('\\', '/')).toMatch(new RegExp(`Icon=.*${DEV_DESKTOP_ID}/icon-\\d+\\.png$`))
   })
 
   it('changes the Icon path when the icon file changes, and drops the stale copy', () => {

@@ -1,13 +1,13 @@
 ---
 name: create-release
-description: Cut and publish a Lemonade Stand release by following docs/RELEASING.md - bump the version in package.json, write the release notes (releases/vX.Y.md, one file per minor line; patches add a section to it), run the release gate (check-release, typecheck, audit, tests), merge the release/X.Y branch into main through a PR, then tag vX.Y.Z and push the tag to trigger the Release workflow. Also covers patch/hotfix releases, resuming an interrupted release, tagging a release that was merged into main but never tagged (the badge shows the new version but the releases page does not), and checking that the release page got the new title and installers. Use when asked to create, cut, ship, publish, tag or trigger a release or hotfix, bump the version, prepare release notes, or fix a release page that is behind. It does not watch the pipeline.
+description: Cut and publish a Lemonade Stand release by following docs/RELEASING.md - bump the version in package.json, write the release notes (releases/vX.Y.md, one file per minor line; patches add a section to it), update the in-app What's new page (releases/whats-new.html), run the release gate (check-release, typecheck, audit, tests), merge the release/X.Y branch into main through a PR, then tag vX.Y.Z and push the tag to trigger the Release workflow. Also covers patch/hotfix releases, resuming an interrupted release, tagging a release that was merged into main but never tagged (the badge shows the new version but the releases page does not), and checking that the release page got the new title and installers. Use when asked to create, cut, ship, publish, tag or trigger a release or hotfix, bump the version, prepare release notes, or fix a release page that is behind. It does not watch the pipeline.
 ---
 
 # Create a Lemonade Stand release
 
 Does in one pass what [docs/RELEASING.md](../../../docs/RELEASING.md) describes. If this skill and that guide disagree, follow the guide and tell the user.
 
-**Flow:** preflight → version → branch → bump → notes → validate → confirm → commit → push + PR + merge → tag the merge commit → push tag → check the pipeline started → report.
+**Flow:** preflight → version → branch → bump → notes and What's new → validate → confirm → commit → push + PR + merge → tag the merge commit → push tag → check the pipeline started → report.
 
 **Finish line:** tag `vX.Y.Z` is on `origin` and a Release workflow run has started. Do not wait for that run to finish.
 
@@ -17,11 +17,11 @@ Placeholders: `X.Y.Z` = target version, `vPREV` = latest released tag, `<branch>
 
 ## Why the rules exist
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`. Its `gate` job (`scripts/check-release.mjs <tag>` + typecheck) and `audit` job (`npm audit --audit-level=high`) must pass before `build` (Windows, macOS, Linux) and `release` run. Notes are one file per minor line, `releases/vX.Y.md`. `X.Y.0` creates the line's GitHub Release (body = that file). A patch `X.Y.Z` adds no file: its notes are a `## vX.Y.Z` section in the same file, the gate only checks `package.json` against the tag (and that the `vX.Y.0` release exists), and `release` attaches the installers to the existing `vX.Y.0` release, refreshing its body and renaming its title to the new tag. A failure after tagging means deleting and re-pushing the tag, so reproduce `gate` and `audit` locally first (Step 5).
+Pushing a `v*` tag runs `.github/workflows/release.yml`. Its `gate` job (`scripts/check-release.mjs <tag>` + typecheck) and `audit` job (`npm audit --audit-level=high`) must pass before `build` (Windows, macOS, Linux) and `release` run. Notes are one file per minor line, `releases/vX.Y.md`. `X.Y.0` creates the line's GitHub Release (body = that file) and must also update the in-app What's new page, `releases/whats-new.html` (the gate compares it with the previous tag). A patch `X.Y.Z` adds no file: its notes are a `## vX.Y.Z` section in the same file, the gate only checks `package.json` against the tag (and that the `vX.Y.0` release exists), and `release` attaches the installers to the existing `vX.Y.0` release, refreshing its body and renaming its title to the new tag. A failure after tagging means deleting and re-pushing the tag, so reproduce `gate` and `audit` locally first (Step 5).
 
 ## Invariants
 
-- `package.json` `version` = `X.Y.Z` and tag = `vX.Y.Z`. For `X.Y.0`, notes = `releases/vX.Y.md` (non-empty). For a patch, notes = a `## vX.Y.Z` section appended to the bottom of `releases/vX.Y.md`; never create a file per patch. The gate fails if the version and tag drift.
+- `package.json` `version` = `X.Y.Z` and tag = `vX.Y.Z`. For `X.Y.0`, notes = `releases/vX.Y.md` (non-empty) and `releases/whats-new.html` changed since `vPREV`. For a patch, notes = a `## vX.Y.Z` section appended to the bottom of `releases/vX.Y.md`; never create a file per patch. The gate fails if the version and tag drift.
 - The tag points at a commit that already contains the bump and the notes: the release PR's merge commit (Step 9). Never tag an unmerged or unpushed commit.
 - Lightweight tag (like every existing tag), pushed on its own and never in the same `git push` as a branch (release.yml warns that a combined push may not trigger the workflow).
 - PRs are merged with a merge commit. Release branches are never deleted (hotfixes branch from them).
@@ -122,6 +122,17 @@ The notes file is the GitHub Release body verbatim, so write for users of the ap
 - Never invent changes or "Known issues", and never leave template text (including the HTML comment block at the end of `TEMPLATE.md`). If the evidence is thin, say less.
 - Style references: [releases/v0.12.md](../../../releases/v0.12.md) (full release) and [releases/v0.14.md](../../../releases/v0.14.md) (a line with a `## v0.14.1` patch section at the bottom).
 
+### The What's new pop-up (`releases/whats-new.html`, `X.Y.0` only)
+
+The app shows this page once after an install or upgrade, and from Help & preferences. Update it for every `X.Y.0`, or the gate fails. Leave it alone for a patch unless the user asks: any visible edit shows it to everyone again.
+
+- If the user already updated it (`git diff vPREV -- releases/whats-new.html` shows this release's features), **keep it**.
+- Otherwise replace the features with the two or three biggest of this release's `## Added` items, keeping the layout and styles. Latest features only: no version numbers, and no mention of older releases.
+- Use real feature names, menu paths and icons from the app.
+- For product visuals, **copy the markup and CSS from [docs/index.html](../../../docs/index.html) exactly**; never redraw or simplify them. Only rename colours: its `--accent` is `--accent-ink` in the app, its `--spark` is `--accent`. Then screenshot both and compare.
+- Keep it self-contained (inline `<style>` and SVG; no scripts, links or remote files) and use the theme variables.
+- In Step 6, list the highlights and tell the user to preview the file in a browser.
+
 ## Step 5 - Validate (the pipeline's gate and audit, plus what PR CI runs)
 
 ```powershell
@@ -144,6 +155,7 @@ All five take seconds. They read the working tree, so run them after Step 2's sy
 Nothing has been written to the remote yet. Show a compact plan and ask for the go-ahead (use the ask-user tool if you have one, then wait). Offer **Release now**, **Prepare only (commit locally, push nothing)** and **Cancel**. Include:
 
 - version, tag, branch, and the first lines of the notes file;
+- the What's new highlights (`X.Y.0` only);
 - commits since `vPREV` (count and the top few);
 - uncommitted files that would be committed, split into release files and everything else, flagging anything unexpected, and any files that will be left out (validation ran with them present);
 - validation results;
@@ -156,11 +168,11 @@ Skip the question only when the user's request explicitly pre-approves the relea
 `git commit` takes everything that is staged, so always name the paths: `git commit -m "<msg>" -- <paths>` commits only those paths and leaves anything else that is staged alone.
 
 1. Other pending changes approved in Step 6 ship in the release, so commit them first, on their own: `git add -- <approved paths>`, then `git commit -m "add: <short summary>" -- <approved paths>` (`fix:` if fixes only). Approved paths never include `*.local.json`, `.env*`, keys, or anything you did not show the user.
-2. Release files (a no-op if they are already committed; never create an empty commit):
+2. Release files (a no-op if they are already committed; never create an empty commit). For a patch, leave out `releases/whats-new.html` unless you changed it:
 
 ```powershell
-git add -- package.json package-lock.json releases/vX.Y.md
-git diff --cached --quiet -- package.json package-lock.json releases/vX.Y.md; if ($LASTEXITCODE -ne 0) { git commit -m "add: Release vX.Y.Z" -- package.json package-lock.json releases/vX.Y.md } else { "release files already committed; nothing to commit" }
+git add -- package.json package-lock.json releases/vX.Y.md releases/whats-new.html
+git diff --cached --quiet -- package.json package-lock.json releases/vX.Y.md releases/whats-new.html; if ($LASTEXITCODE -ne 0) { git commit -m "add: Release vX.Y.Z" -- package.json package-lock.json releases/vX.Y.md releases/whats-new.html } else { "release files already committed; nothing to commit" }
 ```
 
 3. `git status --short` must show nothing that was meant to ship. Note `git rev-parse HEAD`: that is `<validated-sha>`.

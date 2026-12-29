@@ -5402,6 +5402,47 @@ button.server-status:hover {
 .remote-error { color: var(--err-text); }
 .remote-warning { color: var(--warn-text); }
 
+/* What's new (WhatsNew.tsx): a centred one-page dialog that scrolls when needed. */
+.whats-new {
+  width: min(780px, 92vw);
+  max-height: 90vh;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  /* It can reach over the top bar's window-drag region, which would swallow clicks. */
+  -webkit-app-region: no-drag;
+}
+
+.whats-new[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.whats-new::backdrop { background: rgba(0, 0, 0, 0.5); }
+
+.whats-new-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Focused on opening so keys scroll it; it isn't a control. */
+.whats-new-body:focus { outline: none; }
+
+.whats-new-foot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.whats-new-foot small { margin-right: auto; color: var(--err-text); }
+
 .developer-settings {
   width: min(460px, 92vw);
   max-height: 90vh;
