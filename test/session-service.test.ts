@@ -71,6 +71,34 @@ describe('main-process session service', () => {
     expect(JSON.stringify(turn.message.content)).not.toContain('/other/picture.png')
   })
 
+  it('names a chat for its Documents folder and lists its attachments, and points them to the documents tools', async () => {
+    const { service, deps, running } = harness()
+    ;(deps as SessionDependencies).documents = () => true
+    await service.command('desktop', {
+      type: 'send', sessionId: 'a',
+      input: {
+        text: 'Please turn the sales figures into a budget for next year',
+        attachments: [{ name: 'sales.csv', kind: 'file', path: '/other/sales.csv' }]
+      }
+    })
+    expect(service.chatContext('a')).toEqual({
+      sessionId: 'a',
+      chatName: 'Please turn the sales figures into a',
+      attachments: ['/other/sales.csv']
+    })
+    const content = running.get('a')!.messages.at(-1)!.content as string
+    expect(content).toContain('only the documents tools can open')
+    expect(content).not.toContain('OUTSIDE')
+  })
+
+  it('takes no file paths from a phone', async () => {
+    const { service } = harness()
+    service.connect('phone', 'a')
+    const input = { text: 'read it', attachments: [{ name: 'secrets.json', kind: 'file' as const, path: '/home/me/secrets.json' }] }
+    expect(await service.command('phone', { type: 'send', sessionId: 'a', input }, 'phone')).toEqual({ ok: true })
+    expect(service.chatContext('a').attachments).toEqual([])
+  })
+
   it('owns a running chat, saves its first message, and resumes a reconnected client', async () => {
     const { service, stored, running } = harness()
     expect(await send(service)).toEqual({ ok: true })

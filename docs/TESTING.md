@@ -77,6 +77,31 @@ answer matches its result. It is intentionally not part of CI because it
 requires a running local server and model and its exact response wording can
 vary.
 
+## Word and Excel tools
+
+`npm test` covers the Documents tools with the pinned OfficeCLI engine
+(`npm run fetch-officecli`, which `predev` also runs). Without the engine these
+tests are skipped locally, but not in CI, which also runs them on Windows and
+macOS.
+
+**Real files.** To run every `.docx` and `.xlsx` in a folder through reading, an
+edit and all safety checks, set `OFFICE_SAMPLES`:
+
+```bash
+OFFICE_SAMPLES=~/office-samples npx vitest run test/documents-samples --disableConsoleIntercept
+```
+
+**Real model.** 30 everyday tasks (creating, editing and answering questions about
+Word and Excel files), each checked in the saved file. Set `LEMONADE_EVAL_BASE_URL`
+and `LEMONADE_EVAL_MODEL` as for the evaluation above, then:
+
+```powershell
+npm run test:eval:documents
+```
+
+It prints each task's result and a pass count. `LEMONADE_EVAL_TASKS=3,17` runs only
+those, and `LEMONADE_EVAL_CONTEXT` sets the context size.
+
 ## Optional (`uvx`-based) server tests
 
 These verify the **time**, **sqlite**, **git**, and **fetch** Pantry servers
@@ -132,6 +157,8 @@ that's installed too.
 | [`test/agent-*.test.ts`](../test/) | Core | The agent loop (`src/main/agent/`) driven by a scripted stand-in for the model and the tool servers ([`test/helpers/scripted-agent.ts`](../test/helpers/scripted-agent.ts)), so no server or model is needed. `agent-incomplete-turns`: replies cut off by the reply cap (and raising it), a batch cut off after its first call (none of it runs), empty replies and tool-call requests without a call, looping and stalled replies. `agent-failure-policy`: the failure policy (a list job whose items all fail goes on; the same call failing again wraps up), error hints, argument repair and unknown tool names, bounded results, Stop during a tool call or an open prompt. `agent-guards`: `LoopGuard`, repeated calls, announcements. `agent-context`: result bounding and pruning (from 30% and 50% of the budget), history repair, `renderTranscript`, compaction and recipe pinning. `agent-turn-history`: the history, prompt and plan a turn leaves behind (inline images left out), early ends, and a turn whose setup fails. `agent-modes`: Check in, Plan first and Hands-free, held changes and plan approval, the saved plan, replies to mid-task messages, and forced planning. `agent-notes`: app notes, end notices, the plan pin, the default prompt and environment block. `agent-lemonade`: the loop against the real `LemonadeClient` over a streaming HTTP stand-in (a cut-off tool call or batch, an empty reply, a silent and a looping stream). Also `agent-influence`, `agent-recovery` and `agent-overflow-retry`. |
 | [`test/agent-tool-loading.test.ts`](../test/agent-tool-loading.test.ts) | Core | MCP schemas start hidden, discovery and loading add selected tools for the rest of the turn, and guessed-but-unloaded tools are not executed. |
 | [`test/agent-real-model.eval.test.ts`](../test/agent-real-model.eval.test.ts) | Opt-in | One observable tool-use evaluation against a real local Lemonade model; see [Real local-model evaluation](#real-local-model-evaluation-opt-in). |
+| [`test/documents-*.test.ts`](../test/) | Core | The Documents tools: Word tracked edits, workbook edits and formulas, and the server's preview, commit, undo and path limits. `documents-samples` and `documents-agent.eval` are opt-in; see [Word and Excel tools](#word-and-excel-tools). |
+| [`test/mcp-documents.integration.test.ts`](../test/mcp-documents.integration.test.ts) | Core | The bundled Documents server through `McpManager` and on Electron-as-Node: previewed writes, undo and failed previews. |
 | [`test/run-deadline.test.ts`](../test/run-deadline.test.ts) | Core | The deadline of an unattended run (`src/main/agent/deadline.ts`) with fake timers: idle time, signs of life, a model call in flight, the ceiling shared by retries, and the `RunHooks` an agent run reports. |
 | [`test/tool-args.test.ts`](../test/tool-args.test.ts) | Core | Tool-argument repair against a tool's JSON schema (`src/main/agent/tool-args.ts`): type coercion, nested and union schemas, calls that can't be repaired, and matching a misspelled tool name to the real one. |
 | [`test/repetition.test.ts`](../test/repetition.test.ts) | Core | The repetition detector and the `RepetitionError` / `StallError` types behind the stream watchdog (`src/main/lemonade/repetition.ts`, `errors.ts`). |

@@ -6,24 +6,29 @@ import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { McpManager, resolveStdioLaunch } from '../src/main/mcp/manager'
-import { loadCatalog, serverFromCatalog } from '../src/main/config'
+import type { McpServerConfig } from '../src/shared/types'
 
-const ROOT = join(__dirname, '..')
+// The Pantry offered this "word" entry before the Documents tools replaced it, and
+// installs that added it still have it in servers.json.
+const WORD_SERVER: McpServerConfig = {
+  id: 'word',
+  transport: 'stdio',
+  command: 'npx',
+  args: ['-y', 'markdown-to-word', 'mcp'],
+  enabled: true
+}
 
-// Boots the Pantry's real "word" entry (markdown-to-word, bundled as a package
+// Boots that saved "word" server (markdown-to-word, bundled as a package
 // dependency and launched through the app's McpManager) and converts Markdown
-// to a .docx on disk. The server config is built from config/catalog.json so
-// the test fails if the shipped entry stops working.
+// to a .docx on disk.
 describe('word MCP server (integration)', () => {
   let dir: string
   let manager: McpManager
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'lemonade-word-test-'))
-    const entry = loadCatalog(ROOT).find((e) => e.id === 'word')
-    expect(entry, 'catalog.json has no "word" entry').toBeDefined()
     manager = new McpManager()
-    await manager.connectAll([serverFromCatalog(entry!)])
+    await manager.connectAll([WORD_SERVER])
   })
 
   afterAll(async () => {
@@ -93,10 +98,7 @@ describe('word MCP server on Electron-as-Node (integration)', () => {
   beforeAll(async () => {
     expect(existsSync(electronPath), 'Electron binary is not installed').toBe(true)
     dir = mkdtempSync(join(tmpdir(), 'lemonade-word-electron-test-'))
-    const entry = loadCatalog(ROOT).find((e) => e.id === 'word')!
-    const server = serverFromCatalog(entry)
-    if (server.transport !== 'stdio') throw new Error('word entry must be stdio')
-    const launch = resolveStdioLaunch(server)
+    const launch = resolveStdioLaunch(WORD_SERVER)
     client = new Client({ name: 'lemonade-stand-test', version: '0.0.0' })
     await client.connect(
       new StdioClientTransport({ command: electronPath, args: launch.args, env: launch.env })

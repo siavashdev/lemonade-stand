@@ -1,5 +1,5 @@
 import type {
-  AgentEvent, ChatMessage, ContextBreakdown, InfluenceMode, PermissionMode, Recipe,
+  AgentEvent, ChatMessage, ContextBreakdown, InfluenceMode, MessageAttachment, PermissionMode, Recipe,
   SessionSummary, StoredSession, TurnOptions
 } from '@shared/types'
 import {
@@ -10,6 +10,7 @@ import {
   buildSessionTurn, buildUserContent, isPermissionMode, type SessionBroadcast, type SessionCommand,
   type SessionCommandResult, type SessionSnapshot
 } from '@shared/session-protocol'
+import type { ChatContext } from '../documents/protocol'
 
 interface HistoryStore {
   list(): SessionSummary[]
@@ -24,10 +25,35 @@ function validId(id: unknown): id is string {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)
 }
 
+// A short name for a chat that has no title yet: how its first message starts.
+function firstWords(text = '', attachment?: string): string {
+  const line = text.trim().split('\n')[0] ?? ''
+  if (line.length <= 40) return line || attachment?.replace(/\.[^.]+$/, '') || 'Chat'
+  const space = line.lastIndexOf(' ', 40)
+  return line.slice(0, space > 20 ? space : 40)
+}
+
+/** The command without any file paths among its attachments. */
+function withoutPaths(command: Extract<SessionCommand, { type: 'send' | 'influence' }>): SessionCommand {
+  const strip = (list: MessageAttachment[] | undefined) =>
+    Array.isArray(list)
+      ? list.map((a) => {
+          if (!a || typeof a !== 'object') return a
+          const { path: _path, ...rest } = a
+          return rest
+        })
+      : list
+  return command.type === 'send'
+    ? { ...command, input: { ...command.input, attachments: strip(command.input?.attachments) } }
+    : { ...command, item: { ...command.item, attachments: strip(command.item?.attachments) } }
+}
+
 export interface SessionDependencies {
   history: HistoryStore
   model(): string | undefined
   roots(): string[]
+  /** Whether the Documents tools are connected. */
+  documents?(): boolean
   recipes(): Recipe[]
   suggestTitle(history: ChatMessage[]): Promise<string>
   compact(history: ChatMessage[]): Promise<ChatMessage[] | null>
@@ -181,6 +207,14 @@ export class SessionService {
     }
   }
 
+  /** A chat as the Documents tools know it: a name for its folder, and what was attached. */
+  chatContext(sessionId: string): ChatContext {
+    const s = this.runtime(sessionId)
+    const sent = (s?.entries ?? []).flatMap((e) => (e.kind === 'user' ? [e] : []))
+    const attachments = sent.flatMap((e) => (e.attachments ?? []).flatMap((a) => (a.path ? [a.path] : [])))
+    return { sessionId, chatName: s?.title || firstWords(sent[0]?.text, sent[0]?.attachments?.[0]?.name), attachments }
+  }
+
   private runtime(id: string): SessionRuntime | undefined {
     return this.state?.byId[id]
   }
@@ -199,6 +233,8 @@ export class SessionService {
         this.dispatch({ type: 'patch', sessionId: s.id, patch: { permissionMode: 'ask-per-tool' } }, clientId)
         if (s.busy) this.deps.permission(s.id, 'ask-per-tool')
       }
+      // A phone has no files on this computer to attach, so a path it sends is not one.
+      command = withoutPaths(command)
     }
     switch (command.type) {
       case 'create':
@@ -234,7 +270,7 @@ export class SessionService {
         const mode = command.input.change?.mode ?? s.mode
         const current = command.input.change && 'plan' in command.input.change ? command.input.change.plan : s.plan
         const plan = current && current.status !== 'done' ? current : null
-        const turn = buildSessionTurn(command.input, { mode, permissionMode: s.permissionMode, plan }, this.deps.roots(), this.deps.recipes())
+        const turn = buildSessionTurn(command.input, { mode, permissionMode: s.permissionMode, plan }, this.deps.roots(), this.deps.recipes(), this.deps.documents?.())
         const history = [...s.history, turn.message]
         this.dispatch({
           type: 'turn_started', sessionId: s.id, message: turn.message, entry: turn.entry,
@@ -259,7 +295,8 @@ export class SessionService {
           command.item.attachments.some((a) => !a || typeof a.name !== 'string' || (a.kind !== 'image' && a.kind !== 'file')))) {
           return { ok: false, message: 'Invalid attachment.' }
         }
-        const item = { ...command.item, origin: clientId, content: buildUserContent(command.item.text, command.item.attachments ?? [], this.deps.roots()) }
+        const content = buildUserContent(command.item.text, command.item.attachments ?? [], this.deps.roots(), this.deps.documents?.())
+        const item = { ...command.item, origin: clientId, content }
         // A message on a rejection means the text was not handed back.
         if (!s) return { ok: false, message: 'The session is no longer open.' }
         if (!s.busy) {

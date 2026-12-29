@@ -36,10 +36,36 @@ jobs:
         run: npm ci
       - name: Prepare Electron binary
         run: npm run predev
+      - name: Fetch the pinned OfficeCLI engine
+        run: npm run fetch-officecli
       - name: Type-check
         run: npm run typecheck
-      - name: Run core tests (unit + filesystem MCP integration)
+      - name: Run core tests (unit + filesystem and Documents MCP integration)
         run: npm test
+
+  # The Documents tools drive a different engine binary on each OS and handle
+  # paths, so they run on the other platforms installers are built for too.
+  test-documents:
+    name: Documents tools (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Prepare Electron binary
+        run: npm run predev
+      - name: Fetch the pinned OfficeCLI engine
+        run: npm run fetch-officecli
+      - name: Run the Documents tests
+        run: npx vitest run test/documents- test/mcp-documents
 
   test-optional:
     name: Optional MCP server tests (uvx)

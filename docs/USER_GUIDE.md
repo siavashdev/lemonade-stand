@@ -53,10 +53,11 @@ sending any chat or project data. The check is off by default.
 
 The agent starts with a small built-in tool set and discovers/loads connected
 MCP tool schemas only when a task needs them. Tools and their results stay local.
-Filesystem `write_file` and `edit_file` approval cards include a diff. Existing
-files can be undone from the transcript only while their contents still match
-the agent's change. If a server cannot safely restore a change (for example, it
-has no `delete_file` tool for a new file), the card or result says so.
+Filesystem `write_file` and `edit_file` approval cards include a diff, and so do
+Word & Excel changes. Existing files can be undone from the transcript only while
+their contents still match the agent's change. If a server cannot safely restore a
+change (for example, it has no `delete_file` tool for a new file), the card or
+result says so.
 
 While the agent is working the chat box stays open, so you can change its
 direction mid-task. Type a message and press **Enter** to **influence** it: the agent
@@ -275,24 +276,47 @@ file**. Requires `uvx`.
 
 ---
 
-### 8. Word Documents 📄 (`word`)
+### 8. Word & Excel 📝 (`documents`)
 
-Turns Markdown the agent writes into a Word (`.docx`) document: headings, lists,
-tables, links, and code blocks. It only **creates** documents; it can't edit an
-existing one or add comments or tracked changes. No Word install, and no Node or
-`uvx` on your PATH, is needed.
+Creates and edits Word (`.docx`) and Excel (`.xlsx`) files. It is built into the
+app and works offline: no Office, Node or `uvx` is needed. When enabling it, pick
+the **folder for documents** (it starts with your Filesystem folder).
 
-**Tools:** `convert_markdown_to_word`
+- **Originals are never changed.** New and edited files are saved in
+  `<documents folder>/<chat name>/output/`. Asking for more changes to the same
+  file updates that copy, and each save can be **undone** from the transcript. A
+  scheduled Pitcher saves each run in its own dated folder.
+- **What it can read:** files in the documents folder, and files you attach to the
+  chat from anywhere.
+- **Word:** documents from Markdown (headings, lists, tables, links, local
+  pictures), optionally with your own `.docx`/`.dotx` template. Edits are
+  **tracked changes** you accept or reject in Word: replace, insert, delete,
+  restyle, comment, and table rows and cells. Ask it to *update in place* for a
+  copy without tracked changes.
+- **Excel:** workbooks with formulas, totals, number formats and charts, also from
+  CSV or JSON files. It changes cells, adds rows (extending tables, totals and
+  formulas), columns, sheets and charts, and recalculates formulas.
+- **Checks before saving:** if something you didn't ask to change would change, or
+  the file would be damaged, nothing is saved. The approval card shows what will
+  change.
 
-The tool saves to whatever absolute `.docx` path the agent picks, and it won't
-replace an existing file unless you ask it to. Tell the agent where to save, for
-example a folder the **Filesystem** server can access.
+It doesn't make PowerPoint files, pivot tables or macros, can't open
+password-protected files, and doesn't preview pages, so open the result to check
+the layout. A larger context window (16k or more) helps with long documents.
+
+**Tools:** `doc_outline`, `doc_read`, `doc_create`, `doc_edit`, `sheet_create`,
+`sheet_edit`, `doc_check`
 
 **Try these prompts:**
 
-- "Write a one-page lemonade stand menu and **save it as a Word document** at `C:\temp\lemonade-stand\menu.docx`."
-- "Make a Word document with a table of this week's sales: Mon $20, Tue $35, Wed $28. Save it as `sales.docx` in my allowed folder."
-- "**Overwrite** `menu.docx` with a new version that adds an iced tea section."
+- "Create `report.docx` with a short summary and a table of this week's sales: Mon $20, Tue $35, Wed $28."
+- "In `report.docx`, change *this week* to *last week*."
+- "Make `budget.xlsx` with Rent 1200, Power 150, Lemons 300 and a total."
+- "Add Sugar 40 to `budget.xlsx`."
+- Attach a CSV file and ask: "Turn this into a spreadsheet with a chart."
+
+The create-only *Word Documents* tool (`word`) from earlier versions is no longer
+in the Market. If you added it, it keeps working.
 
 ---
 
@@ -561,7 +585,7 @@ folder next to your settings, one folder per recipe.
 | Memory | "Remember my recipe uses 4 lemons." | No |
 | Time | "What time is it in Tokyo?" | No |
 | SQLite | "List the tables in my database." | `.db` file |
-| Word Documents | "Save a short menu as `menu.docx` in my allowed folder." | No (tell it where to save) |
+| Word & Excel | "Make `budget.xlsx` with Rent 1200, Lemons 300 and a total." | Folder |
 | Playwright Browser | "Open example.com and tell me what it says." | No (needs Chrome, Edge, or Playwright Chromium) |
 
 ---

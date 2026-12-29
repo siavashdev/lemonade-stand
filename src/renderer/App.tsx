@@ -5122,6 +5122,7 @@ function Pantry({
               key={entry.id}
               entry={entry}
               state={stateOf(entry.id)}
+              suggestedPath={entry.pathFrom ? stateOf(entry.pathFrom)?.path : undefined}
               busy={busyId === entry.id}
               onConfigure={(opts) => run(window.api.configureServer(entry.id, opts), entry.id)}
               onRemove={() => run(window.api.removeServer(entry.id), entry.id)}
@@ -5209,12 +5210,14 @@ function PantryCard({
   entry,
   state,
   busy,
+  suggestedPath,
   onConfigure,
   onRemove
 }: {
   entry: CatalogEntry
   state: McpServerState | undefined
   busy: boolean
+  suggestedPath?: string
   onConfigure: (opts: { enabled: boolean; path?: string; options?: OptionValues }) => void
   onRemove: () => void
 }): JSX.Element {
@@ -5243,9 +5246,11 @@ function PantryCard({
 
   // Once configured, seed the field with the folder the server is actually
   // using so the user can see and change it (rather than it disappearing).
+  // Before that, offer the folder another tool already uses.
   useEffect(() => {
     if (state?.path) setPath(state.path)
-  }, [state?.path])
+    else if (suggestedPath) setPath((current) => current || suggestedPath)
+  }, [state?.path, suggestedPath])
 
   const currentPath = state?.path ?? ''
   const pathChanged = isPathBased && configured && path.trim() !== '' && path.trim() !== currentPath

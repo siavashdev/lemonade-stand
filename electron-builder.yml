@@ -30,7 +30,9 @@ extraResources:
       - '**/*'
       - '!bin/**'
   # Platform-specific uv/uvx binaries (populated by scripts/fetch-uv.mjs before
-  # packaging) so the uvx-based MCP servers work without the user installing uv.
+  # packaging) so the uvx-based MCP servers work without the user installing uv,
+  # plus the OfficeCLI engine and its notices (scripts/fetch-officecli.mjs) in
+  # bin/officecli for the Documents tool server.
   - from: resources/bin
     to: bin
 

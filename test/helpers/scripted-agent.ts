@@ -94,6 +94,8 @@ export interface HarnessOptions {
   session?: SessionContext
   /** Names of the tools the fake server labels as read-only. */
   readOnly?: string[]
+  /** Tools of the fake Documents server (part of `tools`). */
+  documents?: FakeTool[]
 }
 
 export function harness(options: HarnessOptions) {
@@ -173,6 +175,7 @@ export function harness(options: HarnessOptions) {
         description: t.function.description
       })),
     getOpenAiTools: () => tools,
+    documentTools: () => options.documents ?? [],
     getToolSchema: (name: string) => tools.find((t) => t.function.name === name)?.function.parameters,
     isReadOnlyTool: (name: string) => options.readOnly?.includes(name) ?? false,
     callTool

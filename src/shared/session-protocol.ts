@@ -65,9 +65,11 @@ export function isPermissionMode(mode: unknown): mode is PermissionMode {
   return mode === 'manual' || mode === 'ask-per-tool' || mode === 'allow-all'
 }
 
-export function buildSessionTurn(input: SessionInput, options: TurnOptions, roots: string[], recipes: Recipe[]): SessionTurn {
+export function buildSessionTurn(
+  input: SessionInput, options: TurnOptions, roots: string[], recipes: Recipe[], documents = false
+): SessionTurn {
   const attached = recipes.filter((r) => r.enabled && input.recipeIds?.includes(r.id))
-  const content = buildUserContent(input.text, input.attachments ?? [], roots)
+  const content = buildUserContent(input.text, input.attachments ?? [], roots, documents)
   const appendix = buildRecipeAppendix(attached)
   const modelContent = !appendix ? content : typeof content === 'string'
     ? content + appendix
@@ -97,12 +99,23 @@ function isPathReachable(filePath: string, roots: string[]): boolean {
   })
 }
 
-export function buildUserContent(text: string, attachments: MessageAttachment[], roots: string[]): ChatMessage['content'] {
+// What the Documents tools can open wherever it is, when a user attaches it.
+const DOCUMENT_SOURCES = /\.(docx|dotx|xlsx|csv|tsv|json|md|markdown|txt)$/i
+
+export function buildUserContent(
+  text: string, attachments: MessageAttachment[], roots: string[], documents = false
+): ChatMessage['content'] {
   const withPath = attachments.filter((a): a is MessageAttachment & { path: string } => !!a.path)
   const reachable = withPath.filter((a) => isPathReachable(a.path, roots))
-  const unreachable = withPath.filter((a) => !isPathReachable(a.path, roots) && !(a.kind === 'image' && a.dataUrl))
+  const outside = withPath.filter((a) => !isPathReachable(a.path, roots) && !(a.kind === 'image' && a.dataUrl))
+  const forDocuments = documents ? outside.filter((a) => DOCUMENT_SOURCES.test(a.path)) : []
+  const unreachable = outside.filter((a) => !forDocuments.includes(a))
   const blocks: string[] = []
   if (reachable.length) blocks.push(`Attached files (available on disk):\n${reachable.map((a) => `- ${a.path}`).join('\n')}`)
+  if (forDocuments.length) {
+    blocks.push('Attached files only the documents tools can open (.docx and .xlsx to read or change, others as ' +
+      `data_file or markdown_file):\n${forDocuments.map((a) => `- ${a.path}`).join('\n')}`)
+  }
   if (unreachable.length) {
     blocks.push('These attached files are OUTSIDE the folders your filesystem tools can access, so you ' +
       'cannot open them. Do not attempt to read them. Tell the user to move the file into an ' +

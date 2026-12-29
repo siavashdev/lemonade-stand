@@ -6,10 +6,21 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ChatCompletionTool } from 'openai/resources/chat/completions'
 import type { AgentTool, McpServerConfig } from '@shared/types'
+import {
+  DOCUMENTS_COMMAND,
+  META_KEY,
+  PRELOAD_TOOLS,
+  UNDO_TOOL,
+  WRITE_TOOLS,
+  type ChatContext,
+  type DocumentsRequestMeta,
+  type DocumentsResultMeta,
+  type OfficeKind
+} from '../documents/protocol'
 
 const SEP = '__'
 
@@ -32,6 +43,9 @@ const NO_TOOL_TIMEOUT_MS = 2_147_483_647
 // from a key-protected gateway) carry an HTTP status and are NOT retried.
 const HTTP_CONNECT_ATTEMPTS = 4
 const HTTP_CONNECT_BACKOFF_MS = 400
+
+// The filesystem tools that read or write a file's contents.
+const OFFICE_UNREADABLE = new Set(['read_file', 'read_text_file', 'read_media_file', 'read_multiple_files', 'write_file', 'edit_file'])
 
 const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
@@ -61,6 +75,8 @@ export interface McpToolResult {
   text: string
   images: McpToolImage[]
   fileChange?: { path: string; diff: string; undoToken?: string; warning?: string }
+  /** What the Documents server said about a write. */
+  documents?: DocumentsResultMeta
 }
 
 export interface FileMutationPreview {
@@ -68,6 +84,16 @@ export interface FileMutationPreview {
   path: string
   diff: string
   warning?: string
+  /** The change could not be prepared; running the call reports why, and changes nothing. */
+  error?: string
+}
+
+interface DocumentPreview {
+  qualifiedName: string
+  args: string
+  context?: ChatContext
+  stagedId?: string
+  error?: string
 }
 
 interface FileSnapshot {
@@ -228,13 +254,30 @@ interface StdioLaunch {
   env: Record<string, string>
 }
 
-// Turn a configured stdio server into the actual command to spawn. Two
+// The Office engine the Documents server drives. It sits in its own folder under
+// resources/bin, so it is not on the PATH other servers get.
+function documentsEngine(): string {
+  const file = process.platform === 'win32' ? 'officecli.exe' : 'officecli'
+  const found = [
+    process.resourcesPath ? join(process.resourcesPath, 'bin') : '',
+    join(HERE, '..', '..', 'resources', 'bin'),
+    join(process.cwd(), 'resources', 'bin')
+  ]
+    .filter(Boolean)
+    .map((dir) => join(dir, 'officecli', file))
+    .find((path) => existsSync(path))
+  if (!found) throw new Error('The Documents engine is not installed. Run "npm run fetch-officecli", then reconnect.')
+  return found
+}
+
+// Turn a configured stdio server into the actual command to spawn. These
 // transforms make bundled/ambient toolchains unnecessary for end users:
 //   • PATH is augmented with our bundled bin dir + uv's install dir, so `uvx`
 //     resolves without a system-wide install or a freshly-restarted shell.
 //   • `npx <pkg>` launchers are rerouted through Electron's built-in Node
 //     (process.execPath + ELECTRON_RUN_AS_NODE) against the bundled package, so
 //     Node itself need not be installed.
+//   • `lemonade-documents` runs the app's own Documents server the same way.
 export function resolveStdioLaunch(server: {
   command: string
   args?: string[]
@@ -243,6 +286,15 @@ export function resolveStdioLaunch(server: {
   const env = withBundledPath({ ...cleanEnv(process.env), ...server.env })
   const command = server.command
   const args = server.args ?? []
+
+  if (command === DOCUMENTS_COMMAND) {
+    // Built beside this module by electron-vite; the variable points tests elsewhere.
+    return {
+      command: process.execPath,
+      args: [env.LEMONADE_DOCUMENTS_SCRIPT || join(HERE, 'documents.js'), ...args],
+      env: { ...env, ELECTRON_RUN_AS_NODE: '1', LEMONADE_OFFICECLI: documentsEngine() }
+    }
+  }
 
   if (NODE_LAUNCHERS.has(command.toLowerCase())) {
     const resolved = resolveNodePackage(args)
@@ -261,6 +313,8 @@ interface Connected {
   id: string
   client: Client
   filesystemRoot?: string
+  /** The app's own Documents server, which is told which chat is calling. */
+  documents?: boolean
   /** Sanitized-tool-name -> original MCP tool name. */
   toolNames: Map<string, string>
   /** Sanitized names of the tools that change nothing. */
@@ -283,6 +337,8 @@ export class McpManager {
   private runtime = new Map<string, { connected: boolean; toolCount: number; error?: string }>()
   private filePreviews = new Map<string, FileSnapshot>()
   private fileUndo = new Map<string, UndoRecord>()
+  private documentPreviews = new Map<string, DocumentPreview>()
+  private documentUndo = new Map<string, { serverId: string; token: string }>()
 
   constructor(private readonly onDisconnect?: () => void) {}
 
@@ -332,7 +388,10 @@ export class McpManager {
           args[1] === '@modelcontextprotocol/server-filesystem' && isAbsolute(args[2])) {
         connection.filesystemRoot = args[2]
       }
-      for (const tool of tools) {
+      connection.documents = server.transport === 'stdio' && server.command === DOCUMENTS_COMMAND
+      // The app's own server has tools only the app may call.
+      const offered = connection.documents ? tools.filter((tool) => !tool._meta?.['lemonade/internal']) : tools
+      for (const tool of offered) {
         const qualified = sanitize(`${server.id}${SEP}${tool.name}`)
         connection.toolNames.set(qualified, tool.name)
         // The server's own label wins; the catalog only speaks for one that sends none.
@@ -358,8 +417,8 @@ export class McpManager {
       }
 
       this.connected.push(connection)
-      this.runtime.set(server.id, { connected: true, toolCount: tools.length })
-      console.log(`[mcp] connected "${server.id}" (${tools.length} tools)`)
+      this.runtime.set(server.id, { connected: true, toolCount: offered.length })
+      console.log(`[mcp] connected "${server.id}" (${offered.length} tools)`)
       return true
     } catch (err) {
       if (generation !== this.generation) return false
@@ -466,14 +525,35 @@ export class McpManager {
     return undefined
   }
 
+  /** Whether the Documents tools are connected. */
+  hasDocuments(): boolean {
+    return this.connected.some((c) => c.documents)
+  }
+
+  /** The Documents tools to load up front for these kinds of file. */
+  documentTools(kinds: OfficeKind[]): ChatCompletionTool[] {
+    const wanted = new Set(kinds.flatMap((kind) => PRELOAD_TOOLS[kind]))
+    return this.connected.flatMap((c) =>
+      c.documents
+        ? c.openaiTools.filter((t) => t.type === 'function' && wanted.has(c.toolNames.get(t.function.name) ?? ''))
+        : []
+    )
+  }
+
   /** Build a bounded diff for a pending filesystem write/edit using the same
-   * MCP server that will execute it, so its configured roots remain authoritative. */
+   * MCP server that will execute it, so its configured roots remain authoritative.
+   * A Documents write is built and checked here, and committed unchanged later. */
   async previewFileMutation(
     qualifiedName: string,
-    argsValue: unknown
+    argsValue: unknown,
+    context?: ChatContext
   ): Promise<FileMutationPreview | undefined> {
     if (argsValue === null || typeof argsValue !== 'object' || Array.isArray(argsValue)) return undefined
     const args = argsValue as Record<string, unknown>
+    if (this.isDocumentsWrite(qualifiedName)) return this.previewDocument(qualifiedName, args, context)
+    const owner = this.connected.find((c) => c.toolNames.has(qualifiedName))
+    const refused = owner && this.officeFileRefusal(owner, owner.toolNames.get(qualifiedName)!, args)
+    if (refused) return { id: randomUUID(), path: '', diff: '', error: refused }
     const mutation = this.fileMutation(qualifiedName, args)
     if (!mutation) return undefined
     const before = await this.readFile(mutation.serverId, mutation.path)
@@ -528,10 +608,71 @@ export class McpManager {
 
   discardFilePreview(id: string): void {
     this.filePreviews.delete(id)
+    this.documentPreviews.delete(id)
+  }
+
+  // The filesystem tools would read a Word or Excel file as noise, and writing text
+  // over one breaks it, so while the Documents tools are there the model is sent to them.
+  private officeFileRefusal(owner: Connected, toolName: string, args: Record<string, unknown>): string | null {
+    if (!owner.filesystemRoot || !this.hasDocuments() || !OFFICE_UNREADABLE.has(toolName)) return null
+    const paths = [args.path, ...(Array.isArray(args.paths) ? args.paths : [])]
+    const office = paths.find((p): p is string => typeof p === 'string' && /\.(docx|dotx|xlsx)$/i.test(p))
+    if (!office) return null
+    return `Tool error: ${basename(office)} is an Office file, which the filesystem tools cannot read or write. ` +
+      'Use the documents tools: doc_outline or doc_read to look, doc_edit or sheet_edit to change, doc_create or sheet_create to write.'
+  }
+
+  private isDocumentsWrite(qualifiedName: string): boolean {
+    return this.connected.some(
+      (c) => c.documents && WRITE_TOOLS.includes(c.toolNames.get(qualifiedName) ?? '')
+    )
+  }
+
+  private async previewDocument(
+    qualifiedName: string,
+    args: Record<string, unknown>,
+    context?: ChatContext
+  ): Promise<FileMutationPreview> {
+    let result: McpToolResult
+    try {
+      result = await this.callTool(qualifiedName, args, { context, preview: true })
+    } catch (err) {
+      // A preview saves nothing, so its failure is the model's to handle, not the end of the turn.
+      result = { text: `Tool error: ${err instanceof Error ? err.message : String(err)}`, images: [] }
+    }
+    const meta = result.documents
+    const id = randomUUID()
+    const error = meta?.stagedId ? undefined : result.text
+    this.documentPreviews.set(id, {
+      qualifiedName,
+      args: JSON.stringify(args),
+      context,
+      stagedId: meta?.stagedId,
+      error
+    })
+    return {
+      id,
+      path: meta?.path ?? '',
+      diff: meta?.diff ?? '',
+      ...(meta?.warning ? { warning: meta.warning } : {}),
+      ...(error ? { error } : {})
+    }
   }
 
   /** Restore a file only if no later change has altered the contents. */
   async undoFileChange(token: string): Promise<void> {
+    const document = this.documentUndo.get(token)
+    if (document) {
+      const owner = this.connected.find((c) => c.id === document.serverId)
+      if (!owner) throw new Error(`Cannot undo: ${document.serverId} is not connected.`)
+      const result = await owner.client.callTool({ name: UNDO_TOOL, arguments: { token: document.token } })
+      if (result.isError) {
+        const blocks = Array.isArray(result.content) ? result.content : []
+        throw new Error(`Undo failed: ${blocks.map((b) => (b.type === 'text' ? b.text : '')).join(' ')}`)
+      }
+      this.documentUndo.delete(token)
+      return
+    }
     const record = this.fileUndo.get(token)
     if (!record) throw new Error('This file change can no longer be undone.')
     const current = await this.readFile(record.serverId, record.path)
@@ -611,14 +752,31 @@ export class McpManager {
       previewId?: string
       trackFileChange?: boolean
       preserveWhitespace?: boolean
+      /** The calling chat, passed to the Documents tools. */
+      context?: ChatContext
+      /** Build and check a Documents write without saving it. */
+      preview?: boolean
     } = {}
   ): Promise<McpToolResult> {
     const owner = this.connected.find((c) => c.toolNames.has(qualifiedName))
     if (!owner) throw new Error(`No connected server owns tool "${qualifiedName}"`)
     const originalName = owner.toolNames.get(qualifiedName)!
+    const refused = this.officeFileRefusal(owner, originalName, args)
+    if (refused) return { text: refused, images: [] }
+    let documentsMeta: DocumentsRequestMeta | undefined
+    if (owner.documents) documentsMeta = { ...options.context, ...(options.preview ? { mode: 'preview' } : {}) }
+    if (documentsMeta && options.previewId) {
+      const preview = this.documentPreviews.get(options.previewId)
+      this.documentPreviews.delete(options.previewId)
+      if (!preview || preview.qualifiedName !== qualifiedName || preview.args !== JSON.stringify(args)) {
+        throw new Error('The document preview expired or no longer matches this tool call. Try the change again.')
+      }
+      if (preview.error) return { text: preview.error, images: [] }
+      documentsMeta = { ...preview.context, mode: 'commit', stagedId: preview.stagedId }
+    }
     const mutation = options.trackFileChange === false ? null : this.fileMutation(qualifiedName, args)
     let snapshot: FileSnapshot | undefined
-    let activePreviewId = options.previewId
+    let activePreviewId = documentsMeta ? undefined : options.previewId
     if (mutation) {
       if (options.previewId) {
         snapshot = this.filePreviews.get(options.previewId)
@@ -647,7 +805,8 @@ export class McpManager {
     const limit = timeout > 0 ? Math.min(timeout, NO_TOOL_TIMEOUT_MS) : NO_TOOL_TIMEOUT_MS
     let result: Awaited<ReturnType<Client['callTool']>>
     try {
-      result = await owner.client.callTool({ name: originalName, arguments: args }, undefined, {
+      const meta = documentsMeta ? { _meta: { [META_KEY]: documentsMeta } } : {}
+      result = await owner.client.callTool({ name: originalName, arguments: args, ...meta }, undefined, {
         signal: options.signal,
         timeout: limit,
         // A server that reports progress shows it is still working. The SDK only
@@ -710,6 +869,25 @@ export class McpManager {
     const text = options.preserveWhitespace ? joined : joined.trim()
     const output = result.isError ? `Tool error: ${text || 'unknown error'}` : text || '(tool returned no content)'
     if (activePreviewId) this.filePreviews.delete(activePreviewId)
+    const written = owner.documents
+      ? (result._meta?.[META_KEY] as DocumentsResultMeta | undefined)
+      : undefined
+    if (written && !result.isError) {
+      if (!written.undoToken) return { text: output, images, documents: written }
+      const undoToken = randomUUID()
+      this.documentUndo.set(undoToken, { serverId: owner.id, token: written.undoToken })
+      return {
+        text: output,
+        images,
+        documents: written,
+        fileChange: {
+          path: written.path,
+          diff: written.diff,
+          undoToken,
+          ...(written.warning ? { warning: written.warning } : {})
+        }
+      }
+    }
     if (!mutation || result.isError || !snapshot) return { text: output, images }
 
     try {
@@ -771,6 +949,8 @@ export class McpManager {
     this.reloading = false
     this.filePreviews.clear()
     this.fileUndo.clear()
+    this.documentPreviews.clear()
+    this.documentUndo.clear()
     const clients = [...this.connected.map(({ id, client }) => [id, client] as const), ...this.opening]
     this.connected = []
     this.opening.clear()

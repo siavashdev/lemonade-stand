@@ -183,6 +183,8 @@ export interface CatalogEntry {
   pathKind?: 'folder' | 'file'
   /** Label shown next to the path input. */
   pathLabel?: string
+  /** Another entry whose folder the path input starts with. */
+  pathFrom?: string
   /** Tools that change nothing, for a server that does not label them itself. */
   readOnlyTools?: string[]
   /** Upstream docs link. */

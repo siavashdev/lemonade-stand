@@ -40,6 +40,10 @@ server (see `config/servers.json`), so Lemonade's `lemonade_chat` /
 `lemonade_omni` / image / transcription tools show up alongside third-party
 tools.
 
+The built-in **Word & Excel** tool uses
+[OfficeCLI](https://github.com/iOfficeAI/OfficeCLI) (Apache-2.0), bundled in the
+installers with its licence and notices.
+
 ## Demo
 
 https://siavashdev.github.io/lemonade-stand
@@ -119,8 +123,10 @@ Notes:
 - **Never reuse a `node_modules` folder installed on Windows or macOS** (for
   example a checkout shared on an external drive). It contains the wrong Electron
   and native binaries. Delete it and run `npm ci` on Ubuntu.
-- The first `npm run dev` downloads the Electron binary (the `predev` step), so
-  it can pause for a moment.
+- The first `npm run dev` downloads the Electron binary and the OfficeCLI engine
+  behind the Word & Excel tool (the `predev` step), so it can pause for a moment.
+  Without network access the tool is unavailable until
+  `npm run fetch-officecli` succeeds.
 - Start a `lemond` server first (see [Lemonade Server Run](#lemonade-server-run)),
   otherwise the app opens but reports the server as unreachable.
 - `uvx` (from [uv](https://docs.astral.sh/uv/)) is only needed for the optional

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { READ, call, harness, say } from './helpers/scripted-agent'
+import { READ, call, harness, say, tool } from './helpers/scripted-agent'
 
 describe('on-demand MCP tools', () => {
   it('starts with discovery helpers and keeps loaded schemas for the rest of the turn', async () => {
@@ -40,5 +40,23 @@ describe('on-demand MCP tools', () => {
     expect(approve).toHaveBeenCalledWith(expect.objectContaining({ qualified: 'srv__read' }))
     expect(h.callTool).toHaveBeenCalledWith('srv__read', { path: '/tmp/example.txt' }, expect.anything())
     expect(h.requests[1].tools.map((tool) => tool.function.name)).toContain('srv__read')
+  })
+
+  it('loads the Documents tools when a Word or Excel file comes up, and tells them the chat', async () => {
+    const outline = tool('documents__doc_outline', { path: { type: 'string' } }, ['path'])
+    const context = { sessionId: 's1', chatName: 'Budget', attachments: [] }
+    const h = harness({
+      tools: [outline],
+      documents: [outline],
+      preloadTools: false,
+      history: [{ role: 'user', content: 'Add a column to budget.xlsx' }],
+      session: { toolContext: () => context },
+      steps: [call('documents__doc_outline', { path: 'budget.xlsx' }), say('Done.')]
+    })
+
+    await h.run()
+
+    expect(h.requests[0].tools.map((t) => t.function.name)).toContain('documents__doc_outline')
+    expect(h.callTool).toHaveBeenCalledWith('documents__doc_outline', { path: 'budget.xlsx' }, expect.objectContaining({ context }))
   })
 })

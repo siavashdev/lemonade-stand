@@ -155,6 +155,43 @@ so a prompt answer or saved chat cannot race a renderer's stale copy.
   unreadable file. Repair or move the damaged file (and its backup, if also
   damaged) before saving settings again.
 
+# Word and Excel documents
+
+The **Word & Excel** Pantry tool is a first-party MCP server
+([`src/main/documents/`](../src/main/documents/)), built by electron-vite as a
+second main entry (`out/main/documents.js`). The catalog command
+`lemonade-documents` runs it on Electron's Node; see `resolveStdioLaunch` in
+[`manager.ts`](../src/main/mcp/manager.ts). The model sends small typed
+operations and the server does the file format work.
+
+- **Word** edits change the OOXML directly (`word/`), so tracked changes keep each
+  run's formatting. New documents are written from Markdown with the house styles,
+  or a template's.
+- **Excel** writes and formulas go through [OfficeCLI](https://github.com/iOfficeAI/OfficeCLI)
+  (`engine.ts`), which also validates both formats against the schema. It can't
+  evaluate table references, so `excel/evaluate.ts` rewrites them in a scratch
+  copy and stores the calculated values.
+- **Writes** are built in a temporary folder and refused if a check fails
+  (`checks.ts`, `word/check.ts`): new schema errors, lost parts, or changes to
+  paragraphs or cells no operation asked for. Originals are never changed;
+  `workspace.ts` puts results in `<folder>/<chat>/output/` and ties the folder to
+  its chat with `.lemonade-chat.json`.
+- **Protocol** ([`protocol.ts`](../src/main/documents/protocol.ts)): the app sends
+  the chat's id, name and attachments in request `_meta`, which the model can't
+  set. For approval it calls with `mode: 'preview'` (nothing saved), then
+  `'commit'` saves exactly those bytes unless a file changed in between. Each save
+  returns an undo token for the internal `doc_undo` tool, which the model never
+  sees.
+- **Loading:** talk of Word or Excel files loads that kind's tools at the start of
+  a turn (`preloadDocumentTools` in [`loop.ts`](../src/main/agent/loop.ts)), since
+  small models often miss tools they have to discover.
+
+**The engine** is pinned in [`scripts/fetch-officecli.mjs`](../scripts/fetch-officecli.mjs)
+with a SHA-256 for every platform and its Apache-2.0 notices, and packaged under
+`resources/bin/officecli`. To upgrade, change the version and every hash together,
+then run the tests, including the sample round trip on real files
+(see [TESTING.md](TESTING.md#word-and-excel-tools)).
+
 # Phone access
 
 - **Same repository and host.** The Electron main process owns the agent and session

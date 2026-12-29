@@ -30,6 +30,7 @@ import type { LemonadeClient } from '../lemonade/client'
 import { RepetitionError, StallError } from '../lemonade/errors'
 import { parseContextOverflow } from '../lemonade/models'
 import type { McpManager } from '../mcp/manager'
+import type { ChatContext, OfficeKind } from '../documents/protocol'
 import { compactConversation, estimateMessageTokens, type CompactionDeps } from './compaction'
 import { errorHint } from './error-hints'
 import { LoopGuard, looksLikeUnfinishedAnnouncement, stableStringify } from './guards'
@@ -45,7 +46,7 @@ import {
   resolveResultCap,
   trimForStorage
 } from './tool-results'
-import { dirname } from 'path'
+import { basename, dirname } from 'path'
 
 // Asks the user to approve a single tool call. Resolves true to proceed, false
 // to skip. May instead resolve an object carrying a human-readable `reason` for
@@ -281,6 +282,8 @@ interface TurnState {
   toolStopNoted: boolean
   /** What the host asked to be told about this run. */
   hooks?: RunHooks
+  /** The chat behind the run, for tools that need to know it. */
+  toolContext?: () => ChatContext
 }
 
 // Name of the built-in planning tool. It is not backed by an MCP server: the
@@ -400,6 +403,12 @@ const ASK_NAPKIN_TOOL = 'ask_napkin'
 // Like the others it's synthesized (no MCP server) and handled in-process, and
 // it's only offered to interactive turns (see `run`).
 const CREATE_PITCHER_TOOL = 'create_pitcher'
+
+// Talk of Word or Excel files that loads the Documents tools for them up front.
+const OFFICE_TALK: Record<OfficeKind, RegExp> = {
+  word: /\.(docx|dotx)\b|\bword (document|doc|file|report)\b/i,
+  excel: /\.xlsx\b|\b(excel|spreadsheet|workbook)\b/i
+}
 
 // Every tool handled in-process rather than dispatched to an MCP server. Used to
 // separate real (task-advancing) tool calls from the built-ins when deciding
@@ -769,6 +778,8 @@ export interface SessionContext {
   /** The chat's saved plan. Unset reads one an older version pinned in the history. */
   plan?: SavedPlan | null
   approvePlan?: ApprovePlanFn
+  /** Which chat (or Pitcher) is running, asked at each tool call. */
+  toolContext?: () => ChatContext
 }
 
 export interface AgentOptions {
@@ -886,7 +897,8 @@ export class Agent {
       contextSize: 0,
       promptTokens: 0,
       toolStopNoted: false,
-      hooks
+      hooks,
+      toolContext: session?.toolContext
     }
   }
 
@@ -972,6 +984,7 @@ export class Agent {
       let finishNudges = 0
       // Seed the badge with the starting prompt size (system + tools) before the
       // first model call, so it reflects reality from the outset.
+      this.preloadDocumentTools(messages, tools)
       await this.emitUsage(messages, tools, emit)
       for (;;) {
         // The user asked to halt: stop before starting more work.
@@ -981,6 +994,7 @@ export class Agent {
         // wipes the slate for the guards that watch for repetition and failure.
         const applied = this.applyInfluences(turn.mode, messages, emit, influence)
         if (applied.length > 0) {
+          this.preloadDocumentTools(messages, tools)
           finishNudges = 0
           turn.guard.reset()
           this.forgetFailures(turn)
@@ -1931,6 +1945,28 @@ export class Agent {
   }
 
   /**
+   * Word and Excel work starts with the Documents tools for it loaded, since small
+   * models often miss them when they have to discover them first.
+   */
+  private preloadDocumentTools(messages: ChatCompletionMessageParam[], tools: ChatCompletionTool[]): void {
+    if (!this.mcp.documentTools) return
+    const talk = messages
+      .filter((m) => m.role === 'user')
+      .slice(-3)
+      .map((m) => (typeof m.content === 'string' ? m.content : (m.content ?? []).map((p) => ('text' in p ? p.text : '')).join(' ')))
+    // Files named in earlier calls count too, so a follow-up starts ready.
+    const used = messages.flatMap((m) =>
+      m.role === 'assistant' ? (m.tool_calls ?? []).map((c) => (c.type === 'function' ? c.function.arguments : '')) : []
+    )
+    const text = [...talk, ...used].join('\n')
+    const kinds = (Object.keys(OFFICE_TALK) as OfficeKind[]).filter((kind) => OFFICE_TALK[kind].test(text))
+    if (kinds.length === 0) return
+    const nameOf = (tool: ChatCompletionTool): string => (tool.type === 'function' ? tool.function.name : '')
+    const loaded = new Set(tools.map(nameOf))
+    tools.push(...this.mcp.documentTools(kinds).filter((tool) => !loaded.has(nameOf(tool))))
+  }
+
+  /**
    * Inject queued influences as user messages. Returns the ones applied.
    * Safe at the top of an iteration: every earlier tool call already has its
    * result, so the new user message never splits a tool_calls/tool pair.
@@ -2531,10 +2567,24 @@ export class Agent {
       const filePreviewId = typeof decision === 'boolean' ? undefined : decision.filePreviewId
       const result = await this.mcp.callTool(target, args, {
         signal,
-        ...(filePreviewId ? { previewId: filePreviewId } : {})
+        ...(filePreviewId ? { previewId: filePreviewId } : {}),
+        ...(turn.toolContext ? { context: turn.toolContext() } : {})
       })
       resultText = result.text
       resultImages = result.images
+      // A saved document gets a way to its folder, like other files.
+      if (result.documents && !result.documents.stagedId) {
+        const folderPath = dirname(result.documents.path)
+        emit({
+          type: 'napkin_show',
+          napkin: {
+            title: `Saved ${basename(result.documents.path)}`,
+            kind: 'markdown',
+            content: `**Saved to:** ${result.documents.path}\n\nClick the folder icon in the napkin header to open this location.`,
+            folderPath
+          }
+        })
+      }
       const mutationWarning = this.mcp.fileMutationWarning?.(target)
       resultFileChange =
         result.fileChange ??

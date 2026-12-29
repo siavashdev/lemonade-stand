@@ -73,6 +73,7 @@ import { ServerLogStream } from './lemonade/logs'
 import { mergeInference, MonitorHub, parseInferenceStats, parseSystemStats } from './lemonade/monitor'
 import { parseBackendTiming } from './lemonade/inference'
 import { McpManager } from './mcp/manager'
+import { DOCUMENTS_COMMAND } from './documents/protocol'
 import {
   Agent,
   type ApproveFn,
@@ -220,7 +221,8 @@ const agent = new Agent(
               platform: process.platform,
               now: new Date(),
               timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-              roots: configuredServerRoots(),
+              roots: configuredServerRoots({ documents: false }),
+              documentsFolder: documentsFolder(),
               servers: [...new Set(mcp.getTools().map((tool) => tool.serverId))]
             })
         : undefined,
@@ -305,7 +307,8 @@ const sessionService = new SessionService({
     clear: () => clearSessions(appPath)
   },
   model: () => lemonade.activeModel,
-  roots: configuredServerRoots,
+  roots: () => configuredServerRoots({ documents: false }),
+  documents: () => mcp.hasDocuments(),
   recipes: () => listRecipes(appPath),
   suggestTitle: (messages) => suggestTitle(messages),
   compact: (messages) => agent.compact(messages),
@@ -1305,16 +1308,25 @@ function setPermissionMode(sessionId: string, mode: TurnOptions['permissionMode'
 // Roots of every configured path-based stdio server (e.g. the Filesystem
 // server's allowed directory). Filesystem tools return paths relative to their
 // root, so a napkin's folderPath can be relative (e.g. "notes"); we resolve it
-// against these roots before opening.
-function configuredServerRoots(): string[] {
+// against these roots before opening. The Documents folder can be left out, since
+// the filesystem tools cannot use it.
+function configuredServerRoots({ documents = true } = {}): string[] {
   const catalog = loadCatalog(appPath, bundledConfigPath)
   const roots: string[] = []
   for (const server of readServers(appPath)) {
+    if (!documents && server.transport === 'stdio' && server.command === DOCUMENTS_COMMAND) continue
     const entry = catalog.find((c) => c.id === server.id)
     const root = entry ? pathForServer(entry, server) : undefined
     if (root && isAbsolute(root)) roots.push(root)
   }
   return roots
+}
+
+/** The folder of the connected Documents tools, if any. */
+function documentsFolder(): string | undefined {
+  if (!mcp.hasDocuments()) return undefined
+  const server = readServers(appPath).find((s) => s.enabled && s.transport === 'stdio' && s.command === DOCUMENTS_COMMAND)
+  return server?.transport === 'stdio' ? server.args?.[0] : undefined
 }
 
 function localInstructions(): { root: string | null; global: string; project: string } {
@@ -1562,6 +1574,7 @@ async function runInteractiveTurn(
   // Approve callback: auto-allow when approval is disabled or the permission
   // mode or this chat's grants already cover the call; otherwise prompt the
   // renderer and await a reply.
+  const toolContext = () => sessionService.chatContext(sessionId)
   const approve: ApproveFn = async ({ server, tool, qualified, args }) => {
     const call = { server, qualified }
     const root = mcp.filesystemRootForTool(qualified)
@@ -1573,12 +1586,13 @@ async function runInteractiveTurn(
       return (await answer) === 'approve'
     }
     if (!config.requireApproval || toolGrants.allows(sessionId, turn.permissionMode, call)) return true
-    const filePreview = await mcp.previewFileMutation(qualified, args)
+    const filePreview = await mcp.previewFileMutation(qualified, args, toolContext())
     if (turn.abort.signal.aborted) {
       if (filePreview) mcp.discardFilePreview(filePreview.id)
       return false
     }
-    if (turn.permissionMode === 'allow-all') {
+    // A change that could not be prepared changes nothing: run it so the model reads why.
+    if (turn.permissionMode === 'allow-all' || filePreview?.error) {
       return { allowed: true, ...(filePreview ? { filePreviewId: filePreview.id } : {}) }
     }
     const id = randomUUID()
@@ -1655,7 +1669,8 @@ async function runInteractiveTurn(
       {
         mode: normalizeAgentMode(options?.mode),
         plan: options ? normalizeSavedPlan(options.plan) : undefined,
-        approvePlan
+        approvePlan,
+        toolContext
       }
     )
     // A Stop is the user's own doing, so it never notifies. A turn that stopped
@@ -1882,9 +1897,18 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
 
   // One ceiling for the whole pour: a retry only gets what is left of it.
   const ceilingAt = Date.now() + POUR_MAX_MS
+  const started = Date.now()
   let lastErr: unknown = null
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0 && Date.now() >= ceilingAt) break
+    // Each attempt of each pour is its own chat to the Documents tools, so one run never
+    // writes over an earlier one's files, and a retry starts from the originals.
+    const documentsChat = {
+      sessionId: `pitcher-${p.id}-${started}-${attempt}`,
+      chatName: `${p.name} ${new Date(started).toLocaleDateString('en-CA')}`,
+      attachments: []
+    }
+    const toolContext = () => documentsChat
     napkin = null
     finalText = ''
     emittedError = null
@@ -1936,7 +1960,7 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
       // at its step budget the loop has the model report its progress, and it
       // skips clarification.
       await Promise.race([
-        agent.run(messages, emit, approve, abort.signal, undefined, undefined, undefined, undefined, hooks),
+        agent.run(messages, emit, approve, abort.signal, undefined, undefined, undefined, undefined, hooks, { toolContext }),
         expired
       ])
       // An emitted error means the loop gave up without a real answer; treat it
