@@ -27,6 +27,9 @@ project.
   servers (stdio + Streamable HTTP), and talks to `lemond`.
 - **Renderer (React)**: a chat UI that streams the agent's thinking and tool
   activity.
+- **Phone access**: an opt-in, encrypted local-network web app for iPhone and
+  Android. It uses the same chats and agent as the desktop; see the
+  [user guide](docs/USER_GUIDE.md#phone-access).
 - **`lemond` is a runtime dependency**: can be download and installed from [Lemonade](https://github.com/lemonade-sdk/lemonade) repository
   or pulled and run as a container .
 

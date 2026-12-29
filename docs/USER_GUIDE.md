@@ -396,6 +396,9 @@ retries, tool calls, its plan or Napkin) shows up in the session you are looking
   from History stops it first.
 - A reply is spoken aloud only for the session you are looking at.
 - Each session keeps its own half-typed message, so switching away and back doesn't lose it.
+- Reloading the window keeps running tasks and their progress, and a crashed window
+  reloads once to show them again. Closing the window stops them (unless **Phone access**
+  is on, which keeps the app in the tray); keep it open while the agent works.
 
 > **One model, one turn at a time.** Lemonade runs your model with a single slot by
 > default, so sessions take turns at the model: while one is generating, another waits
@@ -403,6 +406,58 @@ retries, tool calls, its plan or Napkin) shows up in the session you are looking
 > freely). Each session is a little slower while the others are busy. Tools that are
 > single instances, such as the Playwright browser, are shared by every session, so avoid
 > driving the same browser from two sessions at once.
+
+---
+
+## Phone access
+
+Open the hamburger menu → **Phone access**. It is off by default. Turn it on, then
+choose **Add a phone**. The computer and phone must be on the same private network;
+guest Wi-Fi and some phone VPNs block them from seeing each other.
+
+The same steps, for iPhone and Android, are in the app under **Phone access → How to set
+up your phone**.
+
+1. Scan **1. Trust this computer** and install the certificate. Before going further,
+   compare the SHA-256 fingerprint in the phone's **certificate details** with the one on
+   the computer, and remove the certificate if they differ. The setup page travels over
+   plain HTTP, so only the certificate details can be trusted for this.
+   - **iPhone:** install the profile, then check the fingerprint under Settings → General →
+     VPN & Device Management → the profile → More Details. Then enable full trust in
+     Settings → General → About → Certificate Trust Settings.
+   - **Android:** download the certificate, then Settings → Security & privacy → More
+     security settings → Encryption & credentials → Install a certificate → CA
+     certificate. Check the fingerprint under Trusted credentials → User in the same
+     place. Names vary by phone; searching Settings for "CA certificate" also finds it.
+     Android may warn that the network can be monitored; this certificate is limited to
+     this computer and private LAN addresses.
+2. Scan **2. Pair**. The phone and computer show the same number; press **Allow this
+   phone** on the computer. The links use the computer's IP address, so if that address
+   changes, pair the phone again (reserving the address in your router prevents this). If
+   a page will not load, allow TCP ports 8443 and 18443 through the computer's firewall.
+3. Add the page to the phone's Home Screen. On iPhone, do this after pairing so the
+   sign-in cookie is copied into the installed web app.
+
+The phone app opens on a new chat. It uses the desktop's colours and icons, and follows the
+phone's light or dark setting; the sun/moon button or **Status → Theme** overrides it.
+
+The phone can open and create chats, send and steer messages, approve ordinary tool
+calls (including **Always in this chat**), answer questions, and see plans and status.
+It can also attach photos, dictate, compact, rename, undo a file change, and list/run/stop
+Pitchers. Whole-server grants, secret-file approvals, **Allow all**, Pantry changes, and
+deleting chats stay on the computer. A phone can deny a computer-only request so it
+does not leave the agent waiting.
+
+Phone access keeps the computer awake by default. Closing the window hides it in the
+tray while access is on; use **Quit Lemonade Stand** in the menu to stop it. If the
+computer sleeps, loses the network, or the app quits, the phone shows it is offline.
+On a different network (or when the app cannot tell it is the same router after a
+restart), access waits until you press **Use the current network**.
+
+Alerts are from the web app itself: banners, optional sound/vibration, and best-effort
+browser notifications while the page is hidden. Nothing goes through Apple or Google.
+A locked phone or closed web app cannot receive alerts; **Keep screen on** helps if you
+leave the phone beside you. On iPhone, the installed app needs iOS 18.4+ for that switch.
 
 ---
 
@@ -523,8 +578,8 @@ folder next to your settings, one folder per recipe.
   4,096-token context."** The server loaded the model with a small context
   window. Raise it from the context button in the status bar, or start a new
   session.
-- **Stuck server after a reload.** The server is still generating but the chat
-  was cleared, so there is no Stop button. Click **Server online** in the status
+- **Stuck server after stopping.** The server is still generating even though the
+  task was stopped. Click **Server online** in the status
   bar: it shows whether the server is generating, and **Stop inference** aborts
   every request the app has open. If the server still reports busy, another
   client is driving it; unload the model from **Models** (the **Unload** button

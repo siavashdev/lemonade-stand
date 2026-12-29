@@ -17,7 +17,7 @@ import {
   type QueuedInfluence,
   type SessionsAction,
   type SessionsState
-} from '../src/renderer/sessions'
+} from '../src/shared/sessions'
 
 const emit = (sessionId: string, event: AgentEvent): SessionsAction => ({
   type: 'event',

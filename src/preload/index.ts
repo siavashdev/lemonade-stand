@@ -1,25 +1,35 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
-  AgentEvent,
-  ApprovalDecision,
   ChatMessage,
   ForceStopResult,
   LogEntry,
   MonitorSample,
   OptionValues,
-  PermissionMode,
   PitcherEvent,
   RendererApi,
-  RunMode,
   ServerActivity,
-  ServerLogEvent,
-  TurnOptions
+  ServerLogEvent
 } from '@shared/types'
 
 // The only bridge between the sandboxed renderer and the Node-privileged main
 // process. Keep this surface small and explicit , the renderer can do nothing
 // the methods below don't allow.
 const api: RendererApi = {
+  connectSessions: (initialId) => ipcRenderer.invoke('sessions:connect', initialId),
+  sessionCommand: (command) => ipcRenderer.invoke('sessions:command', command),
+  onSessionBroadcast(handler) {
+    const listener = (_event: unknown, update: Parameters<typeof handler>[0]): void => handler(update)
+    ipcRenderer.on('sessions:update', listener)
+    return () => ipcRenderer.removeListener('sessions:update', listener)
+  },
+  getRemoteState: () => ipcRenderer.invoke('remote:state'),
+  remoteCommand: (command) => ipcRenderer.invoke('remote:command', command),
+  onRemoteState(handler) {
+    const listener = (_event: unknown, state: Parameters<typeof handler>[0]): void => handler(state)
+    ipcRenderer.on('remote:update', listener)
+    return () => ipcRenderer.removeListener('remote:update', listener)
+  },
+  quitApp: () => ipcRenderer.send('app:quit'),
   getInstructions: () => ipcRenderer.invoke('instructions:get'),
   saveInstructions: (root, global, project) => ipcRenderer.invoke('instructions:save', root, global, project),
   getDataFolder: () => ipcRenderer.invoke('app:data-folder'),
@@ -31,18 +41,6 @@ const api: RendererApi = {
 
   // The OS the app runs on, so the Pantry can show platform-specific defaults.
   platform: process.platform,
-
-  sendMessage(sessionId: string, messages: ChatMessage[], options: TurnOptions): Promise<void> {
-    return ipcRenderer.invoke('agent:send', sessionId, messages, options)
-  },
-
-  cancelMessage(sessionId: string): void {
-    ipcRenderer.send('agent:cancel', sessionId)
-  },
-
-  influenceMessage(sessionId, id, content, mode): Promise<boolean> {
-    return ipcRenderer.invoke('agent:influence', sessionId, id, content, mode)
-  },
 
   getPathForFile(file: File): string {
     try {
@@ -60,45 +58,14 @@ const api: RendererApi = {
     return ipcRenderer.invoke('agent:thinking-phrases')
   },
 
-  onAgentEvent(handler: (sessionId: string, event: AgentEvent) => void): () => void {
-    const listener = (_event: unknown, sessionId: string, payload: AgentEvent): void =>
-      handler(sessionId, payload)
-    ipcRenderer.on('agent:event', listener)
-    return () => ipcRenderer.removeListener('agent:event', listener)
-  },
-
   onServersChanged(handler: () => void): () => void {
     const listener = (): void => handler()
     ipcRenderer.on('servers:changed', listener)
     return () => ipcRenderer.removeListener('servers:changed', listener)
   },
 
-  respondApproval(id: string, decision: ApprovalDecision): void {
-    ipcRenderer.send('agent:approve', id, decision)
-  },
-
   undoFileChange(token: string): Promise<void> {
     return ipcRenderer.invoke('agent:undo-file-change', token)
-  },
-
-  setPermissionMode(sessionId: string, mode: PermissionMode): void {
-    ipcRenderer.send('agent:set-permission-mode', sessionId, mode)
-  },
-
-  respondStepLimit(id: string, cont: boolean): void {
-    ipcRenderer.send('agent:continue', id, cont)
-  },
-
-  respondNapkinChoice(id: string, choiceId: string): void {
-    ipcRenderer.send('agent:napkin-choice', id, choiceId)
-  },
-
-  respondPlanApproval(id: string, mode: RunMode | null): void {
-    ipcRenderer.send('agent:plan-approval', id, mode)
-  },
-
-  respondPitcherProposal(id: string, result: { saved: boolean; name: string }): void {
-    ipcRenderer.send('agent:pitcher-proposal-result', id, result)
   },
 
   setSpeak(enabled: boolean): Promise<boolean> {
@@ -222,30 +189,6 @@ const api: RendererApi = {
 
   listSessions() {
     return ipcRenderer.invoke('history:list')
-  },
-
-  loadSession(id: string) {
-    return ipcRenderer.invoke('history:load', id)
-  },
-
-  saveSession(session) {
-    return ipcRenderer.invoke('history:save', session)
-  },
-
-  deleteSession(id: string) {
-    return ipcRenderer.invoke('history:delete', id)
-  },
-
-  renameSession(id: string, title: string) {
-    return ipcRenderer.invoke('history:rename', id, title)
-  },
-
-  clearSessions() {
-    return ipcRenderer.invoke('history:clear')
-  },
-
-  suggestTitle(history: ChatMessage[]) {
-    return ipcRenderer.invoke('history:suggest-title', history)
   },
 
   listPitchers() {

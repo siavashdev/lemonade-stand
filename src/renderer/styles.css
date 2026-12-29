@@ -5350,4 +5350,31 @@ button.server-status:hover {
   font-weight: 600;
 }
 
+.remote-select {
+  min-width: 0;
+  max-width: 60%;
+  padding: 5px 8px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 12px;
+}
+.remote-resume,
+.remote-reset { margin-top: 12px; }
+.remote-setup-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
+.help-steps small { display: block; color: var(--muted); font-size: 11.5px; }
+.remote-fingerprint { margin-top: 8px; }
+.remote-fingerprint code { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.remote-error { color: var(--err-text); }
+.remote-warning { color: var(--warn-text); }
+.remote-pair { display: grid; gap: 12px; padding: 13px; }
+.remote-pair p { margin: 0; text-align: center; }
+.remote-actions { display: flex; gap: 8px; }
+.remote-actions button { flex: 1; }
+.remote-qrs { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.remote-qrs > div { display: grid; gap: 8px; justify-items: center; align-content: start; text-align: center; }
+.remote-qrs img { width: 192px; max-width: 100%; height: auto; background: white; border-radius: 6px; }
+.remote-qrs a { color: var(--accent-ink); font-size: 11px; overflow-wrap: anywhere; }
 

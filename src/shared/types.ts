@@ -1,6 +1,9 @@
 // Types shared between the Electron main process and the React renderer.
 // Keep this file dependency-free so both build targets can import it.
 
+import type { SessionBroadcast, SessionCommand, SessionCommandResult, SessionSnapshot } from './session-protocol'
+import type { RemoteCommand, RemoteState } from './remote'
+
 export type Role = 'system' | 'user' | 'assistant' | 'tool'
 
 /** A plain-text segment of a multi-part message. */
@@ -540,18 +543,18 @@ export type AgentEvent =
   // `steps` is the full, current checklist (empty when the plan was cleared).
   | { type: 'plan_updated'; steps: PlanStep[]; status?: PlanStatus; summary?: string }
   // Plan first: the model asked to carry out the saved plan. Main is blocked until
-  // the renderer calls respondPlanApproval(id, ...).
+  // the client answers the plan prompt.
   | { type: 'plan_approval_request'; id: string; plan: SavedPlan }
   // The agent asked to display a rich artifact in the side Napkin panel via the
   // built-in `show_napkin` tool (code, markdown, a diagram, an SVG, or image).
   | { type: 'napkin_show'; napkin: Napkin }
   // The agent needs the user to pick among choices to clarify the request (the
   // built-in `ask_napkin` tool). Main is blocked awaiting the user's selection;
-  // the renderer must call respondNapkinChoice(id, choiceId) to unblock it.
+  // the client must answer the choice to unblock it.
   | { type: 'napkin_choice_request'; id: string; title: string; prompt: string; choices: NapkinChoice[] }
   // The agent proposed a new scheduled task via the built-in `create_pitcher`
   // tool. Main is blocked awaiting review; the renderer opens a pre-filled
-  // Pitcher editor and must call respondPitcherProposal(id, ...) to unblock it.
+  // Pitcher editor and must answer the proposal to unblock it.
   // Never emitted during a pour, so a scheduled task can't schedule more tasks.
   | { type: 'pitcher_proposal_request'; id: string; draft: PitcherProposal }
   // Live per-category context usage for the in-flight turn, so the usage badge
@@ -559,12 +562,12 @@ export type AgentEvent =
   // works , not just the committed chat history.
   | { type: 'context_usage'; breakdown: ContextBreakdown }
   // The agent used up its step budget without finishing. Main is blocked
-  // awaiting the user's choice; the renderer must call respondStepLimit(id, ...)
+  // awaiting the user's choice; the client must answer the limit prompt
   // to either grant another budget or stop.
   | { type: 'step_limit_request'; id: string; steps: number }
   // Switching to Allow all answered this turn's ordinary approval and limit prompts.
   | { type: 'permission_prompts_answered' }
-  // Main is blocked awaiting a decision; renderer must call respondApproval(id, ...).
+  // Main is blocked awaiting a decision; the client must answer the approval.
   | {
       type: 'tool_approval_request'
       id: string
@@ -590,7 +593,7 @@ export type AgentEvent =
   // window. `messages` is the new, compacted model-facing history the renderer
   // should adopt in place of what it sent.
   | { type: 'history_compacted'; messages: ChatMessage[] }
-  // A queued influence (see RendererApi.influenceMessage) was injected into the turn.
+  // A queued influence was injected into the turn.
   // The renderer moves it from its queue into the transcript at this point.
   | { type: 'influence_applied'; id: string }
   // The in-flight model completion was aborted by an interrupt. Its partial
@@ -723,6 +726,13 @@ export interface AppLogsSnapshot {
 
 /** The `window.api` contract exposed by the preload bridge. */
 export interface RendererApi {
+  connectSessions(initialId: string): Promise<SessionSnapshot>
+  sessionCommand(command: SessionCommand): Promise<SessionCommandResult>
+  onSessionBroadcast(handler: (update: SessionBroadcast) => void): () => void
+  getRemoteState(): Promise<RemoteState>
+  remoteCommand(command: RemoteCommand): Promise<RemoteState>
+  onRemoteState(handler: (state: RemoteState) => void): () => void
+  quitApp(): void
   getInstructions(): Promise<{ root: string | null; global: string; project: string }>
   saveInstructions(root: string | null, global: string, project: string): Promise<void>
   getDataFolder(): Promise<string>
@@ -733,23 +743,6 @@ export interface RendererApi {
   debug: boolean
   /** The OS the app runs on (`process.platform`), for platform-specific defaults. */
   platform: string
-  /** Run an agent turn for `sessionId`. Sessions run independently: several can
-   * have a turn in flight at once, and every event the turn produces is tagged
-   * with this id (see `onAgentEvent`). `options` carries the chat's mode and plan. */
-  sendMessage(sessionId: string, messages: ChatMessage[], options: TurnOptions): Promise<void>
-  /** Halt the in-flight agent turn of one session. Other sessions keep running. */
-  cancelMessage(sessionId: string): void
-  /** Send a message into a session's running turn. By `mode` it is applied at the
-   * agent's next step ('step'), immediately by aborting the in-flight model
-   * completion ('interrupt'), or once the agent has fully finished ('followup').
-   * Resolves false when that session has no turn running (the message was not
-   * accepted). */
-  influenceMessage(
-    sessionId: string,
-    id: string,
-    content: ChatMessage['content'],
-    mode: InfluenceMode
-  ): Promise<boolean>
   /** Resolve the absolute filesystem path of a dropped/pasted `File`, so items
    * dragged from the OS can be handed to the agent's filesystem tools. Returns
    * an empty string when the file has no on-disk path (e.g. pasted image data). */
@@ -757,31 +750,13 @@ export interface RendererApi {
   listTools(): Promise<AgentTool[]>
   /** Playful "agent is working" phrases for the thinking indicator. */
   getThinkingPhrases(): Promise<string[]>
-  /** Subscribe to agent events. Every event names the session whose turn produced
-   * it, so the UI can route it to that session however many are running. */
-  onAgentEvent(handler: (sessionId: string, event: AgentEvent) => void): () => void
   /** Fires when a background reconnect sweep changes MCP server connectivity
    * (e.g. the Lemonade Gateway comes online after its server was started later),
    * so the UI can refresh server states and the agent's tool list. Returns an
    * unsubscribe function. */
   onServersChanged(handler: () => void): () => void
-  /** Answer a pending `tool_approval_request`. */
-  respondApproval(id: string, decision: ApprovalDecision): void
   /** Undo a supported filesystem write/edit made during this app session. */
   undoFileChange(token: string): Promise<void>
-  /** Change a running turn's permission mode without affecting other chats. */
-  setPermissionMode(sessionId: string, mode: PermissionMode): void
-  /** Answer a pending `step_limit_request`: true to let the agent keep going
-   * for another budget, false to stop it. */
-  respondStepLimit(id: string, cont: boolean): void
-  /** Answer a pending `napkin_choice_request` with the chosen option id. */
-  respondNapkinChoice(id: string, choiceId: string): void
-  /** Answer a pending `plan_approval_request`: the mode to run the plan in, or
-   * null to keep planning. */
-  respondPlanApproval(id: string, mode: RunMode | null): void
-  /** Answer a pending `pitcher_proposal_request`: report whether the user saved
-   * the pre-filled scheduled task, unblocking the agent loop. */
-  respondPitcherProposal(id: string, result: { saved: boolean; name: string }): void
   /** Toggle spoken replies (TTS). Returns the effective state. */
   setSpeak(enabled: boolean): Promise<boolean>
   /** Current spoken-reply state, seeded from config at startup. */
@@ -864,19 +839,6 @@ export interface RendererApi {
   pickPath(kind: 'folder' | 'file'): Promise<string | null>
   /** List saved conversations, newest first, for the history sidebar. */
   listSessions(): Promise<SessionSummary[]>
-  /** Load a full saved conversation (history + transcript). Null if missing. */
-  loadSession(id: string): Promise<StoredSession | null>
-  /** Persist a conversation. Returns the refreshed session list. */
-  saveSession(session: StoredSession): Promise<SessionSummary[]>
-  /** Delete a saved conversation. Returns the refreshed session list. */
-  deleteSession(id: string): Promise<SessionSummary[]>
-  /** Rename a saved conversation. Returns the refreshed session list. */
-  renameSession(id: string, title: string): Promise<SessionSummary[]>
-  /** Delete every saved conversation. Returns the (empty) session list. */
-  clearSessions(): Promise<SessionSummary[]>
-  /** Ask the model for a short auto-title for a conversation. Falls back to a
-   * trimmed first user message when the model is unavailable. */
-  suggestTitle(history: ChatMessage[]): Promise<string>
   /** List all configured Pitchers (scheduled tasks). */
   listPitchers(): Promise<Pitcher[]>
   /** Create or update a Pitcher, then reschedule. Returns the refreshed list. */
