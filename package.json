@@ -40,6 +40,7 @@
     "@peculiar/x509": "^3.1.1",
     "@playwright/mcp": "0.0.85",
     "@xmldom/xmldom": "^0.9.12",
+    "asn1js": "^4.1.0",
     "dompurify": "^3.4.12",
     "jszip": "^3.10.2",
     "markdown-to-word": "0.5.0",
