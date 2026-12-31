@@ -141,7 +141,13 @@ platform coverage and opt-in flags; add suitable missing tests or CI setup befor
 releasing. Explicitly report tests that cannot run in CI and how the features
 were validated. If a coverage gap cannot be resolved, stop and ask.
 
+Start with `npm ci` so everything runs on exactly what the lockfile pins (close
+the dev server and app first). It reports vulnerabilities but still succeeds;
+`npm run audit` is the gate. Don't release with a high or critical advisory. CI
+runs the same scan on every pull request into `main`.
+
 ```powershell
+npm ci                     # clean install from the lockfile
 npm run check-release      # version valid; minor releases also need their notes file
 npm run typecheck
 npm run audit              # fails on any high/critical dependency vulnerability
@@ -182,8 +188,8 @@ Pushing the `v*` tag triggers [`.github/workflows/release.yml`](../.github/workf
 1. **gate**: runs `check-release.mjs "<tag>"` and a type-check. For a patch it
    also confirms the `vX.Y.0` GitHub Release exists. It checks out the full
    history, so the What's new page can be compared with the previous tag.
-2. **CI**: runs the same CI workflow against the exact tagged commit. Core
-   tests and the Windows/macOS Documents jobs must pass; optional uvx tests
+2. **CI**: runs the same CI workflow against the exact tagged commit. The
+   dependency scan, core tests and the Windows/macOS Documents jobs must pass; optional uvx tests
    remain non-blocking. Model evaluations, real-file samples and phone E2E
    tests are opt-in, not part of this gate.
 3. **audit**: scans npm dependencies with `npm audit` and fails on any

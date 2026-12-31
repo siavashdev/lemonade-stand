@@ -156,10 +156,18 @@ report tests/features that cannot run in CI and how they were validated. Stop
 and ask if a coverage gap cannot be resolved rather than silently shipping it.
 Repeat this review for a hotfix or a resumed release against its own `vPREV`.
 
+Always start with a clean install, even if `node_modules` looks fine, so the
+audit and tests run on exactly what `package-lock.json` pins, as CI does. `npm ci`
+deletes `node_modules`, so ask first if a dev server or the app may be running.
+`npm ci` only reports vulnerabilities and still succeeds; `npm run audit` is the
+gate. **Never release with a high or critical advisory**, even if it has no fix
+yet: stop and follow the troubleshooting reference.
+
 ```powershell
+npm ci                                  # clean install from the lockfile
 node scripts/check-release.mjs vX.Y.Z   # exactly what the pipeline gate runs (a minor release also needs <notes>; a patch only needs the version to match)
 npm run typecheck                       # the gate runs this too
-npm run audit                           # the pipeline's audit job; fails on high/critical
+npm run audit                           # the audit job in CI and the pipeline; fails on high/critical
 npm test                                # what PR CI runs
 Select-String -Path releases/vX.Y.md -Pattern '\{VERSION\}|\{MAJOR\}|\{YYYY-MM-DD\}|New features\.|Behaviour changes\.|Bug fixes\.|Anything users should be aware of\.|<!--'   # must print nothing
 Select-String -Path releases/vX.Y.md -SimpleMatch '## vX.Y.Z'   # patch only: must print the section you added
@@ -167,7 +175,6 @@ Select-String -Path releases/vX.Y.md -SimpleMatch '## vX.Y.Z'   # patch only: mu
 
 They read the working tree, so run them after Step 2's sync, on exactly the files that will ship.
 
-- If `node_modules` is missing or `npm ls --depth=0` fails, run `npm ci` first (it deletes `node_modules`; ask first if a dev server may be running).
 - Any failure: stop. Don't commit or tag. Show the failing output and the fix options (troubleshooting reference).
 - Optional packaging smoke test (`npm run package:win`, `package:mac` or `package:linux`, takes minutes): only when the user asks, or when `git diff --name-only vPREV..HEAD -- electron-builder.yml electron.vite.config.ts scripts resources` lists files or Electron/electron-builder were bumped. Offer it; don't run it silently.
 
