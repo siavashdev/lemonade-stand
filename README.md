@@ -297,11 +297,13 @@ npm run predev
 Then retry:
 
 ```powershell
+npm ci
 npm run dev
 ```
 
 Ubuntu run:
 ```bash
+npm ci
 ELECTRON_DISABLE_SANDBOX=1 npm run dev
 ```
 
