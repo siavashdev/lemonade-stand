@@ -463,6 +463,34 @@ result afterwards; any message from the user resets it.
 - Tests: [`test/agent-guards.test.ts`](../test/agent-guards.test.ts),
   [`test/agent-notes.test.ts`](../test/agent-notes.test.ts).
 
+# Model servers
+
+`LemonadeClient` ([`client.ts`](../src/main/lemonade/client.ts)) keeps its name and its
+Lemonade code. For any other server it hands listing models, context size, loading and the
+request differences to a `ServerAdapter` ([`src/main/servers/`](../src/main/servers/):
+[`ollama.ts`](../src/main/servers/ollama.ts) and
+[`openai.ts`](../src/main/servers/openai.ts)). Downloads, speech, Monitoring, server logs,
+Omni and the `lemonade` MCP gateway are Lemonade only; the screens hide them from
+`ServerInfo` ([`src/shared/servers.ts`](../src/shared/servers.ts)).
+
+- **Which server.** With the server type on `auto`,
+  [`detect.ts`](../src/main/servers/detect.ts) checks for Lemonade's health report first
+  (Lemonade also answers Ollama's routes, and llama.cpp has a health endpoint too), then
+  Ollama's root text, then a `/models` list. A 401 or 403 stops detection. An address
+  that isn't identified is treated as Lemonade and checked again later.
+- **Addresses.** Servers other than Lemonade must be on this computer or a private network
+  ([`address.ts`](../src/main/servers/address.ts)). The client refuses to send a chat
+  otherwise, so saved settings and `.env` values are covered too.
+- **Context size.** Other servers are never reloaded from the app, and
+  `LEMONADE_CONTEXT_SIZE` and the saved Lemonade size don't apply to them. An unknown size
+  is taken as 8192, or the value the user enters, for a generic server and 4096 for Ollama.
+- **Ollama truncates silently.** A prompt too long for the window drops older messages
+  without an error, so the app budgets against 90% of the window and counts every digit as
+  a token in its estimate (four characters per token reads digit-heavy text at about half
+  its size).
+- Tests: [`test/servers.test.ts`](../test/servers.test.ts) runs the real client against
+  fake llama.cpp and Ollama servers.
+
 # Context control
 
 A local model's window (8k to 32k tokens) fills fast, mostly with tool output. The loop
@@ -503,6 +531,10 @@ history only; the transcript the user sees is untouched.
   (`overheadTokens`), not from the whole window, so a small window full of tool schemas
   doesn't fold on every step. The **Compact Conversation** button uses the same code with
   `force`.
+- **Shrink the newest result.** If the request still doesn't fit and nothing older can be
+  folded, the largest tool result is cut to 70% at a time, while it is over 2000
+  characters (`MIN_SHRUNK_RESULT_CHARS`), rather than refusing the request on every later
+  turn.
 - **Server refusal.** When the server still rejects the prompt as too long (the app's
   count is an estimate), `makeRoomAfterOverflow` clears old tool output outright, folds
   with a smaller tail and retries once.

@@ -121,15 +121,22 @@ export function parseCollectionError(content: string | null | undefined): string
   return match ? match[1] : null
 }
 
-/** The window the server really runs, parsed from a "request (X tokens) exceeds
- * the available context size (N tokens)" failure; null for any other message. */
+/** The window the server really runs, parsed from llama.cpp's and Ollama's
+ * "request (X tokens) exceeds the available context size (N tokens)" or vLLM's
+ * "maximum context length is N tokens"; null for any other message. */
 export function parseContextOverflow(
   message: string
 ): { requested: number; available: number } | null {
   const match = /request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)/i.exec(
     message
   )
-  return match ? { requested: Number(match[1]), available: Number(match[2]) } : null
+  if (match) return { requested: Number(match[1]), available: Number(match[2]) }
+  const vllm = /maximum context length is (\d+) tokens\. However, (.*)/i.exec(message)
+  if (!vllm) return null
+  const available = Number(vllm[1])
+  const requested = /(?:contains|fills it with|requested)(?: at least)? (\d+)(?: input)? tokens/i.exec(vllm[2])
+  // Some of vLLM's messages give the prompt's length in characters only.
+  return { requested: requested ? Number(requested[1]) : available + 1, available }
 }
 
 /**

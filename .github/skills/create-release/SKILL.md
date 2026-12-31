@@ -258,7 +258,7 @@ Never wait for a running pipeline; run this only once the run is `completed`.
 gh release view vX.Y.0 --json name,assets --jq '.name, (.assets[].name)'
 ```
 
-Expected: the release title is `vX.Y.Z`, and the assets include the stable names (`Lemonade-Stand-Windows-x64.exe`, `Lemonade-Stand-macOS-arm64.dmg`, `Lemonade-Stand-Linux-x64.AppImage`) plus installers whose filenames contain `X.Y.Z`. If the title or the `X.Y.Z` installers are missing, the run did not finish successfully or a platform build failed: read the run (`gh run view <id>`), then see the troubleshooting table. A missing release page for a patch means the `vX.Y.0` release was never created; do not create it by hand.
+Expected: the release title is `vX.Y.Z`, and the assets include the stable names (`Lemonade-Stand-Windows-x64.exe`, `Lemonade-Stand-Windows-arm64.exe` (preview), `Lemonade-Stand-macOS-arm64.dmg`, `Lemonade-Stand-Linux-x64.AppImage`) plus installers whose filenames contain `X.Y.Z`. If the title or the `X.Y.Z` installers are missing, the run did not finish successfully or a platform build failed: read the run (`gh run view <id>`), then see the troubleshooting table. A missing release page for a patch means the `vX.Y.0` release was never created; do not create it by hand.
 
 Only if there is still none, use the documented manual fallback, once:
 

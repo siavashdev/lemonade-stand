@@ -31,6 +31,13 @@ import type {
 import { DAY_NAMES, describeTrigger as describeTriggerLabel } from '@shared/schedule'
 import { CONTINUABLE_REASONS, CONTINUE_MESSAGE, RUN_PLAN_MESSAGE } from '@shared/end-reasons'
 import type { SessionBroadcast, SessionCommand } from '@shared/session-protocol'
+import {
+  SERVER_NAMES,
+  SERVER_TYPES,
+  type ServerInfo,
+  type ServerKind,
+  type ServerType
+} from '@shared/servers'
 import { LocalHelp } from './LocalHelp'
 import { RemoteAccess } from './RemoteAccess'
 import { WhatsNew } from './WhatsNew'
@@ -192,7 +199,11 @@ function useQuietSeconds(activity: unknown, running: boolean): number {
   return seconds
 }
 
-// Reachability of the Lemonade server. 'checking' is the initial/in-flight
+// Below this, a server's window is too small for agent work: tool definitions
+// alone can fill it.
+const LOW_CONTEXT = 16384
+
+// Reachability of the model server. 'checking' is the initial/in-flight
 // state before the first probe resolves.
 type ServerStatus = 'checking' | 'online' | 'offline'
 
@@ -387,6 +398,10 @@ export function App(): JSX.Element {
   // User-initiated napkin creation form; shown from the top-bar button.
   const [showNapkinCreator, setShowNapkinCreator] = useState(false)
   const [serverStatus, setServerStatus] = useState<ServerStatus>('checking')
+  // What the server is and allows; Lemonade until another kind is recognised.
+  const [serverInfo, setServerInfo] = useState<ServerInfo>({ kind: 'lemonade', contextEditable: true })
+  const isLemonade = serverInfo.kind === 'lemonade'
+  const serverName = SERVER_NAMES[serverInfo.kind]
   const [connectionBusy, setConnectionBusy] = useState(false)
   const [connectionError, setConnectionError] = useState<string | null>(null)
   const [context, setContext] = useState<ContextInfo | null>(null)
@@ -673,6 +688,9 @@ export function App(): JSX.Element {
   // resident at once; the footer surfaces this so the user can see and switch
   // between them without opening the full Models panel.
   const loadedModels = models.filter((m) => m.loaded)
+  // Some servers name a model by its file path, so show the shorter name.
+  const modelName = (id: string): string => models.find((m) => m.id === id)?.name ?? id
+  const lowContext = !isLemonade && context !== null && context.contextSize < LOW_CONTEXT
 
   // Recompute a session's per-category context usage for the live indicator.
   // Cheap and local (a size estimate in main), so it's safe to call after every
@@ -965,29 +983,43 @@ export function App(): JSX.Element {
     }
   }
 
-  // Point the app at a different Lemonade server. On success, persist happens in
+  // Point the app at a different model server. On success, persist happens in
   // main; here we reflect the fresh online/offline result and re-pull anything
   // that depends on the server (models, context budget, connected tools).
-  async function applyConnection(baseUrl: string, apiKey: string): Promise<void> {
+  async function applyConnection(baseUrl: string, apiKey: string, serverType: ServerType): Promise<void> {
     setConnectionBusy(true)
     setConnectionError(null)
     try {
-      const result = await window.api.setConnection({ baseUrl, apiKey })
+      const result = await window.api.setConnection({ baseUrl, apiKey, serverType })
       setServerStatus(result.online ? 'online' : 'offline')
+      refreshServerInfo()
       refreshContext()
       refreshModels()
       refreshTools()
       if (result.online) closePanel()
       else setConnectionError('Saved, but the server is still unreachable at that URL.')
     } catch (err) {
-      setConnectionError(String(err))
+      setConnectionError(String(err).replace(/^Error: Error invoking remote method '[^']+': (Error: )?/, ''))
     } finally {
       setConnectionBusy(false)
     }
   }
 
-  // Poll the Lemonade server's health so the indicator reflects it going up or
-  // down while the app is open. Runs immediately, then every 5s.
+  function refreshServerInfo(): void {
+    window.api
+      .getServerInfo()
+      .then((next) =>
+        setServerInfo((now) =>
+          now.kind === next.kind && now.contextEditable === next.contextEditable && now.blocked === next.blocked
+            ? now
+            : next
+        )
+      )
+      .catch(() => {})
+  }
+
+  // Poll the server's health so the indicator reflects it going up or down
+  // while the app is open. Runs immediately, then every 5s.
   useEffect(() => {
     let active = true
     const probe = (): void => {
@@ -999,6 +1031,7 @@ export function App(): JSX.Element {
         .catch(() => {
           if (active) setServerStatus('offline')
         })
+      refreshServerInfo()
     }
     probe()
     const timer = setInterval(probe, 5000)
@@ -1007,6 +1040,13 @@ export function App(): JSX.Element {
       clearInterval(timer)
     }
   }, [])
+
+  // Ollama and others only report a window once the model is loaded, which can
+  // happen during a turn, so look again when one ends.
+  useEffect(() => {
+    if (serverStatus === 'online' && !isLemonade && !busy) refreshContext()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverStatus, serverInfo.kind, busy])
 
   // Refresh the model list whenever the server is online, so the footer's
   // loaded-models indicator stays live , the server can load or LRU-evict
@@ -1580,27 +1620,31 @@ export function App(): JSX.Element {
                   <MoonIcon /> Dark
                 </button>
                 <div className="brand-menu-divider" />
-                <button
-                  className="brand-menu-item"
-                  onClick={openMonitoring}
-                  role="menuitem"
-                  title="Live resource usage and inference speed"
-                >
-                  <ChartBarIcon /> Monitoring
-                </button>
+                {isLemonade && (
+                  <button
+                    className="brand-menu-item"
+                    onClick={openMonitoring}
+                    role="menuitem"
+                    title="Live resource usage and inference speed"
+                  >
+                    <ChartBarIcon /> Monitoring
+                  </button>
+                )}
                 <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('remote')}>
                   <DevicePhoneMobileIcon /> Phone access
                 </button>
                 <div className="brand-menu-divider" />
                 <span className="brand-menu-label">Logs</span>
-                <button
-                  className="brand-menu-item"
-                  onClick={() => setActivePanel('serverlogs')}
-                  role="menuitem"
-                  title="Live output from the Lemonade server"
-                >
-                  <ServerIcon /> Lemonade Server logs
-                </button>
+                {isLemonade && (
+                  <button
+                    className="brand-menu-item"
+                    onClick={() => setActivePanel('serverlogs')}
+                    role="menuitem"
+                    title="Live output from the Lemonade server"
+                  >
+                    <ServerIcon /> Lemonade Server logs
+                  </button>
+                )}
                 <button
                   className="brand-menu-item"
                   onClick={() => setActivePanel('applogs')}
@@ -2167,21 +2211,23 @@ export function App(): JSX.Element {
             }
           }}
         />
-        <button
-          className={`mic-btn ${recording ? 'recording' : ''}`}
-          onClick={toggleRecording}
-          disabled={busy || transcribing}
-          aria-label={recording ? 'Stop recording' : 'Speak your message'}
-          title={
-            recording
-              ? 'Stop recording'
-              : transcribing
-                ? 'Transcribing…'
-                : 'Speak your message'
-          }
-        >
-          <MicrophoneIcon />
-        </button>
+        {isLemonade && (
+          <button
+            className={`mic-btn ${recording ? 'recording' : ''}`}
+            onClick={toggleRecording}
+            disabled={busy || transcribing}
+            aria-label={recording ? 'Stop recording' : 'Speak your message'}
+            title={
+              recording
+                ? 'Stop recording'
+                : transcribing
+                  ? 'Transcribing…'
+                  : 'Speak your message'
+            }
+          >
+            <MicrophoneIcon />
+          </button>
+        )}
         {busy && (input.trim() || attachments.length > 0) && (
           <>
             <span className="influence-wrap" ref={queueMenuRef}>
@@ -2329,14 +2375,19 @@ export function App(): JSX.Element {
                 (context.maxContextWindow
                   ? ` (max ${context.maxContextWindow.toLocaleString()})`
                   : '') +
-                '\nClick to change'
+                (!isLemonade && context.source === 'default' ? ', assumed' : '') +
+                (lowContext ? '\nSmall for agent work' : '') +
+                (serverInfo.contextEditable ? '\nClick to change' : '\nSet on the server')
               }
             >
+              {lowContext && <ExclamationTriangleIcon />}
               {context.contextSize.toLocaleString()} ctx <ChevronUpIcon />
             </button>
             {activePanel === 'context' && (
               <ContextEditor
                 info={context}
+                server={serverInfo}
+                modelName={modelName(context.model)}
                 busy={contextBusy}
                 error={contextError}
                 onApply={applyContextSize}
@@ -2410,7 +2461,7 @@ export function App(): JSX.Element {
         >
           <LightBulbIcon /> <span className="statusbar-optional">Thinking</span>
         </button>
-        <MonitorPill onOpen={openMonitoring} />
+        {isLemonade && <MonitorPill onOpen={openMonitoring} />}
         <div className="statusbar-right">
           <div className="context-control statusbar-item server-connection" ref={connectionPanelRef}>
             <button
@@ -2418,10 +2469,13 @@ export function App(): JSX.Element {
               onClick={() => togglePanel('connection')}
               title={
                 (serverStatus === 'online'
-                  ? 'Lemonade server is running'
+                  ? `${serverName} server is running`
                   : serverStatus === 'offline'
-                    ? 'Lemonade server is unreachable , start lemond to chat'
-                    : 'Checking Lemonade server…') + '\nClick to configure the connection'
+                    ? (serverInfo.blocked ??
+                      (isLemonade
+                        ? 'Lemonade server is unreachable , start lemond to chat'
+                        : `${serverName} server is unreachable`))
+                    : `Checking ${serverName} server…`) + '\nClick to configure the connection'
               }
             >
               <span className="server-dot" />
@@ -2438,6 +2492,7 @@ export function App(): JSX.Element {
             {activePanel === 'connection' && (
               <ConnectionEditor
                 offline={serverStatus === 'offline'}
+                server={serverInfo}
                 busy={connectionBusy}
                 error={connectionError}
                 onApply={applyConnection}
@@ -2457,7 +2512,7 @@ export function App(): JSX.Element {
                   : modelLoading
                     ? 'Loading a model into memory…'
                     : 'Choose the model the agent runs on' +
-                      (context?.model ? ` (now ${context.model})` : '')
+                      (context?.model ? ` (now ${modelName(context.model)})` : '')
               }
             >
               <CpuChipIcon />{' '}
@@ -2466,8 +2521,8 @@ export function App(): JSX.Element {
                 {context?.model && (
                   <>
                     {' ('}
-                    <span className="statusbar-optional">{context.model}</span>
-                    <span className="statusbar-compact">{shortModelName(context.model)}</span>)
+                    <span className="statusbar-optional">{modelName(context.model)}</span>
+                    <span className="statusbar-compact">{shortModelName(modelName(context.model))}</span>)
                   </>
                 )}
               </span>
@@ -2500,6 +2555,7 @@ export function App(): JSX.Element {
                 models={loadedModels}
                 activeId={context?.model}
                 busyId={modelBusyId}
+                canUnload={serverInfo.kind !== 'openai'}
                 onUse={(id) => void useLoadedModel(id)}
                 onUnload={(id) => void unloadLoadedModel(id)}
                 onManage={() => setActivePanel('models')}
@@ -2507,14 +2563,16 @@ export function App(): JSX.Element {
               />
             )}
           </div>
-          <button
-            className={`speak-toggle ${speaking ? 'stop-speaking' : speak ? 'on' : ''}`}
-            onClick={() => (speaking ? stopSpeaking() : void toggleSpeak())}
-            title={speaking ? 'Stop speaking' : speak ? 'Spoken replies on' : 'Spoken replies off'}
-            aria-label={speaking ? 'Stop speaking' : speak ? 'Spoken replies on' : 'Spoken replies off'}
-          >
-            {speaking ? <StopSpeakingIcon /> : speak ? <SpeakerWaveIcon /> : <SpeakerXMarkIcon />}
-          </button>
+          {isLemonade && (
+            <button
+              className={`speak-toggle ${speaking ? 'stop-speaking' : speak ? 'on' : ''}`}
+              onClick={() => (speaking ? stopSpeaking() : void toggleSpeak())}
+              title={speaking ? 'Stop speaking' : speak ? 'Spoken replies on' : 'Spoken replies off'}
+              aria-label={speaking ? 'Stop speaking' : speak ? 'Spoken replies on' : 'Spoken replies off'}
+            >
+              {speaking ? <StopSpeakingIcon /> : speak ? <SpeakerWaveIcon /> : <SpeakerXMarkIcon />}
+            </button>
+          )}
         </div>
       </footer>
 
@@ -2628,6 +2686,7 @@ export function App(): JSX.Element {
       )}
       {activePanel === 'models' && (
         <Models
+          server={serverInfo.kind}
           onClose={closePanel}
           onChanged={() => {
             refreshContext()
@@ -2720,21 +2779,53 @@ function DeveloperSettings({
   )
 }
 
+// What to enter for each choice of server type.
+const CONNECTION_NOTES: Record<ServerType, JSX.Element> = {
+  auto: (
+    <>
+      Works with Lemonade, Ollama and other OpenAI-compatible servers. For Lemonade, include the{' '}
+      <code>/api/v1</code> prefix; its default port is <code>13305</code>. Other servers must be on
+      this computer or your own network.
+    </>
+  ),
+  lemonade: (
+    <>
+      Point the app at your running <code>lemonade-server</code>. Use the OpenAI-compatible base
+      URL, including the <code>/api/v1</code> prefix. Default port is <code>13305</code>.
+    </>
+  ),
+  ollama: (
+    <>
+      Ollama listens on port <code>11434</code> and needs no API key. It must be on this computer or
+      your own network.
+    </>
+  ),
+  openai: (
+    <>
+      Use the server’s OpenAI-compatible base URL, which usually ends in <code>/v1</code>. The server
+      must be on this computer or your own network.
+    </>
+  )
+}
+
 function ConnectionEditor({
   offline,
+  server,
   busy,
   error,
   onApply,
   onClose
 }: {
   offline: boolean
+  server: ServerInfo
   busy: boolean
   error: string | null
-  onApply: (baseUrl: string, apiKey: string) => void
+  onApply: (baseUrl: string, apiKey: string, serverType: ServerType) => void
   onClose: () => void
 }): JSX.Element {
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
+  const [serverType, setServerType] = useState<ServerType>('auto')
   const [loaded, setLoaded] = useState(false)
 
   useEffect(() => {
@@ -2743,22 +2834,35 @@ function ConnectionEditor({
       .then((c) => {
         setBaseUrl(c.baseUrl)
         setApiKey(c.apiKey)
+        setServerType(c.serverType)
       })
       .catch(() => {})
       .finally(() => setLoaded(true))
   }, [])
 
   const valid = /^https?:\/\/.+/i.test(baseUrl.trim())
+  const lemonade = serverType === 'lemonade' || (serverType === 'auto' && server.kind === 'lemonade')
+  const title = lemonade ? 'Lemonade server' : 'Model server'
+
+  function chooseType(next: ServerType): void {
+    setServerType(next)
+    const address = SERVER_TYPES.find((t) => t.value === next)?.address
+    // Only replace an address the user didn't write.
+    if (address && (!baseUrl.trim() || SERVER_TYPES.some((t) => t.address === baseUrl.trim()))) {
+      setBaseUrl(address)
+    }
+  }
 
   return (
-    <div className="context-editor" role="dialog" aria-label="Configure Lemonade server">
+    <div className="context-editor" role="dialog" aria-label={`Configure ${title}`}>
       <div className="context-editor-head">
-        <strong>Lemonade server</strong>
+        <strong>{title}</strong>
         <button className="context-editor-close" onClick={onClose} aria-label="Close">
           <XMarkIcon />
         </button>
       </div>
-      {offline && (
+      {server.blocked && <p className="context-editor-err">{server.blocked}</p>}
+      {offline && !server.blocked && lemonade && (
         <div className="server-setup">
           <strong>Server offline? Set up Lemonade Server</strong>
           <ol>
@@ -2766,7 +2870,7 @@ function ConnectionEditor({
             <li>Start it. It listens on port <code>13305</code> by default.</li>
             <li>
               This status turns online by itself. If the server uses another address or an API
-              key, enter it below.
+              key, or you run Ollama or another OpenAI-compatible server, enter it below.
             </li>
           </ol>
           <button className="context-apply" onClick={() => void window.api.openLemonadeDownload()}>
@@ -2774,15 +2878,33 @@ function ConnectionEditor({
           </button>
         </div>
       )}
-      <p className="context-editor-note">
-        Point the app at your running <code>lemonade-server</code>. Use the OpenAI-compatible
-        base URL, including the <code>/api/v1</code> prefix. Default port is <code>13305</code>.
-      </p>
+      {offline && !server.blocked && !lemonade && (
+        <p className="context-editor-note">Start the server. This status turns online by itself.</p>
+      )}
+      <label className="conn-label">
+        Server type
+        <select
+          value={serverType}
+          disabled={busy || !loaded}
+          onChange={(e) => chooseType(e.target.value as ServerType)}
+        >
+          {SERVER_TYPES.map((t) => (
+            <option key={t.value} value={t.value}>
+              {t.value === 'auto' && loaded && serverType === 'auto' && !offline
+                ? `${t.label} (found ${SERVER_NAMES[server.kind]})`
+                : t.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="context-editor-note">{CONNECTION_NOTES[serverType]}</p>
       <label className="conn-label">
         Base URL
         <input
           type="text"
-          placeholder="http://localhost:13305/api/v1"
+          placeholder={
+            SERVER_TYPES.find((t) => t.value === serverType)?.address ?? 'http://localhost:8080/v1'
+          }
           value={baseUrl}
           disabled={busy || !loaded}
           spellCheck={false}
@@ -2793,7 +2915,7 @@ function ConnectionEditor({
         API key <span className="conn-optional">(optional)</span>
         <input
           type="password"
-          placeholder="Only if lemond was started with a key"
+          placeholder={lemonade ? 'Only if lemond was started with a key' : 'Only if the server asks for one'}
           value={apiKey}
           disabled={busy || !loaded}
           spellCheck={false}
@@ -2804,7 +2926,7 @@ function ConnectionEditor({
         <button
           className="context-apply"
           disabled={!valid || busy || !loaded}
-          onClick={() => onApply(baseUrl, apiKey)}
+          onClick={() => onApply(baseUrl, apiKey, serverType)}
         >
           {busy ? 'Connecting…' : 'Save & connect'}
         </button>
@@ -2813,7 +2935,7 @@ function ConnectionEditor({
         <p className="context-editor-err">Enter a full URL starting with http:// or https://.</p>
       )}
       {error && <p className="context-editor-err">{error}</p>}
-      <ServerActivitySection />
+      <ServerActivitySection lemonade={lemonade} />
     </div>
   )
 }
@@ -2821,7 +2943,8 @@ function ConnectionEditor({
 // Live view of what the server is generating, plus a force stop. Works without a
 // conversation on screen: a window reload clears the chat (and its Stop button)
 // while the agent turn keeps the server busy, and this is the way back to idle.
-function ServerActivitySection(): JSX.Element {
+// Only Lemonade says whether it is generating.
+function ServerActivitySection({ lemonade }: { lemonade: boolean }): JSX.Element {
   const [activity, setActivity] = useState<ServerActivity | null>(null)
   const [stopping, setStopping] = useState(false)
   const [result, setResult] = useState<string | null>(null)
@@ -2853,7 +2976,9 @@ function ServerActivitySection(): JSX.Element {
       setResult(
         stillBusy.length > 0
           ? `${base} ${stillBusy.join(', ')} still reports busy , another client may be driving it. Unload the model from Models to cut it off.`
-          : `${base} The server is idle.`
+          : lemonade
+            ? `${base} The server is idle.`
+            : base
       )
       setActivity(await window.api.getServerActivity())
     } catch (err) {
@@ -2874,7 +2999,9 @@ function ServerActivitySection(): JSX.Element {
               ? 'Server unreachable'
               : busy.length > 0
                 ? `Generating: ${busy.map((b) => b.model).join(', ')}`
-                : 'Idle'}
+                : lemonade
+                  ? 'Idle'
+                  : 'Online'}
         </span>
         <button
           className="server-stop-btn"
@@ -3033,12 +3160,16 @@ function ContextUsage({
 
 function ContextEditor({
   info,
+  server,
+  modelName,
   busy,
   error,
   onApply,
   onClose
 }: {
   info: ContextInfo
+  server: ServerInfo
+  modelName: string
   busy: boolean
   error: string | null
   onApply: (ctxSize: number) => void
@@ -3049,6 +3180,9 @@ function ContextEditor({
   // reported max isn't always present or accurate for every runtime.
   const max = info.maxContextWindow
   const [value, setValue] = useState(String(info.contextSize))
+  // Other servers aren't reloaded from here: the size is either set on the
+  // server, or told to the app because the server doesn't report it.
+  const lemonade = server.kind === 'lemonade'
 
   // Common context sizes shown as quick picks. We don't filter these by the
   // model max , picks above it stay available and are flagged instead.
@@ -3066,6 +3200,49 @@ function ContextEditor({
   const fillPct = Math.round(((sliderVal - 512) / Math.max(sliderMax - 512, 1)) * 100)
   const fmt = (n: number): string => (n >= 1024 ? `${Math.round(n / 1024)}K` : String(n))
 
+  const lowHint = !lemonade && info.contextSize < LOW_CONTEXT && (
+    <p className="context-editor-hint">
+      <span className="context-editor-hint-icon" aria-hidden="true">
+        <ExclamationTriangleIcon />
+      </span>
+      Agent work needs room: tool definitions alone can fill a small window. Use{' '}
+      {LOW_CONTEXT.toLocaleString()} tokens or more if the model and your memory allow.
+    </p>
+  )
+
+  if (!server.contextEditable) {
+    return (
+      <div className="context-editor" role="dialog" aria-label="Context size">
+        <div className="context-editor-head">
+          <strong>Context window</strong>
+          <button className="context-editor-close" onClick={onClose} aria-label="Close">
+            <XMarkIcon />
+          </button>
+        </div>
+        <p className="context-editor-note">
+          <code>{modelName}</code>{' '}
+          {info.source === 'default'
+            ? `is assumed to have ${info.contextSize.toLocaleString()} tokens until the server reports its size.`
+            : `is served with ${info.contextSize.toLocaleString()} tokens.`}{' '}
+          {max != null && `The model supports up to ${max.toLocaleString()}. `}
+          The size is set on the server.
+        </p>
+        <p className="context-editor-note">
+          {server.kind === 'ollama' ? (
+            <>
+              Change the context length in Ollama’s settings, or start it with{' '}
+              <code>OLLAMA_CONTEXT_LENGTH</code>.
+            </>
+          ) : (
+            <>Restart the server with a larger context to change it.</>
+          )}
+        </p>
+        {lowHint}
+        {error && <p className="context-editor-err">{error}</p>}
+      </div>
+    )
+  }
+
   return (
     <div className="context-editor" role="dialog" aria-label="Change context size">
       <div className="context-editor-head">
@@ -3075,8 +3252,17 @@ function ContextEditor({
         </button>
       </div>
       <p className="context-editor-note">
-        Reload <code>{info.model}</code> with a new runtime context size.
-        {info.source === 'override' ? ' A configured override currently pins the budget.' : ''}
+        {lemonade ? (
+          <>
+            Reload <code>{info.model}</code> with a new runtime context size.
+            {info.source === 'override' ? ' A configured override currently pins the budget.' : ''}
+          </>
+        ) : (
+          <>
+            This server doesn’t report its context size. Enter the size it runs{' '}
+            <code>{modelName}</code> with, so the agent knows how much fits.
+          </>
+        )}
       </p>
       {max != null && (
         <div className="context-max-chip">
@@ -3142,7 +3328,7 @@ function ContextEditor({
           disabled={!valid || busy || parsed === info.contextSize}
           onClick={() => onApply(parsed)}
         >
-          {busy ? 'Reloading…' : 'Apply'}
+          {busy ? (lemonade ? 'Reloading…' : 'Saving…') : lemonade ? 'Apply' : 'Save'}
         </button>
       </div>
       {!valid && <p className="context-editor-err">Enter a value of at least 512 tokens.</p>}
@@ -3155,6 +3341,7 @@ function ContextEditor({
           fail to load.
         </p>
       )}
+      {lowHint}
       {error && <p className="context-editor-err">{error}</p>}
     </div>
   )
@@ -4170,6 +4357,7 @@ function LoadedModelsPopover({
   models,
   activeId,
   busyId,
+  canUnload,
   onUse,
   onUnload,
   onManage,
@@ -4180,6 +4368,8 @@ function LoadedModelsPopover({
   activeId?: string
   /** Id of the model currently loading/unloading, or null. */
   busyId: string | null
+  /** False when the server can't free a model on request. */
+  canUnload: boolean
   onUse: (id: string) => void
   onUnload: (id: string) => void
   onManage: () => void
@@ -4216,21 +4406,23 @@ function LoadedModelsPopover({
             <span className="loaded-dot" />
             <div className="loaded-row-text">
               <div className="loaded-row-name" title={m.id}>
-                {m.id}
+                {m.name ?? m.id}
               </div>
               {meta && <div className="loaded-row-meta">{meta}</div>}
             </div>
             {isActive ? (
               <div className="loaded-row-actions">
                 <span className="loaded-row-badge">Active</span>
-                <button
-                  className="loaded-row-link"
-                  disabled={busy}
-                  onClick={() => onUnload(m.id)}
-                  title="Free this model's memory, even mid-generation (reloads on the next request)"
-                >
-                  {rowBusy ? '…' : 'Unload'}
-                </button>
+                {canUnload && (
+                  <button
+                    className="loaded-row-link"
+                    disabled={busy}
+                    onClick={() => onUnload(m.id)}
+                    title="Free this model's memory, even mid-generation (reloads on the next request)"
+                  >
+                    {rowBusy ? '…' : 'Unload'}
+                  </button>
+                )}
               </div>
             ) : (
               <div className="loaded-row-actions">
@@ -4242,14 +4434,16 @@ function LoadedModelsPopover({
                 >
                   {rowBusy ? '…' : 'Use'}
                 </button>
-                <button
-                  className="loaded-row-link"
-                  disabled={busy}
-                  onClick={() => onUnload(m.id)}
-                  title="Free this model's memory (stays on disk)"
-                >
-                  Unload
-                </button>
+                {canUnload && (
+                  <button
+                    className="loaded-row-link"
+                    disabled={busy}
+                    onClick={() => onUnload(m.id)}
+                    title="Free this model's memory (stays on disk)"
+                  >
+                    Unload
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -4262,11 +4456,12 @@ function LoadedModelsPopover({
   )
 }
 
-// The Models slide-over: lists the models the Lemonade server knows about and
-// lets the user load one as the agent's chat model. Models whose labels
-// advertise tool-calling are highlighted and sorted first, since those are the
-// ones that work well in the agent loop.
+// The Models slide-over: lists the models the server knows about and lets the
+// user load one as the agent's chat model. Models whose labels advertise
+// tool-calling are highlighted and sorted first, since those are the ones that
+// work well in the agent loop. Downloading, deleting and Omni are Lemonade's.
 function Models({
+  server,
   onClose,
   onChanged,
   downloads,
@@ -4275,6 +4470,7 @@ function Models({
   onDownload,
   onCancelDownload
 }: {
+  server: ServerKind
   onClose: () => void
   onChanged: () => void
   /** Live download jobs keyed by model id, owned by the app shell. */
@@ -4385,8 +4581,9 @@ function Models({
 
   // The active filter: 'recommended' = Omni collections, 'agent' = tool-calling
   // capable. 'all' passes everything through.
+  const agentModel = (m: ModelInfo): boolean => m.agentReady && !m.toolsUnknown
   const matchesFilter = (m: ModelInfo): boolean =>
-    filter === 'all' ? true : filter === 'recommended' ? m.omni : m.agentReady
+    filter === 'all' ? true : filter === 'recommended' ? m.omni : agentModel(m)
 
   // Free-text match: case-insensitive substring across the model id, its
   // capability labels, and any Omni component names. An empty query matches all.
@@ -4396,6 +4593,9 @@ function Models({
     const haystack = [m.id, ...m.labels, ...(m.components ?? [])].join(' ').toLowerCase()
     return haystack.includes(query)
   }
+  const lemonade = server === 'lemonade'
+  // Nothing to filter by when the server never says which models call tools.
+  const filterable = lemonade || models.some(agentModel)
 
   // Downloads in progress stay on top whatever the tab, filter or search says.
   const { downloading, rest } = splitDownloading(models, downloads)
@@ -4411,6 +4611,7 @@ function Models({
     <ModelCard
       key={m.id}
       model={m}
+      server={server}
       busy={busyId === m.id}
       download={downloads[m.id]}
       onLoad={() => void load(m.id)}
@@ -4428,7 +4629,11 @@ function Models({
           <div>
             <h2><CpuChipIcon /> Models</h2>
             <p className="pantry-sub">
-              Download or load a model to run the agent
+              {lemonade
+                ? 'Download or load a model to run the agent'
+                : server === 'ollama'
+                  ? 'Load a model to run the agent'
+                  : 'Pick a model to run the agent'}
             </p>
           </div>
           <button className="pantry-close" onClick={onClose} aria-label="Close" title="Close">
@@ -4436,24 +4641,26 @@ function Models({
           </button>
         </header>
 
-        <div className="models-tabs" role="tablist" aria-label="Model list">
-          <button
-            className={`models-tab ${tab === 'all' ? 'on' : ''}`}
-            role="tab"
-            aria-selected={tab === 'all'}
-            onClick={() => setTab('all')}
-          >
-            All models
-          </button>
-          <button
-            className={`models-tab ${tab === 'downloaded' ? 'on' : ''}`}
-            role="tab"
-            aria-selected={tab === 'downloaded'}
-            onClick={() => setTab('downloaded')}
-          >
-            Downloaded{!loading && ` (${downloadedCount})`}
-          </button>
-        </div>
+        {lemonade && (
+          <div className="models-tabs" role="tablist" aria-label="Model list">
+            <button
+              className={`models-tab ${tab === 'all' ? 'on' : ''}`}
+              role="tab"
+              aria-selected={tab === 'all'}
+              onClick={() => setTab('all')}
+            >
+              All models
+            </button>
+            <button
+              className={`models-tab ${tab === 'downloaded' ? 'on' : ''}`}
+              role="tab"
+              aria-selected={tab === 'downloaded'}
+              onClick={() => setTab('downloaded')}
+            >
+              Downloaded{!loading && ` (${downloadedCount})`}
+            </button>
+          </div>
+        )}
 
         <div className="models-search">
           <input
@@ -4466,7 +4673,7 @@ function Models({
           />
         </div>
 
-        <div className="models-filters" role="group" aria-label="Filter models">
+        {filterable && <div className="models-filters" role="group" aria-label="Filter models">
           <button
             className={`filter-chip ${filter === 'all' ? 'on' : ''}`}
             onClick={() => setFilter('all')}
@@ -4474,14 +4681,16 @@ function Models({
           >
             All
           </button>
-          <button
-            className={`filter-chip ${filter === 'recommended' ? 'on' : ''}`}
-            onClick={() => setFilter('recommended')}
-            aria-pressed={filter === 'recommended'}
-            title="Omni collections — recommended for agentic use"
-          >
-            <StarIcon /> Recommended
-          </button>
+          {lemonade && (
+            <button
+              className={`filter-chip ${filter === 'recommended' ? 'on' : ''}`}
+              onClick={() => setFilter('recommended')}
+              aria-pressed={filter === 'recommended'}
+              title="Omni collections — recommended for agentic use"
+            >
+              <StarIcon /> Recommended
+            </button>
+          )}
           <button
             className={`filter-chip ${filter === 'agent' ? 'on' : ''}`}
             onClick={() => setFilter('agent')}
@@ -4490,13 +4699,20 @@ function Models({
           >
             Great for agents
           </button>
-        </div>
+        </div>}
 
         <div className="pantry-list">
           {loading && <div className="pantry-empty">Loading models…</div>}
           {!loading && models.length === 0 && (
             <div className="pantry-empty">
-              No models reported. Is the Lemonade server running?
+              {server === 'ollama' ? (
+                <>
+                  No models found. Add one with <code>ollama pull</code>, and check that Ollama is
+                  running.
+                </>
+              ) : (
+                `No models reported. Is the ${lemonade ? 'Lemonade ' : ''}server running?`
+              )}
             </div>
           )}
           {error && <div className="card-status err">{error}</div>}
@@ -4546,7 +4762,10 @@ function Models({
         </div>
 
         <footer className="pantry-foot">
-          Agentic tasks need a tool-calling model. Loading swaps the server's active model.
+          Agentic tasks need a tool-calling model.{' '}
+          {server === 'openai'
+            ? 'The server decides which models it offers.'
+            : "Loading swaps the server's active model."}
         </footer>
       </aside>
     </div>
@@ -4555,6 +4774,7 @@ function Models({
 
 function ModelCard({
   model,
+  server,
   busy,
   download,
   onLoad,
@@ -4564,6 +4784,7 @@ function ModelCard({
   onDelete
 }: {
   model: ModelInfo
+  server: ServerKind
   busy: boolean
   download?: DownloadJob
   onLoad: () => void
@@ -4575,6 +4796,9 @@ function ModelCard({
   // Two-step confirm for the destructive uninstall, so a stray click can't
   // wipe a multi-GB download.
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const lemonade = server === 'lemonade'
+  // An OpenAI-compatible server is only asked for a model by name.
+  const loadable = server !== 'openai'
   const ctx = model.maxContextWindow
     ? `${(model.maxContextWindow / 1024).toFixed(0)}K ctx`
     : null
@@ -4585,9 +4809,9 @@ function ModelCard({
     <div className={`pantry-card ${model.active ? 'is-on' : ''}`}>
       <div className="card-main">
         <div className="card-title">
-          <span className="card-name">{model.id}</span>
+          <span className="card-name" title={model.id}>{model.name ?? model.id}</span>
           {model.omni && <span className="badge rec"><StarIcon /> Omni · recommended</span>}
-          {!model.omni && model.agentReady && (
+          {!model.omni && model.agentReady && !model.toolsUnknown && (
             <span className="badge rec"><StarIcon /> Great for agents</span>
           )}
           {model.active && <span className="badge">Active</span>}
@@ -4613,8 +4837,8 @@ function ModelCard({
           {[
             ctx,
             size,
-            model.downloaded ? 'downloaded' : 'not downloaded',
-            model.loaded ? '● loaded on server' : null
+            lemonade ? (model.downloaded ? 'downloaded' : 'not downloaded') : null,
+            loadable && model.loaded ? '● loaded on server' : null
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -4660,7 +4884,14 @@ function ModelCard({
         )}
         {!model.agentReady && model.type === 'llm' && (
           <div className="card-status warn-note">
-            No tool-calling label , may not reliably call tools in the agent loop.
+            {lemonade
+              ? 'No tool-calling label , may not reliably call tools in the agent loop.'
+              : 'The server reports no tool support for this model.'}
+          </div>
+        )}
+        {model.toolsUnknown && (
+          <div className="card-status warn-note">
+            The server doesn’t say whether this model can call tools.
           </div>
         )}
       </div>
@@ -4681,15 +4912,17 @@ function ModelCard({
             title={
               model.active
                 ? 'This is the active chat model'
-                : model.loaded
-                  ? 'Already loaded in server memory — switch to it instantly'
-                  : 'Load this model into server memory (takes a moment)'
+                : !loadable
+                  ? 'Use this model'
+                  : model.loaded
+                    ? 'Already loaded in server memory — switch to it instantly'
+                    : 'Load this model into server memory (takes a moment)'
             }
           >
-            {busy ? 'Loading…' : model.active ? 'Active' : model.loaded ? 'Use' : 'Load'}
+            {busy ? 'Loading…' : model.active ? 'Active' : model.loaded || !loadable ? 'Use' : 'Load'}
           </button>
         )}
-        {model.loaded && !downloading && (
+        {loadable && model.loaded && !downloading && (
           <button
             className="btn-off"
             disabled={busy}
@@ -4705,7 +4938,7 @@ function ModelCard({
         )}
         {/* Uninstall is offered only for models actually on disk. A two-step
             confirm guards the destructive delete. */}
-        {model.downloaded && !downloading && !confirmDelete && (
+        {lemonade && model.downloaded && !downloading && !confirmDelete && (
           <button
             className="btn-remove"
             disabled={busy}

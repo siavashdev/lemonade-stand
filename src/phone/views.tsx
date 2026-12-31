@@ -1,6 +1,7 @@
 import type { JSX } from 'react'
 import type { Napkin, TranscriptEntry } from '@shared/types'
 import type { RemotePitchers, RemoteStatus } from '@shared/remote'
+import { SERVER_NAMES } from '@shared/servers'
 import type { SessionCommand } from '@shared/session-protocol'
 import { needsInput, type SessionRuntime, type SessionStatus } from '@shared/sessions'
 import {
@@ -9,6 +10,7 @@ import {
 } from '../renderer/icons'
 import { ApprovalDiff, PlanSteps, ReasoningLine, ReplyContent, ToolLine } from '../ui/transcript'
 import { post } from './api'
+import { fileName } from './models'
 import { setThemeChoice, useThemeChoice, type ThemeChoice } from './theme'
 
 export interface ChatItem { id: string; title: string; status: SessionStatus; onPhone: boolean }
@@ -72,28 +74,31 @@ export function StatusView({ status, offline, onModels, onForceStop }: {
   const fact = (label: string, value: string | number): JSX.Element =>
     <div className="help-row"><span>{label}</span><span className="phone-value">{value}</span></div>
   const speed = status?.tokensPerSecond
+  const server = status?.server ?? 'lemonade'
   // What was last heard stays readable, but faded: it may no longer be true.
   const card = offline ? 'help-card phone-stale' : 'help-card'
   return <section className="phone-view">
     <div className="phone-view-head"><h1>Status</h1></div>
     <h3 className="pantry-section">Server</h3>
     <div className={card}>
-      <div className="help-row"><span>Lemonade server</span>
+      <div className="help-row"><span>{SERVER_NAMES[server]} server</span>
         <span className={`phone-pill ${status && !status.online ? 'offline' : ''}`}><i className="phone-dot" />{offline ? 'Unknown' : !status ? 'Checking…' : status.online ? 'Online' : 'Offline'}</span>
       </div>
       <button type="button" className="help-row phone-link-row" onClick={onModels}>
-        <span>Model</span><span className="phone-value">{status?.model ?? 'Unknown'}</span><ChevronRightIcon />
+        <span>Model</span><span className="phone-value">{status?.model ? fileName(status.model) : 'Unknown'}</span><ChevronRightIcon />
       </button>
       {fact('Context', status?.contextSize?.toLocaleString() ?? 'Unknown')}
       {fact('Tokens per second', speed == null ? '—' : `${status?.estimated ? '~' : ''}${speed.toFixed(1)}`)}
       {fact('Running chats', status?.runningSessions ?? 0)}
     </div>
-    <h3 className="pantry-section">Hardware</h3>
-    <div className={card}>
-      <Meter label="CPU" value={status?.cpu} />
-      <Meter label="GPU" value={status?.gpu} />
-      <Meter label="NPU" value={status?.npu} />
-    </div>
+    {server === 'lemonade' && <>
+      <h3 className="pantry-section">Hardware</h3>
+      <div className={card}>
+        <Meter label="CPU" value={status?.cpu} />
+        <Meter label="GPU" value={status?.gpu} />
+        <Meter label="NPU" value={status?.npu} />
+      </div>
+    </>}
     {!!status?.downloads?.length && <>
       <h3 className="pantry-section">Downloads</h3>
       <div className="help-card">{status.downloads.map((d) => <Meter key={d.id} label={d.modelName} value={d.percent ?? 0} />)}</div>

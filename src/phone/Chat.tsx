@@ -407,6 +407,8 @@ export function Chat(): JSX.Element {
   const desktopOnly = store.permissionModeLock === 'allow-all'
   const canContinue = !active.busy && !input.trim() && !attachments.length && !!active.endReason && CONTINUABLE_REASONS.includes(active.endReason)
   const activeModel = models?.models.find((m) => m.active)
+  // Speech is Lemonade's.
+  const voice = (models?.server ?? 'lemonade') === 'lemonade'
 
   return <main className={`phone-app phone-chat-app ${tab === 'chat' ? 'in-chat' : ''} ${keyboard ? 'typing' : ''}`} style={keyboard ? { height: keyboard } : undefined}>
     <TopBar offline={offline} />
@@ -495,9 +497,9 @@ export function Chat(): JSX.Element {
             </select>
           </label>}
           <span className="phone-muted phone-composer-note">{recording ? 'Listening…' : transcribing ? 'Transcribing…' : ''}</span>
-          <button type="button" className={`phone-icon-btn ${recording ? 'recording' : ''}`} disabled={locked && !recording} aria-label={recording ? 'Stop recording' : transcribing ? 'Cancel voice' : 'Voice'} onClick={() => void microphone()}>
+          {voice && <button type="button" className={`phone-icon-btn ${recording ? 'recording' : ''}`} disabled={locked && !recording} aria-label={recording ? 'Stop recording' : transcribing ? 'Cancel voice' : 'Voice'} onClick={() => void microphone()}>
             {transcribing ? <XMarkIcon /> : <MicrophoneIcon />}
-          </button>
+          </button>}
           {active.busy
             ? <button type="button" className="phone-send stop" aria-label="Stop" disabled={locked} onClick={() => send({ type: 'cancel', sessionId })}><StopIcon /></button>
             : <button type="button" className="phone-send" aria-label="Send" disabled={locked || changingModel || desktopOnly} onClick={() => sendText()}><ArrowUpIcon /></button>}

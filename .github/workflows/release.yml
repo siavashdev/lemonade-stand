@@ -13,7 +13,8 @@
 #   ci      → runs the CI workflow against the exact tagged commit.
 #   audit   → scans npm dependencies for known vulnerabilities and blocks the
 #             release on any high/critical advisory (npm audit).
-#   build   → builds and packages installers on Windows, macOS and Linux.
+#   build   → builds and packages installers on Windows (x64, and Arm as a
+#             preview), macOS and Linux.
 #   release → creates (X.Y.0) or updates (patch) the line's GitHub Release: the
 #             body is releases/vX.Y.md, the title is the tag being built, and
 #             every installer is attached. Stable-name installers are replaced,
@@ -144,6 +145,9 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            script: package:win
+          # Windows on Arm (preview): electron-builder builds the runner's arch.
+          - os: windows-11-arm
             script: package:win
           - os: macos-latest
             script: package:mac

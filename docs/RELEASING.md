@@ -172,8 +172,9 @@ Pushing the `v*` tag triggers [`.github/workflows/release.yml`](../.github/workf
    tests are opt-in, not part of this gate.
 3. **audit**: scans npm dependencies with `npm audit` and fails on any
    high/critical advisory.
-4. **build**: packages installers on Windows, macOS, and Linux in parallel, then
-   copies each installer to a stable, architecture-specific download filename.
+4. **build**: packages installers on Windows (x64 and ARM64), macOS and Linux in
+   parallel, then copies each installer to a stable, architecture-specific
+   download filename. Windows ARM64 is a preview.
 5. **release**: for `X.Y.0`, creates the GitHub Release; for a patch, updates the
    line's existing `vX.Y.0` release. Either way the body is `releases/vX.Y.md`,
    the title is the tag being built (so it reads `v0.14.1` after that patch),
@@ -222,6 +223,7 @@ a copy with a stable name:
 | Build | Stable filename |
 | --- | --- |
 | Windows x64 | `Lemonade-Stand-Windows-x64.exe` |
+| Windows ARM64 (preview) | `Lemonade-Stand-Windows-arm64.exe` |
 | macOS Apple Silicon | `Lemonade-Stand-macOS-arm64.dmg` |
 | Linux x64 | `Lemonade-Stand-Linux-x64.AppImage` |
 

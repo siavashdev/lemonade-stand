@@ -2,6 +2,7 @@
 // Keep this file dependency-free so both build targets can import it.
 
 import type { SessionBroadcast, SessionCommand, SessionCommandResult, SessionSnapshot } from './session-protocol'
+import type { ServerInfo, ServerType } from './servers'
 import type { RemoteCommand, RemoteState } from './remote'
 
 export type Role = 'system' | 'user' | 'assistant' | 'tool'
@@ -266,6 +267,8 @@ export interface ContextBreakdown {
 export interface ModelInfo {
   /** Model id, e.g. `Qwen3-1.7B-GGUF`. */
   id: string
+  /** Shorter name to show, when the id is unwieldy (a file path). */
+  name?: string
   /** Modality/type reported by the server: 'llm', 'tts', 'image', etc. */
   type: string
   /** Capability labels from the server, e.g. 'tool-calling', 'reasoning'. */
@@ -280,6 +283,8 @@ export interface ModelInfo {
   loaded: boolean
   /** True when labels indicate tool-calling \u2014 best for the agent loop. */
   agentReady: boolean
+  /** The server doesn't say whether this model can call tools. */
+  toolsUnknown?: boolean
   /** True for Omni models \u2014 highlighted and recommended for agentic use. */
   omni: boolean
   /** For Omni collections: names of the component models bundled together. */
@@ -589,6 +594,8 @@ export type AgentEvent =
       estimatedTokens: number
       contextSize: number
       reserve: number
+      /** Tokens the prompt may take, when that is less than the window minus the reserve. */
+      budget?: number
       overflow: boolean
     }
   // The main process summarized older messages to stay within the context
@@ -776,21 +783,25 @@ export interface RendererApi {
   /** App version for the brand tooltip: the semantic version (e.g. 'v0.0.1')
    * in a packaged/installed build, or 'dev' in a local development run. */
   getAppVersion(): Promise<string>
-  /** Ping the Lemonade server; true when it's reachable and healthy. */
+  /** Ping the model server; true when it's reachable and healthy. */
   checkHealth(): Promise<boolean>
+  /** What kind of server this is and what it allows. */
+  getServerInfo(): Promise<ServerInfo>
   /** Which loaded models the server currently reports as busy or streaming. */
   getServerActivity(): Promise<ServerActivity>
   /** Force stop: abort every inference request the app has open (agent turn,
    * pours, transcription, summaries), then report what the server still runs. */
   forceStop(): Promise<ForceStopResult>
-  /** The Lemonade server connection (base URL + API key) the app targets. */
-  getConnection(): Promise<{ baseUrl: string; apiKey: string }>
-  /** Repoint the app at a different Lemonade server, persist it, and re-probe.
-   * Resolves with the saved connection plus its `online` health result. */
+  /** The server connection (address, API key, server type) the app targets. */
+  getConnection(): Promise<{ baseUrl: string; apiKey: string; serverType: ServerType }>
+  /** Repoint the app at a different server, persist it, and re-probe.
+   * Resolves with the saved connection plus its `online` health result.
+   * Throws, changing nothing, for an address the app won't use. */
   setConnection(opts: {
     baseUrl: string
     apiKey: string
-  }): Promise<{ baseUrl: string; apiKey: string; online: boolean }>
+    serverType: ServerType
+  }): Promise<{ baseUrl: string; apiKey: string; serverType: ServerType; online: boolean }>
   /** Effective context-window budget for the current chat model. */
   getContextInfo(): Promise<ContextInfo>
   /** Per-category breakdown of how the given conversation fills the context

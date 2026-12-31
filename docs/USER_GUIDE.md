@@ -87,6 +87,50 @@ copy‑paste example prompts you can use to test each one.
 
 ---
 
+## Model servers
+
+Lemonade Stand works best with
+[Lemonade](https://github.com/lemonade-sdk/lemonade). It also works with Ollama
+and with other servers that offer an OpenAI-compatible API, such as llama.cpp
+(`llama-server`). LM Studio, vLLM and others connect the same way but have not
+been tested yet.
+
+Click the server status in the status bar to set the address, the API key if your
+server asks for one, and the **Server type**. **Auto** (the default) recognises
+Lemonade and Ollama, and treats any other server that lists its models as
+OpenAI-compatible.
+
+| | Lemonade | Ollama | Other OpenAI-compatible |
+|---|---|---|---|
+| Usual address | `http://localhost:13305/api/v1` | `http://localhost:11434/v1` | the server's `/v1` address (llama.cpp: `http://localhost:8080/v1`) |
+| Context size | set from the app | set on the server | read from the server; if it doesn't say, you enter it |
+| Models | load, unload, download, delete | load, unload | select |
+| Monitoring, server logs, spoken replies, mic, Omni, the Lemonade tool server | Yes | No | No |
+
+The app remembers the chat model you pick for each kind of server.
+
+**Local and private addresses only.** Apart from Lemonade, the app only uses a
+server on this computer or your private network (including Tailscale), so your
+chats aren't sent to a cloud service.
+
+**Context size.** The tool descriptions and results go to the model with every
+request, so agent work needs room. Use **16,384 tokens or more**; the app warns
+you below that.
+
+- **Ollama** often defaults to 4,096 tokens, which is too small for agent work.
+  Raise the context length in Ollama's settings, or start it with
+  `OLLAMA_CONTEXT_LENGTH=16384` or more. Ollama drops old messages without
+  saying so when a request is too long, so the app keeps some headroom.
+- **llama.cpp** reports its size to the app. Set it with `--ctx-size` when you
+  start the server. For pictures, start it with the model's `--mmproj` file.
+- If another OpenAI-compatible server doesn't report a size, the app assumes
+  8,192 until you set the real one with the context button in the status bar.
+
+Tool use also depends on the model and how the server is set up. vLLM, for
+example, needs `--enable-auto-tool-choice` and `--tool-call-parser`.
+
+---
+
 ## Agent modes
 
 Each chat has its own mode, picked with the button above the message box. The mode
@@ -138,7 +182,7 @@ this app's privileges.
 Your local `lemond`'s own tools, exposed as agent tools: chat, "omni"
 multimodal, image generation, audio transcription, and model listing. No install
 needed , just point the entry's `url` at your server's `/mcp` endpoint and enable
-it.
+it. The app connects it only when the server is Lemonade.
 
 **Tools:** `lemonade_list_models`, `lemonade_chat`, `lemonade_omni`,
 `lemonade_generate_image`, `lemonade_transcribe_audio`
@@ -399,7 +443,7 @@ has to stop, it says so in a line under its last message, and for most of these 
 | *Stopped because the model kept repeating itself* | The model's reply looped. | Try again, or turn **Thinking** off. |
 | *The reply was cut off at the output limit* | A reply needed more room than the **reply length cap** (the button in the status bar) allows, even after the agent raised it. | Raise the cap, or ask for the work in smaller pieces. |
 | *Stopped because the model kept returning empty replies* | The model answered with nothing, several times. | Try again, or load another model. |
-| *Stopped because the request did not fit the model's context window* | The conversation and the tool list are larger than the window, even after trimming. | Raise the context size from the status bar, turn off some tools, or start a new session (no **Continue** here). |
+| *Stopped because the request did not fit the model's context window* | The conversation and the tool list are larger than the window, even after trimming. | Raise the context size (on Lemonade from the status bar, otherwise [on the server](#model-servers)), turn off some tools, or start a new session (no **Continue** here). |
 | *Paused after replying to you* | [Check in](#agent-modes): you sent a message while it worked, and work is left. | Click **Continue**, or say what you want instead. |
 
 **Continue** sends "Continue where you left off." in the same conversation. The agent
@@ -492,8 +536,8 @@ Pitchers.
 Tap the model name above the message box (or **Status → Model**) to see downloaded models,
 switch to one or unload it. It asks first, because the computer uses the same model. Changes
 wait while a chat or Pitcher is running, and messages can't be sent until a load finishes.
-The same screen downloads models to the computer (sizes shown first), with progress, pause,
-resume and cancel; downloads carry on if you close the phone app.
+The same screen downloads models to the computer on Lemonade (sizes shown first), with
+progress, pause, resume and cancel; downloads carry on if you close the phone app.
 
 Whole-server grants, secret-file approvals, **Allow all**, Pantry changes, deleting models
 and deleting chats stay on the computer. A phone can deny a computer-only request so it
@@ -597,10 +641,13 @@ folder next to your settings, one folder per recipe.
 
 ## Troubleshooting
 
-- **"Server offline" in the status bar.** Lemonade Stand needs a Lemonade Server
-  to talk to. Click **Server offline** and use **Download Lemonade Server** if you
-  don't have it yet. Install and start it, and the status turns online by itself.
-  If it runs at another address or needs an API key, enter those in the same popup.
+- **"Server offline" in the status bar.** Lemonade Stand needs a
+  [model server](#model-servers) to talk to. Click **Server offline** to check the
+  address, server type and API key. If you don't have a server yet, use
+  **Download Lemonade Server** there, install and start it, and the status turns
+  online by itself.
+- **"… is a public address."** Apart from Lemonade, only servers on this computer
+  or your private network are used. See [Model servers](#model-servers).
 - **History shows “Backup copy” or “Unreadable conversation”.** If the main
   file can't be read, History opens the previous saved copy when available.
   If neither copy can be opened, the entry stays listed and shows the filename
@@ -618,7 +665,7 @@ folder next to your settings, one folder per recipe.
 - **"The system prompt and tool definitions take about N% of the context window."** The
   tools the agent can use are described to the model on every request, and with a small
   context window they leave little room for the conversation, so long tasks fold or stop
-  early. Raise the context size from the status bar, or turn off tool servers you don't
+  early. Raise the context size (see [Model servers](#model-servers)), or turn off tool servers you don't
   need in the Pantry. The agent shows this once when more than 40% of the window is taken.
 - **"I don't have that tool."** The server isn't enabled, or the app wasn't
   restarted after enabling it. Check `config/servers.json` and restart.
@@ -636,11 +683,11 @@ folder next to your settings, one folder per recipe.
   status bar shows the progress, and you can try again when it finishes.
 - **"This request needs about N tokens but the model is running with only a
   4,096-token context."** The server loaded the model with a small context
-  window. Raise it from the context button in the status bar, or start a new
-  session.
+  window. Raise it from the context button in the status bar (Lemonade) or on the
+  server (see [Model servers](#model-servers)), or start a new session.
 - **Stuck server after stopping.** The server is still generating even though the
   task was stopped. Click **Server online** in the status
-  bar: it shows whether the server is generating, and **Stop inference** aborts
+  bar: Lemonade shows whether it is generating, and **Stop inference** aborts
   every request the app has open. If the server still reports busy, another
   client is driving it; unload the model from **Models** (the **Unload** button
   works on the active model too, and it reloads on the next request).
@@ -656,7 +703,7 @@ folder next to your settings, one folder per recipe.
 Click the hamburger button (☰) next to **Lemonade Stand** in the top bar:
 
 - **Lemonade Server logs** is the Lemonade server's own live log: model loads,
-  downloads, and any error it hit while answering.
+  downloads, and any error it hit while answering. It is shown with Lemonade only.
 - **Lemonade Stand logs** is what this app has been doing: tool connections,
   agent errors, and the window's console.
 
@@ -677,6 +724,8 @@ between launches. It is highlighted while thinking is on.
 It only affects models that support switching thinking off; others ignore it.
 
 ### Watching resource usage and inference speed
+
+Monitoring is available with Lemonade only.
 
 The **Monitoring pill** at the left of the status bar always shows the model's
 state at a glance: a dot that pulses green while it's working (grey when idle),

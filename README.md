@@ -18,27 +18,30 @@
   </a>
 </p>
 
-A desktop **MCP client / agent host** that drives local models served by
-[Lemonade](https://github.com/lemonade-sdk/lemonade) (`lemond`). Lemonade Stand
-is an independent project, not affiliated with or endorsed by the Lemonade
-project.
+A desktop **MCP client / agent host** for local models. Best with
+[Lemonade](https://github.com/lemonade-sdk/lemonade) (`lemond`), works with
+Ollama and other OpenAI-compatible servers. Lemonade Stand is an independent
+project, not affiliated with or endorsed by the Lemonade project.
 
 - **Main process (Node)**: runs the agent tool-calling loop, connects to MCP
-  servers (stdio + Streamable HTTP), and talks to `lemond`.
+  servers (stdio + Streamable HTTP), and talks to your model server.
 - **Renderer (React)**: a chat UI that streams the agent's thinking and tool
   activity.
 - **Phone access**: an opt-in, encrypted local-network web app for iPhone and
   Android. It uses the same chats and agent as the desktop; see the
   [user guide](docs/USER_GUIDE.md#phone-access).
-- **`lemond` is a runtime dependency**: can be download and installed from [Lemonade](https://github.com/lemonade-sdk/lemonade) repository
-  or pulled and run as a container .
+- **A model server is a runtime dependency**: [Lemonade](https://github.com/lemonade-sdk/lemonade)
+  (installed from its repository, or run as a container), Ollama, or another
+  OpenAI-compatible server such as llama.cpp. Model downloads, Monitoring,
+  speech and Omni need Lemonade; see
+  [Model servers](docs/USER_GUIDE.md#model-servers).
 
 ## Architecture
 
-The agent uses HTTP API and  **lemond's own `/mcp` gateway** as another MCP
-server (see `config/servers.json`), so Lemonade's `lemonade_chat` /
-`lemonade_omni` / image / transcription tools show up alongside third-party
-tools.
+The agent uses the server's HTTP API. With Lemonade it can also use **lemond's
+own `/mcp` gateway** as another MCP server (see `config/servers.json`), so
+Lemonade's `lemonade_chat` / `lemonade_omni` / image / transcription tools show
+up alongside third-party tools.
 
 The built-in **Word & Excel** tool uses
 [OfficeCLI](https://github.com/iOfficeAI/OfficeCLI) (Apache-2.0), bundled in the
@@ -53,17 +56,22 @@ https://siavashdev.github.io/lemonade-stand
 | Platform | CPU architecture | Installer |
 | --- | --- | --- |
 | Windows | x64 (Intel / AMD) | [EXE setup](https://github.com/siavashdev/lemonade-stand/releases/latest/download/Lemonade-Stand-Windows-x64.exe) |
+| Windows (preview) | ARM64 (Snapdragon, RTX Spark) | [EXE setup](https://github.com/siavashdev/lemonade-stand/releases/latest/download/Lemonade-Stand-Windows-arm64.exe) |
 | macOS | ARM64 (Apple Silicon) | [DMG](https://github.com/siavashdev/lemonade-stand/releases/latest/download/Lemonade-Stand-macOS-arm64.dmg) |
 | Linux | x64 (Intel / AMD) | [AppImage](https://github.com/siavashdev/lemonade-stand/releases/latest/download/Lemonade-Stand-Linux-x64.AppImage) |
 
-Lemonade Stand is a client: it needs a running local or remote `lemond` server.
-GPU / NPU support depends on that server, not on the client installer; see
-[Lemonade's supported platforms](https://github.com/lemonade-sdk/lemonade#supported-platforms).
+The Windows ARM64 build is a preview: it has not been tried on Arm hardware.
+
+Lemonade Stand is a client: it needs a running model server on this computer or
+your network. GPU / NPU support depends on that server, not on the client
+installer; for Lemonade see
+[its supported platforms](https://github.com/lemonade-sdk/lemonade#supported-platforms).
 
 ## Prerequisites
 
 - Node.js 22.12+ (development only; tested on 22.23 and 24).
-- A running `lemond` server. Note its base URL and port.
+- A running model server (`lemond`, Ollama or another OpenAI-compatible
+  server). Note its base URL and port.
 
 ## Quick Run
 Use a download button above, or head to the
@@ -84,11 +92,11 @@ Copy-Item .env.example .env
 If you switch Node versions (for example via `nvm`), run `npm install` again in
 this repo so native/binary dependencies are refreshed for the active runtime.
 
-Edit `.env` so `LEMONADE_BASE_URL` matches your server (include the `/api/v1`
-suffix), set `LEMONADE_MODEL` to a model your server can serve, and set
-`LEMONADE_API_KEY` only if you launched `lemond` with one.
+Edit `.env` so `LEMONADE_BASE_URL` matches your server (for Lemonade, include
+the `/api/v1` suffix), set `LEMONADE_MODEL` to a model your Lemonade server can
+serve, and set `LEMONADE_API_KEY` only if your server asks for a key.
 
-You can also change the base URL and API key
+You can also change the server type, base URL and API key
 at any time from inside the app by clicking the **server-status** pill in the
 top bar.
 

@@ -5,7 +5,10 @@ import type { DownloadJob } from '@shared/types'
 import { ChevronRightIcon } from '../renderer/icons'
 import { groupModels } from '../renderer/model-list'
 
-export const modelName = (id: string): string => id.replace(/-GGUF$/i, '')
+/** Some servers name a model by its file path. */
+export const fileName = (id: string): string => (/\.gguf$/i.test(id) ? id.replace(/^.*[\\/]/, '') : id)
+
+export const modelName = (id: string): string => fileName(id).replace(/-GGUF$/i, '')
 
 /** How many downloadable models show before "Show all"; the catalogue is long. */
 const FIRST = 8
@@ -27,15 +30,18 @@ export function ModelsView({ data, locked, onBack, onChange }: {
   const found = [...rest.llms, ...rest.others].filter((m) => m.id.toLowerCase().includes(wanted))
   const offered = wanted || all ? found : found.slice(0, FIRST)
   const disabled = locked || !!data?.busy || !!data?.changing
+  // Downloading is Lemonade's, and only it and Ollama can free a model.
+  const kind = data?.server ?? 'lemonade'
+  const lemonade = kind === 'lemonade'
 
   const details = (m: Model): string =>
-    [m.sizeGb ? `${m.sizeGb.toFixed(1)} GB` : '', m.type === 'llm' ? (m.agentReady ? '' : 'no tool use') : m.type].filter(Boolean).join(' · ')
+    [m.sizeGb ? `${m.sizeGb.toFixed(1)} GB` : '', m.type === 'llm' ? (m.toolsUnknown ? 'tool use unknown' : m.agentReady ? '' : 'no tool use') : m.type].filter(Boolean).join(' · ')
 
   const row = (m: Model): JSX.Element => <div key={m.id} className="help-row phone-model">
     <span>{modelName(m.id)}{m.active && <b className={`phone-tag ${m.loaded ? 'on' : ''}`}>{m.loaded ? 'In use' : 'Selected'}</b>}<small>{details(m)}</small></span>
     <span className="phone-model-actions">
       {m.type === 'llm' && !(m.active && m.loaded) && <button type="button" className="help-btn primary" disabled={disabled} aria-label={`Use ${modelName(m.id)}`} onClick={() => onChange('load', m.id, `Switch to ${modelName(m.id)}? This also changes the model on the computer.`)}>Use</button>}
-      {m.loaded && <button type="button" className="help-btn" disabled={disabled} aria-label={`Unload ${modelName(m.id)}`} onClick={() => onChange('unload', m.id, `Unload ${modelName(m.id)}? It stays on the computer and loads again when needed.`)}>Unload</button>}
+      {m.loaded && kind !== 'openai' && <button type="button" className="help-btn" disabled={disabled} aria-label={`Unload ${modelName(m.id)}`} onClick={() => onChange('unload', m.id, `Unload ${modelName(m.id)}? It stays on the computer and loads again when needed.`)}>Unload</button>}
     </span>
   </div>
 
@@ -69,8 +75,8 @@ export function ModelsView({ data, locked, onBack, onChange }: {
     {data?.error && <p className="phone-error" role="alert">{data.error}</p>}
     {jobs.length > 0 && <><h3 className="pantry-section">Downloads</h3><div className="help-card">{jobs.map(download)}</div></>}
     {loaded.length > 0 && <><h3 className="pantry-section">In memory</h3><div className="help-card">{loaded.map(row)}</div></>}
-    {llms.length > 0 && <><h3 className="pantry-section">Downloaded</h3><div className="help-card">{llms.map(row)}</div></>}
-    {data && !models.length && <p className="phone-muted">No models found. Check that Lemonade is running on the computer.</p>}
+    {llms.length > 0 && <><h3 className="pantry-section">{lemonade ? 'Downloaded' : 'Models'}</h3><div className="help-card">{llms.map(row)}</div></>}
+    {data && !models.length && <p className="phone-muted">No models found. Check that {lemonade ? 'Lemonade' : kind === 'ollama' ? 'Ollama' : 'the model server'} is running on the computer.</p>}
     {(rest.llms.length > 0 || rest.others.length > 0) && <>
       <h3 className="pantry-section">Download more</h3>
       <input className="phone-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search models…" aria-label="Search models" />
@@ -84,7 +90,7 @@ export function ModelsView({ data, locked, onBack, onChange }: {
       </div>}
       {offered.length < found.length && <button type="button" className="help-btn" onClick={() => setAll(true)}>Show all {found.length}</button>}
     </>}
-    {data && <p className="phone-muted phone-draft-note">Delete models on the computer.</p>}
+    {data && lemonade && <p className="phone-muted phone-draft-note">Delete models on the computer.</p>}
   </section>
 }
 

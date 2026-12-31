@@ -1,7 +1,10 @@
+import type { ServerKind } from '@shared/servers'
 import type { DownloadJob, ModelInfo } from '@shared/types'
 import type { DownloadAction, ModelAction, RemoteModels } from '@shared/remote'
 
 interface Dependencies {
+  /** The kind of model server in use; absent means Lemonade. */
+  server?(): ServerKind
   list(): Promise<ModelInfo[]>
   load(id: string): Promise<{ ok: boolean; error?: string }>
   unload(id: string): Promise<{ ok: boolean; error?: string }>
@@ -44,6 +47,7 @@ export class ModelControl {
   async state(): Promise<RemoteModels> {
     const [list, downloads] = await Promise.all([this.deps.list(), this.deps.downloads()])
     return {
+      server: this.deps.server?.(),
       models: list.map(({ systemPrompt: _systemPrompt, components: _components, ...model }) => model),
       downloads: downloads.filter(unfinished),
       busy: this.deps.working(),

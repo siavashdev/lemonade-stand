@@ -1,3 +1,4 @@
+import type { ServerKind } from './servers'
 import type { SessionCommand } from './session-protocol'
 import type { DownloadJob, ModelInfo, Pitcher } from './types'
 
@@ -55,6 +56,8 @@ export interface RemoteStatus {
   paired: boolean
   hostname?: string
   online?: boolean
+  /** The kind of model server; absent means Lemonade. */
+  server?: ServerKind
   model?: string
   contextSize?: number
   tokensPerSecond?: number | null
@@ -74,6 +77,8 @@ export type ModelAction = 'load' | 'unload'
 export type DownloadAction = 'download' | 'pause' | 'cancel'
 
 export interface RemoteModels {
+  /** The kind of model server; absent means Lemonade. */
+  server?: ServerKind
   /** The server's whole catalogue; deleting stays on the computer. */
   models: Omit<ModelInfo, 'systemPrompt' | 'components'>[]
   /** Downloads under way, paused or failed. */

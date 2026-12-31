@@ -175,6 +175,7 @@ that's installed too.
 | [`test/run-deadline.test.ts`](../test/run-deadline.test.ts) | Core | The deadline of an unattended run (`src/main/agent/deadline.ts`) with fake timers: idle time, signs of life, a model call in flight, the ceiling shared by retries, and the `RunHooks` an agent run reports. |
 | [`test/tool-args.test.ts`](../test/tool-args.test.ts) | Core | Tool-argument repair against a tool's JSON schema (`src/main/agent/tool-args.ts`): type coercion, nested and union schemas, calls that can't be repaired, and matching a misspelled tool name to the real one. |
 | [`test/repetition.test.ts`](../test/repetition.test.ts) | Core | The repetition detector and the `RepetitionError` / `StallError` types behind the stream watchdog (`src/main/lemonade/repetition.ts`, `errors.ts`). |
+| [`test/servers.test.ts`](../test/servers.test.ts) | Core | Servers other than Lemonade (`src/main/servers/`): telling servers apart, the private-address rule, and the real `LemonadeClient` against fake llama.cpp and Ollama servers (model list, context size, a tool-call turn, overflow recovery, thinking switch, load and unload). |
 | [`test/mcp-calls.test.ts`](../test/mcp-calls.test.ts) | Core | `McpManager` tool lookup and `callTool` (`src/main/mcp/manager.ts`): the abort signal, the timeout setting and the "outcome is unknown" message. |
 | [`test/history-store.test.ts`](../test/history-store.test.ts) | Core | The saved-conversation list's message count (`src/main/history/store.ts`). |
 | [`test/whats-new.test.ts`](../test/whats-new.test.ts) | Core | When the What's new pop-up shows (`src/renderer/whats-new.ts`): on a first launch and after a visible change, not after comment or whitespace edits. |
@@ -191,6 +192,9 @@ request to `main`:
 
 - **`test`**: type-check + core tests. This is the job to make a **required
   status check** in branch protection so merges are gated on green tests.
+- **`test-documents`**: the Documents tests on Windows (x64 and Arm) and macOS.
+- **`package-windows-arm`**: on pull requests, builds the Windows Arm installer
+  (preview) and keeps it as a downloadable artifact.
 - **`test-optional`**: installs `uv` and runs the optional suite. It's marked
   `continue-on-error`, so a flaky download or upstream change never blocks a
   merge; review its result but don't gate on it.

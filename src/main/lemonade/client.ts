@@ -10,6 +10,12 @@ import type {
   ModelInfo,
   ServerActivity
 } from '@shared/types'
+import { SERVER_NAMES, type ServerInfo, type ServerKind, type ServerType } from '@shared/servers'
+import { addressScope, blockedAddressMessage, type AddressScope } from '../servers/address'
+import { baseUrlFor, detectServer, type Detected } from '../servers/detect'
+import { ollamaAdapter } from '../servers/ollama'
+import { openAiAdapter } from '../servers/openai'
+import type { ContextWindow, ServerAdapter, ServerModel } from '../servers/types'
 import {
   collectionStatus,
   describeCollectionNotReady,
@@ -74,6 +80,15 @@ const DEFAULT_CONTEXT_SIZE = 4096
 // staying memory-frugal. Every LLM this server ships supports far more.
 export const DEFAULT_LOAD_CONTEXT = 8192
 
+// Window assumed for a server that doesn't report one. Ollama's own default is
+// 4096; other servers are usually started with more.
+const DEFAULT_OPENAI_CONTEXT = 8192
+// How long a window read from a server other than Lemonade is trusted.
+const SERVER_CONTEXT_TTL_MS = 30_000
+// Ollama cuts an over-long conversation short without saying so, and the token
+// estimate is rough, so part of its window is left unused.
+const OLLAMA_WINDOW_SHARE = 0.9
+
 // How long a "this Omni collection is fully downloaded" check stays trusted
 // before chat() asks the server again.
 const COLLECTION_READY_TTL_MS = 30_000
@@ -130,6 +145,44 @@ export interface ContextBudget {
   /** true when the estimate is close to the budget but not yet over it. */
   warn: boolean
   source: ContextInfo['source']
+}
+
+/** What to leave out of a second try at a request a server refused. */
+interface Without {
+  images?: boolean
+  thinkingSwitch?: boolean
+}
+
+interface ServerContext {
+  model: string
+  size: number
+  source: ContextInfo['source']
+  max?: number
+  /** The server said so, as opposed to a saved or assumed size. */
+  reported: boolean
+  at: number
+}
+
+function toModelInfo(model: ServerModel, active: string): ModelInfo {
+  const labels = [
+    ...(model.tools ? ['tool-calling'] : []),
+    ...(model.vision ? ['vision'] : []),
+    ...(model.thinking ? ['reasoning'] : [])
+  ]
+  return {
+    id: model.id,
+    name: model.name,
+    type: model.chat ? 'llm' : 'other',
+    labels,
+    maxContextWindow: model.maxContextWindow,
+    sizeGb: model.sizeGb,
+    downloaded: true,
+    loaded: model.loaded ?? model.id === active,
+    agentReady: model.chat && model.tools !== false,
+    toolsUnknown: model.chat && model.tools === undefined,
+    omni: false,
+    active: model.id === active
+  }
 }
 
 // Whether any message carries an inline image part (multimodal content array).
@@ -235,6 +288,27 @@ export class LemonadeClient {
   private readonly liveStreams = new Set<AbortController>()
   // Seconds without any output before a chat request is abandoned (0 = never).
   private stallSeconds = DEFAULT_STALL_SECONDS
+  // Which kind of server this is. Lemonade unless another kind is recognised;
+  // `adapter` is set exactly when it is something else.
+  private serverType: ServerType = 'lemonade'
+  private kind: ServerKind = 'lemonade'
+  private adapter: ServerAdapter | null = null
+  // The address as given. Requests go to `baseURL`, which may differ.
+  private address: string
+  private settled = true
+  private settling: Promise<void> | null = null
+  private generation = 0
+  // Why a server that isn't Lemonade is not being used.
+  private blocked: string | null = null
+  // Whether the server at this address has ever been identified.
+  private identified = false
+  // The chat model last used with each kind of server.
+  private models: Partial<Record<ServerKind, string>> = {}
+  private modelChecked = false
+  private serverContext?: ServerContext
+  private manualContext?: number
+  // Models whose server refused the request to turn thinking off.
+  private readonly noThinkingSwitch = new Set<string>()
 
   constructor(
     baseURL: string,
@@ -253,6 +327,7 @@ export class LemonadeClient {
     })
     this.model = model
     this.baseURL = baseURL
+    this.address = baseURL
     this.apiKey = apiKey
     this.contextOverride = contextOverride && contextOverride > 0 ? contextOverride : undefined
     this.preferredContextSize = this.contextOverride
@@ -313,31 +388,161 @@ export class LemonadeClient {
     return this.model
   }
 
-  /** The Lemonade server this client currently targets (base URL + API key),
+  /** The server this client targets (the URL requests go to, and the API key),
    * surfaced so the UI can show and edit the active connection. */
   get connection(): { baseUrl: string; apiKey: string } {
     return { baseUrl: this.baseURL, apiKey: this.apiKey }
   }
 
+  /** The address and server type as they were chosen. */
+  get configured(): { address: string; serverType: ServerType; manualContextSize?: number } {
+    return {
+      address: this.address,
+      serverType: this.serverType,
+      manualContextSize: this.manualContext
+    }
+  }
+
+  /** The kind of server last recognised, without asking it. */
+  get serverKind(): ServerKind {
+    return this.kind
+  }
+
+  /** What kind of server this is, asking it first if that isn't settled. */
+  async serverInfo(): Promise<ServerInfo> {
+    await this.ensureServer()
+    // Whether the size can be edited depends on whether the server reports one.
+    if (this.adapter && !this.blocked) await this.readServerContext()
+    return {
+      kind: this.kind,
+      contextEditable:
+        !this.adapter || (this.kind === 'openai' && !this.serverContext?.reported),
+      ...(this.blocked ? { blocked: this.blocked } : {})
+    }
+  }
+
+  /** The chat model of each kind of server, in the shape settings.json keeps it. */
+  get modelSettings(): {
+    model: string
+    serverModels: Partial<Record<'ollama' | 'openai', string>>
+  } {
+    const { lemonade = '', ...others } = { ...this.models, [this.kind]: this.model }
+    return { model: lemonade, serverModels: others }
+  }
+
+  restoreServerModels(saved: Partial<Record<'ollama' | 'openai', string>> = {}): void {
+    this.models = { ...saved, ...this.models }
+  }
+
+  /** The context size the user gave for a server that doesn't report one. */
+  setManualContextSize(size: number | undefined): void {
+    this.manualContext = size && size > 0 ? Math.floor(size) : undefined
+    this.serverContext = undefined
+  }
+
   /**
-   * Repoint this client at a different Lemonade server. Recreates the OpenAI
-   * client with the new base URL / key and clears every server-derived cache so
-   * nothing from the old server leaks across (context sizes, resolved TTS and
-   * transcription model ids, Omni collection state). Callers persist the choice
-   * and re-probe health.
+   * Repoint this client at a different server. Recreates the OpenAI client with
+   * the new base URL / key and clears every server-derived cache so nothing from
+   * the old server leaks across (context sizes, resolved TTS and transcription
+   * model ids, Omni collection state). Callers persist the choice and re-probe
+   * health.
    */
-  setConnection(baseURL: string, apiKey: string): void {
+  setConnection(address: string, apiKey: string, serverType: ServerType = this.serverType): void {
     this.activeLoad?.abort()
     this.activeLoad = null
-    this.baseURL = baseURL
+    this.generation++
+    if (address !== this.address) this.manualContext = undefined
+    this.address = address
     this.apiKey = apiKey
-    this.client = new OpenAI({ baseURL, apiKey: apiKey || 'lemonade' })
+    this.serverType = serverType
+    this.settled = serverType === 'lemonade'
+    this.settling = null
+    this.blocked = null
+    this.identified = false
+    this.useKind('lemonade')
+    this.clearServerState()
+    this.useBaseUrl(serverType === 'auto' ? baseUrlFor('lemonade', address) : baseUrlFor(serverType, address))
+  }
+
+  private clearServerState(): void {
     this.cachedServerContext = undefined
     this.cachedMaxContext = undefined
+    this.serverContext = undefined
+    this.modelChecked = false
+    this.noThinkingSwitch.clear()
     this.resolvedAudioModels.clear()
     this.collectionKinds.clear()
     this.collectionReadyAt.clear()
     this.visionCapable.clear()
+  }
+
+  private useKind(kind: ServerKind): void {
+    if (kind === this.kind) return
+    this.models[this.kind] = this.model
+    this.kind = kind
+    this.model = this.models[kind] ?? ''
+    this.clearServerState()
+  }
+
+  private useBaseUrl(baseUrl: string): void {
+    this.baseURL = baseUrl
+    this.client = new OpenAI({ baseURL: baseUrl, apiKey: this.apiKey || 'lemonade' })
+    const connection = { baseUrl, headers: this.authHeaders() }
+    this.adapter =
+      this.kind === 'ollama'
+        ? ollamaAdapter(connection)
+        : this.kind === 'openai'
+          ? openAiAdapter(connection)
+          : null
+  }
+
+  /** Settle which kind of server this is. Every request path waits for it. */
+  private ensureServer(): Promise<void> {
+    if (this.settled) return Promise.resolve()
+    if (!this.settling) {
+      const run: Promise<void> = this.settleServer().finally(() => {
+        if (this.settling === run) this.settling = null
+      })
+      this.settling = run
+    }
+    return this.settling
+  }
+
+  private async settleServer(): Promise<void> {
+    const { generation, address, serverType } = this
+    const found: Detected | null =
+      serverType === 'auto'
+        ? await detectServer(address, this.authHeaders())
+        : { kind: serverType, baseUrl: baseUrlFor(serverType, address) }
+    const scope: AddressScope =
+      found?.kind === 'lemonade' ? 'private' : await addressScope(address)
+    if (generation !== this.generation) return
+    if (!found) {
+      // Not identified: carry on with what was last known, and look again next time.
+      if (!this.identified) {
+        this.blocked =
+          scope === 'public'
+            ? `Couldn't confirm that ${address} is a Lemonade server, and only Lemonade is used ` +
+              "at public addresses. Check that it's running, or choose the server type Lemonade."
+            : null
+      }
+      return
+    }
+    this.identified = true
+    if (found.kind !== this.kind || found.baseUrl !== this.baseURL) {
+      this.useKind(found.kind)
+      this.useBaseUrl(found.baseUrl)
+      console.info(`[server] ${SERVER_NAMES[found.kind]} at ${found.baseUrl}`)
+    }
+    this.blocked =
+      found.kind !== 'lemonade' && scope !== 'private' ? blockedAddressMessage(address, scope) : null
+    // A name that couldn't be looked up is tried again.
+    this.settled = found.kind === 'lemonade' || scope !== 'unknown'
+    if (this.blocked) console.warn(`[server] ${this.blocked}`)
+  }
+
+  private assertAllowed(): void {
+    if (this.blocked) throw new Error(this.blocked)
   }
 
   /**
@@ -351,26 +556,32 @@ export class LemonadeClient {
   }
 
   /**
-   * Probe the running lemond via its OpenAI-compatible `/health` endpoint.
+   * Probe the server: Lemonade's `/health`, or the model list of any other kind.
    * Returns true only on a 2xx response within the timeout; any network error
    * (server not running) or non-2xx status resolves to false rather than
    * throwing, so callers can render a simple online/offline indicator.
    */
   async health(timeoutMs = 3000): Promise<boolean> {
+    await this.ensureServer()
+    if (this.blocked) return false
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
+    let online = false
     try {
-      const response = await fetch(`${this.baseURL}/health`, {
+      const response = await fetch(`${this.baseURL}${this.adapter ? '/models' : '/health'}`, {
         method: 'GET',
         headers: this.authHeaders(),
         signal: controller.signal
       })
-      return response.ok
+      online = response.ok
     } catch {
-      return false
+      // Not running.
     } finally {
       clearTimeout(timer)
     }
+    // Something else may be at this address when it comes back.
+    if (!online && this.serverType === 'auto') this.settled = false
+    return online
   }
 
   /**
@@ -380,6 +591,7 @@ export class LemonadeClient {
    * which can be smaller than the model's advertised `max_context_window`.
    */
   private async fetchModelHealth(timeoutMs = 3000): Promise<HealthModel | null> {
+    if (this.blocked) return null
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
@@ -416,8 +628,14 @@ export class LemonadeClient {
    *   2. otherwise the loaded model's runtime `ctx_size` from /health;
    *   3. otherwise a conservative built-in fallback.
    * A successful server lookup is cached until the context is changed.
+   * Other servers are asked their own way, and the override doesn't apply.
    */
   async resolveContextSize(): Promise<{ size: number; source: ContextInfo['source'] }> {
+    await this.ensureServer()
+    if (this.adapter) {
+      const { size, source } = await this.readServerContext()
+      return { size, source }
+    }
     if (this.contextOverride) return { size: this.contextOverride, source: 'override' }
     if (this.cachedServerContext) return { size: this.cachedServerContext, source: 'server' }
 
@@ -434,11 +652,75 @@ export class LemonadeClient {
   }
 
   /**
+   * The window of a server other than Lemonade: what it reports, else the size
+   * the user gave (OpenAI-compatible servers), else an assumed one. `load` lets
+   * the model be loaded to find out.
+   */
+  private async readServerContext(load = false): Promise<ServerContext> {
+    const cached = this.serverContext
+    if (
+      cached &&
+      cached.model === this.model &&
+      Date.now() - cached.at < SERVER_CONTEXT_TTL_MS &&
+      (cached.reported || !load)
+    ) {
+      return cached
+    }
+    const adapter = this.blocked ? null : this.adapter
+    let window: ContextWindow = {}
+    if (adapter) {
+      // The server may be serving something else since the last look.
+      this.modelChecked = false
+      await this.checkModel()
+      if (this.model) window = await adapter.contextWindow(this.model, load)
+    }
+    const known = cached?.model === this.model ? cached : undefined
+    const size = window.size ?? (known?.reported ? known.size : undefined)
+    const manual = this.kind === 'openai' ? this.manualContext : undefined
+    this.serverContext = {
+      model: this.model,
+      size: size ?? manual ?? (this.kind === 'ollama' ? DEFAULT_CONTEXT_SIZE : DEFAULT_OPENAI_CONTEXT),
+      source: size ? 'server' : manual ? 'override' : 'default',
+      max: window.max ?? known?.max,
+      reported: Boolean(size),
+      at: Date.now()
+    }
+    return this.serverContext
+  }
+
+  /** Settle on a chat model the server actually has. */
+  private async checkModel(): Promise<void> {
+    if (!this.adapter || this.blocked || this.modelChecked) return
+    const models = await this.adapter.listModels()
+    if (models) this.chooseModel(models)
+  }
+
+  /** The saved model if the server has it, else one it does have. */
+  private chooseModel(models: ServerModel[]): void {
+    for (const m of models) {
+      if (m.vision !== undefined) this.visionCapable.set(m.id, m.vision)
+    }
+    this.modelChecked = true
+    if (models.some((m) => m.id === this.model)) return
+    const pick = models.find((m) => m.chat && m.tools) ?? models.find((m) => m.chat)
+    if (pick) this.model = pick.id
+  }
+
+  /**
    * List the models the server knows about, merged with which one is currently
    * loaded (from /health). A model is flagged `agentReady` when its labels
    * advertise tool-calling , the capability the agent loop depends on.
    */
   async listModels(): Promise<ModelInfo[]> {
+    await this.ensureServer()
+    if (this.blocked) return []
+    if (this.adapter) {
+      const models = await this.adapter.listModels()
+      if (!models) return []
+      this.chooseModel(models)
+      return models.map((m) => toModelInfo(m, this.model))
+    }
+
     // 1. The plain /models list reports only *downloaded* models. We use it as
     //    the authoritative "is this on disk?" signal, since the full catalogue
     //    (below) can under-report downloaded state for pointer-based Omni
@@ -521,6 +803,9 @@ export class LemonadeClient {
     id: string,
     ctxSize?: number
   ): Promise<{ ok: boolean; error?: string }> {
+    await this.ensureServer()
+    if (this.blocked) return { ok: false, error: this.blocked }
+    if (this.adapter) return this.switchModel(id)
     this.activeLoad?.abort()
     const operation = new AbortController()
     this.activeLoad = operation
@@ -584,6 +869,33 @@ export class LemonadeClient {
       if (superseded()) return supersededResult()
       const error = err instanceof Error ? err.message : String(err)
       console.warn(`[lemonade] loading "${id}" failed: ${error}`)
+      return { ok: false, error }
+    } finally {
+      if (this.activeLoad === operation) this.activeLoad = null
+    }
+  }
+
+  /** Make `id` the chat model on a server other than Lemonade, loading it first
+   * where the server can. */
+  private async switchModel(id: string): Promise<{ ok: boolean; error?: string }> {
+    this.activeLoad?.abort()
+    const operation = new AbortController()
+    this.activeLoad = operation
+    try {
+      await this.adapter?.loadModel?.(id, operation.signal)
+      if (operation.signal.aborted) {
+        return { ok: false, error: 'Model load was superseded by a newer request.' }
+      }
+      this.model = id
+      this.modelChecked = true
+      this.serverContext = undefined
+      console.info(`[server] using "${id}"`)
+      return { ok: true }
+    } catch (err) {
+      const error = operation.signal.aborted
+        ? 'Model load was superseded by a newer request.'
+        : err instanceof Error ? err.message : String(err)
+      console.warn(`[server] loading "${id}" failed: ${error}`)
       return { ok: false, error }
     } finally {
       if (this.activeLoad === operation) this.activeLoad = null
@@ -680,6 +992,10 @@ export class LemonadeClient {
    * stay on disk (delete those individually to reclaim their space).
    */
   async deleteModel(id: string): Promise<{ ok: boolean; error?: string }> {
+    await this.ensureServer()
+    if (this.adapter || this.blocked) {
+      return { ok: false, error: this.blocked ?? 'Delete models with the server’s own tools.' }
+    }
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 60000)
     // What's known about this model (a collection's readiness, a speech model
@@ -717,6 +1033,19 @@ export class LemonadeClient {
    * memory, so an unloaded active model simply reloads on the next request.
    */
   async unloadModel(id: string): Promise<{ ok: boolean; error?: string }> {
+    await this.ensureServer()
+    if (this.blocked) return { ok: false, error: this.blocked }
+    if (this.adapter) {
+      if (!this.adapter.unloadModel) {
+        return { ok: false, error: 'This server doesn’t unload models on request.' }
+      }
+      try {
+        await this.adapter.unloadModel(id)
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 60000)
     try {
@@ -774,6 +1103,9 @@ export class LemonadeClient {
    * track progress. Returns the initial job snapshot.
    */
   async startDownload(id: string): Promise<DownloadJob> {
+    await this.ensureServer()
+    this.assertAllowed()
+    if (this.adapter) throw new Error('Download models with the server’s own tools.')
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 30000)
     this.collectionReadyAt.delete(id)
@@ -798,6 +1130,8 @@ export class LemonadeClient {
 
   /** List the server's current model download jobs (for live progress). */
   async listDownloads(): Promise<DownloadJob[]> {
+    await this.ensureServer()
+    if (this.adapter || this.blocked) return []
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 5000)
     try {
@@ -818,6 +1152,7 @@ export class LemonadeClient {
 
   /** Pause, cancel, or remove a server-owned model download job. */
   async controlDownload(id: string, action: 'pause' | 'cancel' | 'remove'): Promise<void> {
+    if (this.adapter || this.blocked) return
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 10000)
     try {
@@ -841,6 +1176,8 @@ export class LemonadeClient {
     timeoutMs: number,
     signal?: AbortSignal
   ): Promise<T | null> {
+    // These are Lemonade's own routes.
+    if (this.blocked || this.adapter) return null
     try {
       const response = await fetch(`${this.baseURL}${path}`, {
         method: 'GET',
@@ -906,6 +1243,9 @@ export class LemonadeClient {
   async ensureModelLoaded(ctxSize: number = DEFAULT_LOAD_CONTEXT): Promise<void> {
     this.preferredContextSize = ctxSize
     try {
+      await this.ensureServer()
+      // Other servers load on the first request, with their own settings.
+      if (this.adapter || this.blocked) return
       const entry = await this.fetchModelHealth()
       const current = entry?.recipe_options?.ctx_size
       // Already loaded at a big-enough context -> leave it (don't downgrade a
@@ -927,13 +1267,13 @@ export class LemonadeClient {
     // (e.g. /health didn't report it, or the active model is an Omni collection
     // that has no context of its own) resolve it from the loaded LLM component
     // and cache it for subsequent reads.
-    if (this.cachedMaxContext === undefined) {
+    if (!this.adapter && this.cachedMaxContext === undefined) {
       this.cachedMaxContext = await this.resolveMaxContextWindow()
     }
     return {
       model: this.model,
       contextSize: size,
-      maxContextWindow: this.cachedMaxContext,
+      maxContextWindow: this.adapter ? this.serverContext?.max : this.cachedMaxContext,
       reserve: this.reserveFor(size),
       maxCompletionTokens: this.maxCompletionTokens,
       source
@@ -981,6 +1321,16 @@ export class LemonadeClient {
    * is generous.
    */
   async setContextSize(ctxSize: number): Promise<ContextInfo & { error?: string }> {
+    await this.ensureServer()
+    if (this.adapter || this.blocked) {
+      const info = await this.getContextInfo()
+      if (this.blocked) return { ...info, error: this.blocked }
+      if (!(await this.serverInfo()).contextEditable) {
+        return { ...info, error: 'The context size is set on the server.' }
+      }
+      this.setManualContextSize(ctxSize)
+      return this.getContextInfo()
+    }
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 180000)
     try {
@@ -1058,7 +1408,13 @@ export class LemonadeClient {
     tools: ChatCompletionTool[]
   ): number {
     const payload = JSON.stringify(messages) + JSON.stringify(tools ?? [])
-    return Math.ceil(payload.length / 4)
+    // Tokenizers spend about a token on every digit. Other servers refuse a prompt
+    // that is too long, but Ollama drops messages, so numbers are counted in full.
+    const digits =
+      this.kind === 'ollama'
+        ? (payload.replace(/data:[\w/+.-]+;base64,[^"]*/g, '').match(/\d/g)?.length ?? 0)
+        : 0
+    return Math.ceil((payload.length + digits * 3) / 4)
   }
 
   /**
@@ -1069,10 +1425,14 @@ export class LemonadeClient {
     messages: ChatCompletionMessageParam[],
     tools: ChatCompletionTool[]
   ): Promise<ContextBudget> {
+    await this.ensureServer()
+    // A request is about to be sent, so the model may be loaded to learn its window.
+    if (this.adapter) await this.readServerContext(true)
     const { size, source } = await this.resolveContextSize()
     const estimatedTokens = this.estimateTokens(messages, tools)
     const reserve = this.reserveFor(size)
-    const budget = Math.max(0, size - reserve)
+    const usable = this.kind === 'ollama' ? Math.floor(size * OLLAMA_WINDOW_SHARE) : size
+    const budget = Math.max(0, usable - reserve)
     const overflow = estimatedTokens > budget
     const warn = !overflow && estimatedTokens > budget * 0.85
     return {
@@ -1238,6 +1598,61 @@ export class LemonadeClient {
   }
 
   /**
+   * One chat completion (see `complete`). A server other than Lemonade may
+   * refuse images, or the request to turn thinking off, so a refused request is
+   * tried once without one of them.
+   */
+  async chat(
+    messages: ChatCompletionMessageParam[],
+    tools: ChatCompletionTool[],
+    signal?: AbortSignal,
+    onReasoning?: (delta: string) => void,
+    options: ChatOptions = {}
+  ): Promise<OpenAI.Chat.Completions.ChatCompletion.Choice> {
+    await this.ensureServer()
+    this.assertAllowed()
+    if (this.adapter) await this.checkModel()
+    else await this.assertChatModelReady()
+    if (this.adapter && this.modelChecked && !this.model) {
+      throw new Error('The server has no chat model. Add one with its own tools, then try again.')
+    }
+    try {
+      return await this.complete(messages, tools, signal, onReasoning, options)
+    } catch (err) {
+      const without = this.adapter && !signal?.aborted ? this.retryWithout(err, messages, options) : null
+      if (!without) throw err
+      const model = this.model
+      let choice: OpenAI.Chat.Completions.ChatCompletion.Choice
+      try {
+        choice = await this.complete(messages, tools, signal, onReasoning, options, without)
+      } catch (again) {
+        throw signal?.aborted ? again : err
+      }
+      // Only now is it known what the server objected to.
+      if (without.images) this.visionCapable.set(model, false)
+      if (without.thinkingSwitch) this.noThinkingSwitch.add(model)
+      console.warn(
+        `[server] "${model}" refused ${without.images ? 'images' : 'turning thinking off'}; leaving it out`
+      )
+      return choice
+    }
+  }
+
+  private retryWithout(
+    err: unknown,
+    messages: ChatCompletionMessageParam[],
+    options: ChatOptions
+  ): Without | null {
+    if (!(err instanceof OpenAI.APIError) || ![400, 422, 500].includes(err.status ?? 0)) return null
+    if (parseContextOverflow(err.message)) return null
+    if (messagesHaveImages(messages) && this.visionCapable.get(this.model) === undefined) {
+      return { images: true }
+    }
+    const thinking = options.enableThinking ?? this.enableThinking
+    return !thinking && !this.noThinkingSwitch.has(this.model) ? { thinkingSwitch: true } : null
+  }
+
+  /**
    * Single chat completion. Tools are passed straight through in OpenAI
    * function-tool shape; the model may respond with tool_calls that the agent
    * loop is responsible for executing.
@@ -1256,51 +1671,63 @@ export class LemonadeClient {
    * A reply that starts repeating itself, or a request that goes silent for too
    * long, is aborted and reported as a `RepetitionError` or a `StallError`.
    */
-  async chat(
+  private async complete(
     messages: ChatCompletionMessageParam[],
     tools: ChatCompletionTool[],
     signal?: AbortSignal,
     onReasoning?: (delta: string) => void,
-    options: ChatOptions = {}
+    options: ChatOptions = {},
+    without: Without = {}
   ): Promise<OpenAI.Chat.Completions.ChatCompletion.Choice> {
-    await this.assertChatModelReady()
     const replyCap = options.maxTokens ?? this.maxCompletionTokens
-    const thinking = options.enableThinking ?? this.enableThinking
+    const thinking =
+      (options.enableThinking ?? this.enableThinking) ||
+      Boolean(without.thinkingSwitch) ||
+      this.noThinkingSwitch.has(this.model)
     // Text-only models reject inline images with a 500 that aborts the turn. If
     // any message carries an image and the loaded model can't see images, strip
     // the image parts and leave a note so the request stays valid and the model
-    // can explain the limitation instead of the request failing outright.
+    // can explain the limitation instead of the request failing outright. Other
+    // servers may not say what a model can see, so images go unless one said no.
     const normalized = mergeSystemMessages(messages)
     const outgoing = messagesHaveImages(normalized)
-      ? (await this.modelSupportsVision(this.model))
+      ? (this.adapter
+          ? !without.images && this.visionCapable.get(this.model) !== false
+          : await this.modelSupportsVision(this.model))
         ? normalized
         : normalized.map(stripImageContent)
       : normalized
+    // Cap the reply so a ruminating reasoning model can't generate until it
+    // exhausts the context window ("overthinks it and takes forever"). 0 leaves
+    // it uncapped (server default). The thinking switch is sent only when off, so
+    // the model's own default stays untouched when on.
+    const serverParams = this.adapter
+      ? this.adapter.chatParams(replyCap, thinking)
+      : {
+          max_completion_tokens: replyCap > 0 ? replyCap : undefined,
+          // llama.cpp-backed models (e.g. Qwen3) skip their thinking phase when
+          // the chat template is told so. Omni collections are run by the
+          // server's own loop, so they're left alone.
+          ...(!thinking && !this.collectionKinds.get(this.model)
+            ? { chat_template_kwargs: { enable_thinking: false } }
+            : {})
+        }
     const stream = this.client.chat.completions.stream(
       {
         model: this.model,
         messages: outgoing,
         tools: tools.length > 0 ? tools : undefined,
         tool_choice: tools.length > 0 ? 'auto' : undefined,
-        // Cap the reply so a ruminating reasoning model can't generate until it
-        // exhausts the context window ("overthinks it and takes forever"). 0
-        // leaves it uncapped (server default).
-        max_completion_tokens: replyCap > 0 ? replyCap : undefined,
-        // llama.cpp-backed models (e.g. Qwen3) skip their thinking phase when the
-        // chat template is told so. Sent only when off, so the model's own
-        // default stays untouched when on. Omni collections are run by the
-        // server's own loop, so they're left alone.
-        ...(!thinking && !this.collectionKinds.get(this.model)
-          ? { chat_template_kwargs: { enable_thinking: false } }
-          : {})
+        ...serverParams
       },
       { signal }
     )
-    // Report the request to the Monitoring view. An Omni collection is run by
-    // the server's own loop, which doesn't update its /stats, so only those are
-    // counted here; the rest just feed the "generating" state and live rate.
+    // Report the request to the Monitoring view. Only Lemonade keeps /stats, and
+    // an Omni collection is run by the server's own loop, which doesn't update
+    // it, so the other requests are counted here; the rest just feed the
+    // "generating" state and live rate.
     const tracked = this.inference.begin(
-      !this.collectionKinds.get(this.model),
+      !this.adapter && !this.collectionKinds.get(this.model),
       JSON.stringify(outgoing)
     )
     // Stop a request that loops or goes silent. Both abort the stream, which makes
@@ -1434,9 +1861,22 @@ export class LemonadeClient {
       const overflow = parseContextOverflow(err instanceof Error ? err.message : String(err))
       if (overflow) {
         // Believe the server's real window so later budget checks compact in time.
-        this.cachedServerContext = overflow.available
-        this.contextOverride = undefined
+        if (this.adapter) {
+          this.serverContext = {
+            model: this.model,
+            size: overflow.available,
+            source: 'server',
+            max: this.serverContext?.max,
+            reported: true,
+            at: Date.now()
+          }
+        } else {
+          this.cachedServerContext = overflow.available
+          this.contextOverride = undefined
+        }
       }
+      // The model may have been removed or replaced on the server.
+      if (err instanceof OpenAI.APIError && err.status === 404) this.modelChecked = false
       throw err
     } finally {
       clearTimeout(stallTimer)
@@ -1463,6 +1903,9 @@ export class LemonadeClient {
    * can't be read.
    */
   async getActivity(timeoutMs = 3000): Promise<ServerActivity> {
+    await this.ensureServer()
+    // Only Lemonade says which models are busy.
+    if (this.adapter || this.blocked) return { online: await this.health(timeoutMs), busy: [] }
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
@@ -1546,7 +1989,10 @@ export class LemonadeClient {
         { role: 'user', content: snippet }
       ],
       [],
-      signal
+      signal,
+      undefined,
+      // A title needs no reasoning, and it would hold up the next turn.
+      { enableThinking: false }
     )
     const raw = choice.message.content?.trim() ?? ''
     // Strip wrapping quotes and any trailing period the model adds anyway.
@@ -1572,6 +2018,9 @@ export class LemonadeClient {
     feature: 'tts' | 'stt',
     preferred: string
   ): Promise<string> {
+    await this.ensureServer()
+    this.assertAllowed()
+    if (this.adapter) throw new Error('Speech needs a Lemonade server.')
     const cached = this.resolvedAudioModels.get(feature)
     if (cached && Date.now() - cached.at < AUDIO_MODEL_TTL_MS) return cached.id
     const type = feature === 'tts' ? 'tts' : 'transcription'

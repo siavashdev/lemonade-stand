@@ -10,6 +10,7 @@ import type {
   Pitcher
 } from '@shared/types'
 import { isPermissionMode } from '@shared/session-protocol'
+import { isServerType, type ServerType } from '@shared/servers'
 import { DEFAULT_SYSTEM_PROMPT } from './agent/prompt'
 import { hasJsonFile, isJsonObject, readSavedJson, writeSavedJson } from './json-file'
 
@@ -58,6 +59,12 @@ function envNumber(name: string): number | undefined {
 export interface AppConfig {
   lemonadeBaseUrl: string
   lemonadeApiKey: string
+  /** Kind of server at that address; 'auto' works it out. */
+  serverType: ServerType
+  /** Context size the user gave for a server that doesn't report one. */
+  manualContextSize?: number
+  /** Chat model last used with servers other than Lemonade. */
+  serverModels?: AppSettings['serverModels']
   model: string
   maxSteps: number
   /**
@@ -134,6 +141,13 @@ export function loadConfig(cwd: string = process.cwd()): AppConfig {
     lemonadeBaseUrl:
       saved.baseUrl ?? process.env.LEMONADE_BASE_URL ?? 'http://localhost:13305/api/v1',
     lemonadeApiKey: saved.apiKey ?? process.env.LEMONADE_API_KEY ?? '',
+    serverType: isServerType(saved.serverType)
+      ? saved.serverType
+      : isServerType(process.env.LEMONADE_SERVER_TYPE)
+        ? process.env.LEMONADE_SERVER_TYPE
+        : 'auto',
+    manualContextSize: saved.manualContextSize,
+    serverModels: saved.serverModels,
     model: saved.model ?? process.env.LEMONADE_MODEL ?? 'Qwen3-1.7B-GGUF',
     // A value saved in settings.json wins so packaged users can tune it without
     // touching env; the env var is only the initial default before that.
@@ -203,11 +217,17 @@ export interface AppSettings {
   projectInstructions?: Record<string, string>
   /** The model the user last loaded as the agent's chat model, if any. */
   model?: string
-  /** Base URL of the Lemonade server the user configured in-app, if any.
+  /** Base URL of the model server the user configured in-app, if any.
    * Includes the OpenAI-compatible prefix, e.g. `http://localhost:13305/api/v1`. */
   baseUrl?: string
   /** API key the user configured in-app, if the server requires one. */
   apiKey?: string
+  /** Server type picked in the connection editor. */
+  serverType?: ServerType
+  /** Context size typed in for a server that doesn't report one. */
+  manualContextSize?: number
+  /** Like `model` (Lemonade's), for the other kinds of server. */
+  serverModels?: Partial<Record<'ollama' | 'openai', string>>
   /** Whether spoken replies (TTS) were last left on or off by the user. */
   speak?: boolean
   /** Diagnostic log level. Set to "debug" to mirror all logs to a file

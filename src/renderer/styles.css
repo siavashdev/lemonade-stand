@@ -3711,7 +3711,8 @@ button.server-status:hover {
   color: var(--muted);
 }
 
-.conn-label input {
+.conn-label input,
+.conn-label select {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;

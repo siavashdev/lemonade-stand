@@ -69,6 +69,7 @@ import { hasJsonFile, writeAtomically } from './json-file'
 import { DEV_DESKTOP_ID, registerDevDesktopEntry } from './linux-desktop'
 import { openFolderOnLinux } from './open-folder'
 import { LemonadeClient } from './lemonade/client'
+import { isServerType, SERVER_NAMES, type ServerType } from '@shared/servers'
 import { ServerLogStream } from './lemonade/logs'
 import { mergeInference, MonitorHub, parseInferenceStats, parseSystemStats } from './lemonade/monitor'
 import { parseBackendTiming } from './lemonade/inference'
@@ -199,6 +200,9 @@ const lemonade = new LemonadeClient(
   config.maxCompletionTokens,
   config.enableThinking
 )
+lemonade.restoreServerModels(config.serverModels)
+lemonade.setConnection(config.lemonadeBaseUrl, config.lemonadeApiKey, config.serverType)
+lemonade.setManualContextSize(config.manualContextSize)
 const mcp = new McpManager(notifyServersChanged)
 // How long the model may stay silent, and one tool call may run, before each is
 // given up on (0 waits for as long as the server does).
@@ -357,10 +361,11 @@ let quitRequested = false
 
 // Model changes asked for by the phone, with the same effects as the desktop's.
 const modelControl = new ModelControl({
+  server: () => lemonade.serverKind,
   list: () => lemonade.listModels(),
   load: async (id) => {
     const result = await lemonade.loadModel(id)
-    if (result.ok) writeSettings(appPath, { model: lemonade.activeModel })
+    if (result.ok) writeSettings(appPath, lemonade.modelSettings)
     return result
   },
   unload: (id) => lemonade.unloadModel(id),
@@ -406,6 +411,7 @@ const remoteController = new RemoteController({
     const failed = [context, system, stats, downloads].find((r) => r.status === 'rejected')
     return {
       paired: true, online: health.status === 'fulfilled' && health.value, model: info?.model,
+      server: lemonade.serverKind,
       contextSize: info?.contextSize, cpu: host?.cpuPercent, gpu: host?.gpuPercent, npu: host?.npuPercent,
       tokensPerSecond: inference?.liveTokensPerSecond ?? inference?.tokensPerSecond,
       estimated: inference?.estimated,
@@ -726,6 +732,7 @@ function serverStates(): McpServerState[] {
   return readServers(appPath).map((s) => {
     const rt = mcp.getRuntime(s.id)
     const entry = catalog.find((c) => c.id === s.id)
+    const noGateway = s.id === GATEWAY_SERVER_ID && s.enabled && !hasGateway()
     return {
       id: s.id,
       enabled: s.enabled,
@@ -734,7 +741,7 @@ function serverStates(): McpServerState[] {
       toolCount: rt?.toolCount ?? 0,
       path: entry ? pathForServer(entry, s) : undefined,
       options: entry ? optionsForServer(entry, s) : undefined,
-      error: rt?.error
+      error: noGateway ? 'Needs a Lemonade server.' : rt?.error
     }
   })
 }
@@ -743,6 +750,9 @@ function serverStates(): McpServerState[] {
 // endpoint is the running Lemonade server's OWN, so it must always live on the
 // same host/port as the chat API.
 const GATEWAY_SERVER_ID = 'lemonade'
+
+// Only a Lemonade server has the gateway's endpoint.
+const hasGateway = (): boolean => lemonade.serverKind === 'lemonade'
 
 // Derive the gateway's "/mcp" URL from the chat base URL. Base URLs end in the
 // REST version prefix (".../api/v1"); swap that final segment for the sibling
@@ -791,7 +801,7 @@ function withGatewayUrl(servers: McpServerConfig[]): McpServerConfig[] {
 // servers), unless the entry already sets its own Authorization header.
 function withGatewayAuth(servers: McpServerConfig[]): McpServerConfig[] {
   const { baseUrl, apiKey } = lemonade.connection
-  if (!apiKey) return servers
+  if (!apiKey || !hasGateway()) return servers
   let gatewayOrigin: string
   try {
     gatewayOrigin = new URL(baseUrl).origin
@@ -822,9 +832,10 @@ function withGatewayAuth(servers: McpServerConfig[]): McpServerConfig[] {
 // for the key to land on a cross-machine gateway. Last, the catalog's read-only
 // lists are attached for servers that do not label their tools.
 function prepareServers(servers: McpServerConfig[]): McpServerConfig[] {
+  const usable = hasGateway() ? servers : servers.filter((s) => s.id !== GATEWAY_SERVER_ID)
   return withReadOnlyTools(
     loadCatalog(appPath, bundledConfigPath),
-    withGatewayAuth(withGatewayUrl(servers))
+    withGatewayAuth(withGatewayUrl(usable))
   )
 }
 
@@ -1014,40 +1025,65 @@ ipcMain.handle('agent:check-health', async () => {
   if (online !== lastServerOnline) {
     lastServerOnline = online
     const target = lemonade.connection.baseUrl
-    if (online) console.info(`[server] Lemonade server is online (${target})`)
-    else console.warn(`[server] Lemonade server is unreachable (${target})`)
+    const name = `${SERVER_NAMES[lemonade.serverKind]} server`
+    if (online) console.info(`[server] ${name} is online (${target})`)
+    else console.warn(`[server] ${name} is unreachable (${target})`)
   }
   return online
 })
 
-// The Lemonade server connection (base URL + API key) the app currently targets,
-// so the renderer's connection editor can show what's active.
-ipcMain.handle('agent:get-connection', () => lemonade.connection)
+ipcMain.handle('agent:server-info', () => lemonade.serverInfo())
 
-// Repoint the app at a different Lemonade server. Persists the choice so it
-// survives restarts, then probes the new server so the caller can immediately
-// reflect online/offline. Trims input and drops a trailing slash so
-// `${baseUrl}/health` never doubles up.
+// The server connection the app currently targets, so the renderer's connection
+// editor can show what's active: the address as it was typed.
+ipcMain.handle('agent:get-connection', () => ({
+  baseUrl: lemonade.configured.address,
+  apiKey: lemonade.connection.apiKey,
+  serverType: lemonade.configured.serverType
+}))
+
+// Repoint the app at a different server. Persists the choice so it survives
+// restarts, then probes the new server so the caller can immediately reflect
+// online/offline. Trims input and drops a trailing slash so `${baseUrl}/health`
+// never doubles up.
 ipcMain.handle(
   'agent:set-connection',
-  async (_event, opts: { baseUrl: string; apiKey: string }) => {
+  async (_event, opts: { baseUrl: string; apiKey: string; serverType?: ServerType }) => {
     const baseUrl = String(opts.baseUrl ?? '').trim().replace(/\/+$/, '')
     const apiKey = String(opts.apiKey ?? '').trim()
+    const serverType = isServerType(opts.serverType) ? opts.serverType : 'auto'
     if (!/^https?:\/\//i.test(baseUrl)) {
       throw new Error('Enter a full base URL, e.g. http://localhost:13305/api/v1')
     }
-    lemonade.setConnection(baseUrl, apiKey)
-    writeSettings(appPath, { baseUrl, apiKey })
+    const previous = { ...lemonade.configured, apiKey: lemonade.connection.apiKey }
+    lemonade.setConnection(baseUrl, apiKey, serverType)
+    const { blocked } = await lemonade.serverInfo()
+    if (blocked) {
+      lemonade.setConnection(previous.address, previous.apiKey, previous.serverType)
+      lemonade.setManualContextSize(previous.manualContextSize)
+      throw new Error(blocked)
+    }
+    writeSettings(appPath, {
+      baseUrl,
+      apiKey,
+      serverType,
+      // Dropped when the address changed: it belonged to the other server.
+      manualContextSize: lemonade.configured.manualContextSize
+    })
     console.info(`[server] connection changed to ${baseUrl}${apiKey ? ' (with an API key)' : ''}`)
     // An open server-log viewer must follow the app to the new server.
-    if (serverLogs.active) serverLogs.start()
+    if (serverLogs.active) {
+      if (hasGateway()) serverLogs.start()
+      else serverLogs.stop()
+    }
     if (monitor.active) monitor.restart()
     // Reconnect so the Lemonade Gateway ("/mcp") picks up the new key/origin:
     // its Authorization header is derived from this connection, so a stale
     // connection would keep failing with "Invalid or missing API key".
     await reloadServers()
+    notifyServersChanged()
     const online = await lemonade.health()
-    return { baseUrl, apiKey, online }
+    return { baseUrl, apiKey, serverType, online }
   }
 )
 
@@ -1091,7 +1127,9 @@ const serverLogs = new ServerLogStream(
   () => lemonade.connection,
   (event) => sendToRenderer('logs:server-event', event)
 )
-ipcMain.on('logs:server-subscribe', () => serverLogs.start())
+ipcMain.on('logs:server-subscribe', () => {
+  if (hasGateway()) serverLogs.start()
+})
 ipcMain.on('logs:server-unsubscribe', () => serverLogs.stop())
 
 // --- Monitoring ---------------------------------------------------------------
@@ -1116,7 +1154,7 @@ const monitor = new MonitorHub(
   () => lemonade.inference.snapshot(),
   180,
   1000,
-  { onStart: () => monitorLogs.start(), onStop: () => monitorLogs.stop() }
+  { onStart: () => (hasGateway() ? monitorLogs.start() : monitorLogs.stop()), onStop: () => monitorLogs.stop() }
 )
 const monitorViewers = new WeakSet<WebContents>()
 ipcMain.on('monitor:subscribe', (event) => {
@@ -1224,7 +1262,14 @@ ipcMain.handle('agent:compact', (_event, messages: ChatMessage[]) =>
 // packaged: the per-user settings.json). Only save when the reload succeeded.
 ipcMain.handle('agent:set-context', async (_event, ctxSize: number) => {
   const info = await modelControl.track(() => lemonade.setContextSize(ctxSize))
-  if (!info.error) writeSettings(appPath, { contextSize: info.contextSize })
+  if (!info.error) {
+    writeSettings(
+      appPath,
+      lemonade.serverKind === 'lemonade'
+        ? { contextSize: info.contextSize }
+        : { manualContextSize: info.contextSize }
+    )
+  }
   return info
 })
 
@@ -1256,7 +1301,7 @@ ipcMain.handle('agent:list-models', () => lemonade.listModels())
 ipcMain.handle('agent:load-model', async (_event, id: string, ctxSize?: number) => {
   const result = await modelControl.track(() => lemonade.loadModel(id, ctxSize))
   if (!result.ok) throw new Error(result.error ?? 'Failed to load model')
-  writeSettings(appPath, { model: lemonade.activeModel })
+  writeSettings(appPath, lemonade.modelSettings)
   return lemonade.listModels()
 })
 
@@ -1557,7 +1602,8 @@ async function runInteractiveTurn(
         `[tts] assistant_text: speakEnabled=${speakEnabled} textLen=${agentEvent.text.trim().length}`
       )
     }
-    if (agentEvent.type === 'assistant_text' && speakEnabled && agentEvent.text.trim()) {
+    // Only Lemonade has speech.
+    if (agentEvent.type === 'assistant_text' && speakEnabled && agentEvent.text.trim() && lemonade.serverKind === 'lemonade') {
       debugLog(
         `[tts] synthesizing model=${config.tts.model} voice=${config.tts.voice} format=${config.tts.format}`
       )
@@ -2052,7 +2098,7 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
       createdAt: now,
       updatedAt: now,
       messageCount: 2,
-      model: config.model,
+      model: lemonade.activeModel,
       history: [...messages, { role: 'assistant', content: finalText }],
       entries
     })
@@ -2203,6 +2249,8 @@ app.whenReady().then(async () => {
     if (!mainWindow && quitState === 'running') createWindow()
   })
 
+  // The gateway is only connected to a Lemonade server, so find out what this is.
+  await lemonade.serverInfo()
   await mcp.connectAll(prepareServers(config.servers))
   if (quitState !== 'running') return
   notifyServersChanged()

@@ -27,6 +27,7 @@ import {
 } from '@shared/plan-pin'
 import { normalizeTrigger } from '@shared/schedule'
 import type { LemonadeClient } from '../lemonade/client'
+import type { ServerKind } from '@shared/servers'
 import { RepetitionError, StallError } from '../lemonade/errors'
 import { parseContextOverflow } from '../lemonade/models'
 import { FilePreviewError, type McpManager } from '../mcp/manager'
@@ -151,6 +152,9 @@ const WRAP_UP_AT_SAME_CALL = 5
 // take more than this share of the context window the user is told once, because a
 // window that is already full leaves no room for the work itself.
 const TOOL_BUDGET_WARN_SHARE = 0.4
+
+// A tool result this short is not cut further to make a request fit.
+const MIN_SHRUNK_RESULT_CHARS = 2_000
 
 const TOOL_FAILURE_HINT =
   "\n\n(This tool call failed. Work out why, then retry with corrected arguments or take a " +
@@ -651,6 +655,13 @@ function stripReasoningForHistory(
 // `maxSteps` caps iterations so a misbehaving model or flaky tool server can't
 // spin forever.
 
+// How to get a bigger context window out of each kind of server.
+function contextAdvice(kind: ServerKind): string {
+  if (kind === 'ollama') return "increase the server's context size (OLLAMA_CONTEXT_LENGTH)."
+  if (kind === 'openai') return 'increase the context size the server is started with.'
+  return "increase the server's context size or set LEMONADE_CONTEXT_SIZE."
+}
+
 // Extract folder path from filesystem tool results. Returns the directory
 // containing the file that was created/written, or null if not detected.
 function extractFolderPathFromToolResult(
@@ -1021,6 +1032,7 @@ export class Agent {
             estimatedTokens: budget.estimatedTokens,
             contextSize: budget.contextSize,
             reserve: budget.reserve,
+            budget: budget.budget,
             overflow: true
           })
           emit({
@@ -1029,7 +1041,7 @@ export class Agent {
               `This request needs about ${budget.estimatedTokens} tokens, but the model's ` +
               `context window is ${budget.contextSize} (usable ${budget.budget} after reserving ` +
               `${budget.reserve} for the reply). Shorten the conversation, disable some tools, ` +
-              `or raise the context , increase the server's context size or set LEMONADE_CONTEXT_SIZE.`
+              `or raise the context , ${contextAdvice(this.lemonade.serverKind)}`
           })
           return finish('overflow')
         }
@@ -1039,6 +1051,7 @@ export class Agent {
             estimatedTokens: budget.estimatedTokens,
             contextSize: budget.contextSize,
             reserve: budget.reserve,
+            budget: budget.budget,
             overflow: false
           })
         }
@@ -1753,11 +1766,26 @@ export class Agent {
         signal,
         aggressive
       })
-      if (!folded) return
+      if (!folded) break
       turn.stats.compactions++
       emit({ type: 'history_compacted', messages: this.publishable(messages, turn) })
       budget = await this.lemonade.checkBudget(messages, tools)
       if (budget.estimatedTokens <= limit) return
+    }
+
+    // Folding keeps the newest tool results whole. If one of them is what doesn't
+    // fit, cut it down: refusing the request would refuse every later one too.
+    while (budget.overflow) {
+      let largest: { content: string } | undefined
+      for (const m of messages) {
+        if (m.role !== 'tool' || typeof m.content !== 'string') continue
+        if (m.content.length > (largest?.content.length ?? MIN_SHRUNK_RESULT_CHARS)) {
+          largest = m as { content: string }
+        }
+      }
+      if (!largest) return
+      largest.content = boundToolResult(largest.content, Math.floor(largest.content.length * 0.7)).text
+      budget = await this.lemonade.checkBudget(messages, tools)
     }
   }
 
@@ -2058,8 +2086,11 @@ export class Agent {
       text:
         `The system prompt and tool definitions take about ${Math.round((fixed / window) * 100)}% of ` +
         `the model's ${window.toLocaleString()}-token context window, which leaves little room for the ` +
-        'conversation and makes long tasks fold or stop early. Raise the context size from the status ' +
-        'bar, or disable tool servers you do not need in the Pantry.'
+        'conversation and makes long tasks fold or stop early. ' +
+        (this.lemonade.serverKind === 'ollama' || this.lemonade.serverKind === 'openai'
+          ? 'Raise the context size on the server'
+          : 'Raise the context size from the status bar') +
+        ', or disable tool servers you do not need in the Pantry.'
     })
   }
 

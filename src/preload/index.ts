@@ -112,8 +112,12 @@ const api: RendererApi = {
     return ipcRenderer.invoke('agent:get-connection')
   },
 
-  setConnection(opts: { baseUrl: string; apiKey: string }) {
+  setConnection(opts) {
     return ipcRenderer.invoke('agent:set-connection', opts)
+  },
+
+  getServerInfo() {
+    return ipcRenderer.invoke('agent:server-info')
   },
 
   getContextInfo() {

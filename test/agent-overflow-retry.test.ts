@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Agent } from '../src/main/agent/loop'
 import type { AgentEvent, ChatMessage } from '../src/shared/types'
+import { call, harness, READ, say } from './helpers/scripted-agent'
 
 const OVERFLOW = 'request (16405 tokens) exceeds the available context size (16384 tokens)'
 
@@ -74,5 +75,36 @@ describe('Agent context-overflow retry', () => {
 
     expect(chat).toHaveBeenCalledTimes(1)
     expect(lemonade.summarize).not.toHaveBeenCalled()
+  })
+})
+
+describe('Agent with a tool result too big for the window', () => {
+  it('cuts the result down and carries on instead of refusing the request', async () => {
+    const h = harness({
+      steps: [call(READ.function.name, { path: 'ledger.txt' }), say('done')],
+      tools: [READ],
+      callTool: async () => ({ text: 'x'.repeat(8_000), images: [] }),
+      contextSize: 4_096,
+      compactThreshold: 0.8
+    })
+    h.lemonade.checkBudget.mockImplementation(async (messages: unknown[]) => {
+      const estimatedTokens = Math.ceil(JSON.stringify(messages).length / 4)
+      return {
+        estimatedTokens,
+        contextSize: 4_096,
+        reserve: 512,
+        budget: 1_000,
+        overflow: estimatedTokens > 1_000,
+        warn: false,
+        source: 'server'
+      }
+    })
+
+    await h.run()
+
+    expect(h.of('error')).toEqual([])
+    expect(h.of('assistant_text').map((e) => e.text)).toEqual(['done'])
+    const result = h.requests[1].messages.find((m) => m.role === 'tool')
+    expect(result?.content).toContain('characters omitted')
   })
 })

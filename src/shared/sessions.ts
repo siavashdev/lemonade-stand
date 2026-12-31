@@ -452,7 +452,7 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean, res
     case 'permission_prompts_answered':
       return { ...s, approvals: s.approvals.filter((approval) => approval.explicit), stepLimit: null }
     case 'context_warning': {
-      const usable = event.contextSize - event.reserve
+      const usable = event.budget ?? event.contextSize - event.reserve
       const text = event.overflow
         ? `Request too large: ~${event.estimatedTokens} tokens exceed the usable ${usable} of ${event.contextSize} (reserving ${event.reserve} for the reply). It was not sent , shorten the chat, disable tools, or raise the context size.`
         : `Heads up: this request is ~${event.estimatedTokens} tokens, close to the usable ${usable}-token limit (context ${event.contextSize}).`

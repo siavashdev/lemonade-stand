@@ -123,7 +123,7 @@ export function LocalHelp(props: Props): JSX.Element {
                 <li className="help-row">
                   <span>
                     Choose a model
-                    <small>Connect to Lemonade and pick a downloaded chat model.</small>
+                    <small>Connect to Lemonade or another local model server and pick a chat model.</small>
                   </span>
                   <button className="help-btn" onClick={props.onOpenModels}>Models</button>
                 </li>

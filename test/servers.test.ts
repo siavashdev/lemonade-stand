@@ -1,0 +1,410 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { LemonadeClient } from '../src/main/lemonade/client'
+import { addressScope, isPrivateIp } from '../src/main/servers/address'
+import { detectServer } from '../src/main/servers/detect'
+import { parseContextOverflow } from '../src/main/lemonade/models'
+
+// Stand-ins for model servers other than Lemonade, shaped like llama.cpp and
+// Ollama answer, with the real LemonadeClient talking to them.
+
+type Body = Record<string, unknown>
+
+interface Reply {
+  status?: number
+  json?: unknown
+  text?: string
+  /** Streamed as chat completion chunks. */
+  deltas?: Body[]
+  finish?: string
+}
+
+interface Stub {
+  url: string
+  requests: { method: string; path: string; body: Body }[]
+}
+
+const servers: Server[] = []
+
+async function serve(handler: (method: string, path: string, body: Body) => Reply): Promise<Stub> {
+  const stub: Stub = { url: '', requests: [] }
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8')
+      const body = (raw ? JSON.parse(raw) : {}) as Body
+      const method = req.method ?? 'GET'
+      const path = req.url ?? '/'
+      stub.requests.push({ method, path, body })
+      const reply = handler(method, path, body)
+      if (reply.deltas) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        const chunk = (delta: Body, finish: string | null): string =>
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-test',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model: 'test',
+            choices: [{ index: 0, delta, finish_reason: finish }]
+          })}\n\n`
+        res.write(chunk({ role: 'assistant' }, null))
+        for (const delta of reply.deltas) res.write(chunk(delta, null))
+        res.write(chunk({}, reply.finish ?? 'stop'))
+        res.end('data: [DONE]\n\n')
+        return
+      }
+      const isText = reply.text !== undefined
+      res.writeHead(reply.status ?? 200, {
+        'Content-Type': isText ? 'text/plain' : 'application/json'
+      })
+      res.end(isText ? reply.text : JSON.stringify(reply.json ?? {}))
+    })
+  })
+  servers.push(server)
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  stub.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  return stub
+}
+
+const notFound: Reply = { status: 404, json: { error: 'not found' } }
+const said = (content: string): Reply => ({ deltas: [{ content }] })
+
+const QWEN = '/models/Qwen3.5-4B.gguf'
+
+function llamaCpp(
+  options: { window?: number; chat?: (body: Body) => Reply } = {}
+): Promise<Stub> {
+  const meta = options.window ? { n_ctx: options.window, n_ctx_train: 262144 } : null
+  return serve((method, path, body) => {
+    if (method === 'GET' && path === '/') return { text: '<html>llama.cpp</html>' }
+    if (method === 'GET' && path === '/v1/models') {
+      return {
+        json: {
+          data: [
+            { id: '/models/nomic-embed-text.gguf', meta },
+            { id: QWEN, meta, architecture: { input_modalities: ['text', 'image'] } }
+          ]
+        }
+      }
+    }
+    if (method === 'POST' && path === '/v1/chat/completions') {
+      return options.chat?.(body) ?? said('hello')
+    }
+    return notFound
+  })
+}
+
+function ollama(): Promise<Stub> {
+  let loaded = false
+  return serve((method, path, body) => {
+    if (method === 'GET' && path === '/') return { text: 'Ollama is running' }
+    if (method === 'GET' && path === '/api/tags') {
+      return {
+        json: {
+          models: [
+            { name: 'nomic:latest', capabilities: ['embedding'] },
+            { name: 'big:cloud', remote_host: 'https://ollama.com', capabilities: ['completion', 'tools'] },
+            {
+              name: 'qwen:4b',
+              capabilities: ['completion', 'tools', 'thinking'],
+              details: { context_length: 262144 }
+            }
+          ]
+        }
+      }
+    }
+    if (method === 'GET' && path === '/api/ps') {
+      return { json: { models: loaded ? [{ name: 'qwen:4b', context_length: 4096 }] : [] } }
+    }
+    if (path === '/api/show') return { json: { model_info: { 'qwen.context_length': 262144 } } }
+    if (path === '/api/generate') {
+      loaded = body.keep_alive !== 0
+      return { json: { done: true } }
+    }
+    if (path === '/v1/chat/completions') {
+      return { deltas: [{ reasoning: 'thinking it over' }, { content: 'hello' }] }
+    }
+    return notFound
+  })
+}
+
+function connect(url: string, serverType: 'auto' | 'ollama' | 'openai' = 'auto'): LemonadeClient {
+  const client = new LemonadeClient('http://127.0.0.1:1/api/v1', '', 'Lemonade-Model')
+  client.setConnection(url, '', serverType)
+  return client
+}
+
+const ask = [{ role: 'user' as const, content: 'hi' }]
+const chats = (stub: Stub): Body[] =>
+  stub.requests.filter((r) => r.path === '/v1/chat/completions').map((r) => r.body)
+
+beforeEach(() => {
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+})
+
+afterEach(async () => {
+  vi.restoreAllMocks()
+  for (const server of servers.splice(0)) {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve())
+      server.closeAllConnections()
+    })
+  }
+})
+
+describe('detectServer()', () => {
+  it('tells Lemonade, Ollama and other servers apart', async () => {
+    // Lemonade also answers Ollama's root, so its health report decides.
+    const lemonade = await serve((_method, path) =>
+      path === '/api/v1/health'
+        ? { json: { status: 'ok', all_models_loaded: [] } }
+        : { text: 'Ollama is running' }
+    )
+    const other = await llamaCpp()
+    expect(await detectServer(lemonade.url, {})).toEqual({
+      kind: 'lemonade',
+      baseUrl: `${lemonade.url}/api/v1`
+    })
+    expect(await detectServer(`${(await ollama()).url}/api/v1`, {})).toMatchObject({
+      kind: 'ollama'
+    })
+    // An address left over from Lemonade still finds the server's /v1.
+    expect(await detectServer(`${other.url}/api/v1`, {})).toEqual({
+      kind: 'openai',
+      baseUrl: `${other.url}/v1`
+    })
+  })
+
+  it('leaves a server that refuses the key unidentified', async () => {
+    const locked = await serve(() => ({ status: 401, json: { error: 'no' } }))
+    expect(await detectServer(locked.url, {})).toBeNull()
+    expect(await detectServer('http://127.0.0.1:1', {})).toBeNull()
+  })
+})
+
+describe('server addresses', () => {
+  it('counts loopback, private and Tailscale addresses as private', () => {
+    const inside = [
+      '127.0.0.1',
+      '10.1.2.3',
+      '172.20.0.1',
+      '192.168.1.5',
+      '100.100.1.1',
+      '::1',
+      'fd7a::1',
+      '::ffff:c0a8:1'
+    ]
+    for (const ip of inside) expect(isPrivateIp(ip), ip).toBe(true)
+    for (const ip of ['8.8.8.8', '172.32.0.1', '100.128.0.1', '2001:db8::1', '::ffff:8.8.8.8']) {
+      expect(isPrivateIp(ip), ip).toBe(false)
+    }
+  })
+
+  it('judges a name by every address it has', async () => {
+    const scope = (addresses: string[]): Promise<string> =>
+      addressScope('http://box.example/v1', async () => addresses)
+    expect(await scope(['10.0.0.2'])).toBe('private')
+    expect(await scope(['10.0.0.2', '8.8.8.8'])).toBe('public')
+    expect(await scope([])).toBe('unknown')
+  })
+
+  it('sends nothing to a public address', async () => {
+    const fetched = vi.spyOn(globalThis, 'fetch')
+    const client = connect('http://203.0.113.5/v1', 'openai')
+    expect((await client.serverInfo()).blocked).toMatch(/public address/)
+    expect(await client.health()).toBe(false)
+    expect(await client.listModels()).toEqual([])
+    await expect(client.chat(ask, [])).rejects.toThrow(/public address/)
+    expect(fetched).not.toHaveBeenCalled()
+  })
+})
+
+describe('an OpenAI-compatible server', () => {
+  it('is recognised, with its chat model and context window', async () => {
+    const stub = await llamaCpp({ window: 16384 })
+    const client = connect(`${stub.url}/api/v1`)
+
+    expect(await client.health()).toBe(true)
+    expect(await client.serverInfo()).toEqual({ kind: 'openai', contextEditable: false })
+    expect(await client.listModels()).toMatchObject([
+      { name: 'nomic-embed-text.gguf', agentReady: false, active: false },
+      { id: QWEN, name: 'Qwen3.5-4B.gguf', agentReady: true, toolsUnknown: true, active: true }
+    ])
+    expect(await client.getContextInfo()).toMatchObject({
+      model: QWEN,
+      contextSize: 16384,
+      maxContextWindow: 262144,
+      source: 'server'
+    })
+  })
+
+  it('runs a tool call turn without any Lemonade request', async () => {
+    const stub = await llamaCpp({
+      window: 16384,
+      chat: () => ({
+        deltas: [
+          {
+            tool_calls: [
+              { index: 0, id: 'call_1', type: 'function', function: { name: 'read', arguments: '{}' } }
+            ]
+          }
+        ],
+        finish: 'tool_calls'
+      })
+    })
+    const client = connect(`${stub.url}/v1`)
+    client.setEnableThinking(false)
+    await client.serverInfo()
+    stub.requests.length = 0
+
+    const choice = await client.chat(ask, [
+      { type: 'function', function: { name: 'read', parameters: {} } }
+    ])
+
+    expect(choice.message.tool_calls?.[0]).toMatchObject({ function: { name: 'read' } })
+    expect(chats(stub)[0]).toMatchObject({
+      model: QWEN,
+      chat_template_kwargs: { enable_thinking: false }
+    })
+    expect(stub.requests.map((r) => r.path)).toEqual(['/v1/chat/completions'])
+  })
+
+  it('assumes a window when none is reported, and lets the user set it', async () => {
+    const client = connect((await llamaCpp()).url)
+
+    expect(await client.getContextInfo()).toMatchObject({ contextSize: 8192, source: 'default' })
+    expect((await client.serverInfo()).contextEditable).toBe(true)
+    expect(await client.setContextSize(32768)).toMatchObject({
+      contextSize: 32768,
+      source: 'override'
+    })
+  })
+
+  it('believes the window named by an overflow error', async () => {
+    const client = connect(
+      (
+        await llamaCpp({
+          chat: () => ({
+            status: 400,
+            json: {
+              error: {
+                message:
+                  'request (6010 tokens) exceeds the available context size (4096 tokens), try increasing it'
+              }
+            }
+          })
+        })
+      ).url
+    )
+
+    await expect(client.chat(ask, [])).rejects.toThrow(/exceeds the available context size/)
+
+    expect(await client.getContextInfo()).toMatchObject({ contextSize: 4096, source: 'server' })
+  })
+
+  it('drops the thinking switch for a model whose server refuses it', async () => {
+    const stub = await llamaCpp({
+      chat: (body) =>
+        body.chat_template_kwargs
+          ? { status: 400, json: { error: { message: 'unknown field' } } }
+          : said('hello')
+    })
+    const client = connect(stub.url)
+    client.setEnableThinking(false)
+
+    expect((await client.chat(ask, [])).message.content).toBe('hello')
+    await client.chat(ask, [])
+
+    expect(chats(stub).map((body) => Boolean(body.chat_template_kwargs))).toEqual([
+      true,
+      false,
+      false
+    ])
+  })
+})
+
+describe("vLLM's overflow messages", () => {
+  const limit = "This model's maximum context length is 4096 tokens. However, "
+
+  it.each([
+    [`${limit}your prompt contains at least 3585 input tokens, which exceeds the limit`, 3585],
+    [`${limit}your prompt fills it with 4200 input tokens, leaving no room for output`, 4200],
+    [`${limit}you requested 5000 tokens (4488 in the messages, 512 in the completion)`, 5000],
+    // Only characters are counted here, so all that's known is that it didn't fit.
+    [`${limit}your prompt contains 90000 characters (more than 65536 characters)`, 4097]
+  ])('gives the window the server runs: %s', (message, requested) => {
+    expect(parseContextOverflow(`400 ${message}`)).toEqual({ requested, available: 4096 })
+  })
+})
+
+describe('Ollama', () => {
+  it('offers local models only and loads one to learn its window', async () => {
+    const stub = await ollama()
+    const client = connect(stub.url)
+
+    expect((await client.listModels()).map((m) => [m.id, m.agentReady])).toEqual([
+      ['nomic:latest', false],
+      ['qwen:4b', true]
+    ])
+    const budget = await client.checkBudget(ask, [])
+
+    // A tenth of the window is left free: Ollama cuts off without saying so.
+    expect(budget).toMatchObject({ contextSize: 4096, source: 'server' })
+    expect(budget.budget).toBe(Math.floor(4096 * 0.9) - budget.reserve)
+    expect(stub.requests.some((r) => r.path === '/api/generate')).toBe(true)
+  })
+
+  it('counts every digit, so that numbers do not slip past the window', async () => {
+    const stub = await ollama()
+    const client = connect(stub.url)
+    const size = async (content: string): Promise<number> =>
+      (await client.checkBudget([{ role: 'user', content }], [])).estimatedTokens
+    const words = await size('a'.repeat(400))
+
+    expect(await size('7'.repeat(400))).toBe(words + 300)
+    // Image data is not text the model reads digit by digit.
+    expect(await size(`data:image/png;base64,${'7'.repeat(378)}`)).toBe(words)
+  })
+
+  it('asks for no thinking the way Ollama understands', async () => {
+    const stub = await ollama()
+    const client = connect(stub.url)
+    client.setEnableThinking(false)
+    const thoughts: string[] = []
+
+    await client.chat(ask, [], undefined, (delta) => thoughts.push(delta))
+
+    expect(chats(stub)[0]).toMatchObject({ model: 'qwen:4b', reasoning_effort: 'none' })
+    expect(chats(stub)[0]).not.toHaveProperty('chat_template_kwargs')
+    expect(thoughts).toEqual(['thinking it over'])
+  })
+
+  it('loads and unloads a model', async () => {
+    const stub = await ollama()
+    const client = connect(stub.url)
+
+    expect(await client.loadModel('qwen:4b')).toEqual({ ok: true })
+    expect(await client.unloadModel('qwen:4b')).toEqual({ ok: true })
+
+    expect(
+      stub.requests.filter((r) => r.path === '/api/generate').map((r) => r.body.keep_alive)
+    ).toEqual([undefined, 0])
+  })
+
+  it("keeps Lemonade's own model for when the user switches back", async () => {
+    const client = connect((await ollama()).url)
+    await client.listModels()
+    expect(client.activeModel).toBe('qwen:4b')
+
+    client.setConnection('http://127.0.0.1:1/api/v1', '', 'lemonade')
+
+    expect(client.activeModel).toBe('Lemonade-Model')
+    expect(client.modelSettings).toEqual({
+      model: 'Lemonade-Model',
+      serverModels: { ollama: 'qwen:4b' }
+    })
+  })
+})
