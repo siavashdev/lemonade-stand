@@ -32,7 +32,7 @@ The rules, invariants and safety rules of [SKILL.md](../SKILL.md) apply unchange
    ```
 
    If `hotfix/X.Y.Z` already exists (locally or on `origin`), check it out instead of creating it, and sync it as in SKILL.md Step 2. The fix commits belong on this branch. Ask how the user wants to supply the fix (they may have commits to cherry-pick).
-3. **Bump, notes, validate** (SKILL.md Steps 3, 4 and 5). The notes are a `## vX.Y.Z` section appended to `releases/vX.Y.md` that describes only the fix (style: the `## v0.10.1` and `## v0.8.1` sections in `releases/v0.10.md` and `releases/v0.8.md`); `git log --oneline --no-merges vBASE..HEAD` lists it.
+3. **Bump, notes, validate** (SKILL.md Steps 3, 4 and 5). The notes are a `## vX.Y.Z` section appended to `releases/vX.Y.md` that describes only the fix (style: the `## v0.10.1` and `## v0.8.1` sections in `releases/v0.10.md` and `releases/v0.8.md`); `git log --oneline --no-merges vBASE..HEAD` lists it. Tag-push workflows come from the tagged commit: bring the current CI and release workflow changes into the hotfix before tagging so the CI gate applies.
 4. **Confirm once** (SKILL.md Step 6). The remote actions to list are: push `hotfix/X.Y.Z`, open (or reuse) and merge the PR into `release/X.Y`, tag and push `vX.Y.Z`. Mention the forward-port to `main` as a follow-up. Then **commit** (SKILL.md Step 7).
 5. **Push and merge into the release branch**, as *one call*:
 

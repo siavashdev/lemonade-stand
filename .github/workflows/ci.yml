@@ -1,6 +1,7 @@
 # Continuous integration.
 #
-# Runs on every push to main and on every pull request targeting main. Two jobs:
+# Runs on pushes and pull requests to main, and is reusable by the Release
+# workflow for the exact tagged commit.
 #
 #   test          → type-check + unit tests + the filesystem MCP integration
 #                   test. Deterministic and network-light (only the `npx`
@@ -11,9 +12,6 @@
 #                   they run separately and are allowed to fail without blocking
 #                   a merge (continue-on-error).
 #
-# Make the `test` job a required check in branch protection to enforce green
-# tests before merging to main.
-
 name: CI
 
 on:
@@ -21,6 +19,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test
+        required: true
+        type: string
 
 jobs:
   test:
@@ -28,6 +32,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -54,6 +60,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -75,6 +83,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22

@@ -17,7 +17,7 @@ Placeholders: `X.Y.Z` = target version, `vPREV` = latest released tag, `<branch>
 
 ## Why the rules exist
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`. Its `gate` job (`scripts/check-release.mjs <tag>` + typecheck) and `audit` job (`npm audit --audit-level=high`) must pass before `build` (Windows, macOS, Linux) and `release` run. Notes are one file per minor line, `releases/vX.Y.md`. `X.Y.0` creates the line's GitHub Release (body = that file) and must also update the in-app What's new page, `releases/whats-new.html` (the gate compares it with the previous tag). A patch `X.Y.Z` adds no file: its notes are a `## vX.Y.Z` section in the same file, the gate only checks `package.json` against the tag (and that the `vX.Y.0` release exists), and `release` attaches the installers to the existing `vX.Y.0` release, refreshing its body and renaming its title to the new tag. A failure after tagging means deleting and re-pushing the tag, so reproduce `gate` and `audit` locally first (Step 5).
+Pushing a `v*` tag runs `.github/workflows/release.yml`. Its `gate` job (`scripts/check-release.mjs <tag>` + typecheck), `audit` job (`npm audit --audit-level=high`), and reusable CI workflow on the tagged commit must pass before `build` (Windows, macOS, Linux) and `release` run. An administrator can manually override CI only; never do this yourself without explicit approval. Notes are one file per minor line, `releases/vX.Y.md`. `X.Y.0` creates the line's GitHub Release (body = that file) and must also update the in-app What's new page, `releases/whats-new.html` (the gate compares it with the previous tag). A patch `X.Y.Z` adds no file: its notes are a `## vX.Y.Z` section in the same file, the gate only checks `package.json` against the tag (and that the `vX.Y.0` release exists), and `release` attaches the installers to the existing `vX.Y.0` release, refreshing its body and renaming its title to the new tag. Reproduce the gate and audit locally first (Step 5).
 
 ## Invariants
 
@@ -135,6 +135,18 @@ The app shows this page once after an install or upgrade, and from Help & prefer
 
 ## Step 5 - Validate (the pipeline's gate and audit, plus what PR CI runs)
 
+Before running the gate, review the changes since `vPREV`, including new features
+and their tests. Compare them with `.github/workflows/ci.yml`, `package.json`,
+`vitest.config.ts`, and `docs/TESTING.md`: verify that CI actually discovers and
+runs the relevant tests, including any required setup, platform jobs, and
+environment flags. `npm test` includes the default Vitest suite but skips opt-in
+tests; optional MCP tests are non-blocking, and model, real-file, and phone E2E
+tests need special prerequisites. Do not equate test discovery with feature
+coverage. Add missing suitable tests or CI setup before releasing; explicitly
+report tests/features that cannot run in CI and how they were validated. Stop
+and ask if a coverage gap cannot be resolved rather than silently shipping it.
+Repeat this review for a hotfix or a resumed release against its own `vPREV`.
+
 ```powershell
 node scripts/check-release.mjs vX.Y.Z   # exactly what the pipeline gate runs (a minor release also needs <notes>; a patch only needs the version to match)
 npm run typecheck                       # the gate runs this too
@@ -144,7 +156,7 @@ Select-String -Path releases/vX.Y.md -Pattern '\{VERSION\}|\{MAJOR\}|\{YYYY-MM-D
 Select-String -Path releases/vX.Y.md -SimpleMatch '## vX.Y.Z'   # patch only: must print the section you added
 ```
 
-All five take seconds. They read the working tree, so run them after Step 2's sync, on exactly the files that will ship.
+They read the working tree, so run them after Step 2's sync, on exactly the files that will ship.
 
 - If `node_modules` is missing or `npm ls --depth=0` fails, run `npm ci` first (it deletes `node_modules`; ask first if a dev server may be running).
 - Any failure: stop. Don't commit or tag. Show the failing output and the fix options (troubleshooting reference).
@@ -158,7 +170,7 @@ Nothing has been written to the remote yet. Show a compact plan and ask for the 
 - the What's new highlights (`X.Y.0` only);
 - commits since `vPREV` (count and the top few);
 - uncommitted files that would be committed, split into release files and everything else, flagging anything unexpected, and any files that will be left out (validation ran with them present);
-- validation results;
+- validation results, CI coverage of new features, and any tests that remain opt-in or were not run;
 - the remote actions: push the branch, open (or reuse) and merge the PR into `main`, tag and push `vX.Y.Z` (publishes a public GitHub Release once the pipeline finishes).
 
 Skip the question only when the user's request explicitly pre-approves the release (for example "go ahead" or "don't ask"). With `prepare-only` the plan is still shown, but the question only covers what gets committed. If the set of files to commit changes, re-run Step 5.
@@ -255,4 +267,4 @@ Only if there is still none, use the documented manual fallback, once:
 
 ## Step 11 - Report
 
-Short and factual: version and tag, PR link and merge commit, validation results, the run URL, and the release page (`<repo URL from git remote get-url origin, without .git>/releases/tag/vX.Y.0`, which appears when the workflow finishes; a patch updates the existing `vX.Y.0` page, renames its title to `vX.Y.Z` and adds the new installers beside the old ones, while the git tag and URL stay `vX.Y.0`). Remind the user that the README badge reads `main`, so it shows the new version as soon as the PR merges, before the pipeline has published the release. Mention that `gate` and `audit` must pass before any installer is built, and give the next-sprint commands from RELEASING.md (`git checkout -b release/<next>`, `git push --set-upstream origin release/<next>`).
+Short and factual: version and tag, PR link and merge commit, validation results, any CI coverage gaps, the run URL, and the release page (`<repo URL from git remote get-url origin, without .git>/releases/tag/vX.Y.0`, which appears when the workflow finishes; a patch updates the existing `vX.Y.0` page, renames its title to `vX.Y.Z` and adds the new installers beside the old ones, while the git tag and URL stay `vX.Y.0`). Remind the user that the README badge reads `main`, so it shows the new version as soon as the PR merges, before the pipeline has published the release. Mention that `gate`, `audit` and CI must pass before any installer is built unless an administrator manually overrides CI, and give the next-sprint commands from RELEASING.md (`git checkout -b release/<next>`, `git push --set-upstream origin release/<next>`).

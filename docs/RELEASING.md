@@ -118,10 +118,18 @@ every patch.
 
 ### 3. Validate locally (the gate)
 
+Review all changes since the previous release, including new features and their
+tests, against [CI](../.github/workflows/ci.yml), `package.json`,
+`vitest.config.ts`, and [the testing guide](TESTING.md). Check discovery, setup,
+platform coverage and opt-in flags; add suitable missing tests or CI setup before
+releasing. Explicitly report tests that cannot run in CI and how the features
+were validated. If a coverage gap cannot be resolved, stop and ask.
+
 ```powershell
 npm run check-release      # version valid; minor releases also need their notes file
 npm run typecheck
 npm run audit              # fails on any high/critical dependency vulnerability
+npm test
 ```
 
 Optionally build the installer for your OS to smoke-test packaging:
@@ -158,20 +166,40 @@ Pushing the `v*` tag triggers [`.github/workflows/release.yml`](../.github/workf
 1. **gate**: runs `check-release.mjs "<tag>"` and a type-check. For a patch it
    also confirms the `vX.Y.0` GitHub Release exists. It checks out the full
    history, so the What's new page can be compared with the previous tag.
-2. **audit**: scans npm dependencies with `npm audit` and fails on any
+2. **CI**: runs the same CI workflow against the exact tagged commit. Core
+   tests and the Windows/macOS Documents jobs must pass; optional uvx tests
+   remain non-blocking. Model evaluations, real-file samples and phone E2E
+   tests are opt-in, not part of this gate.
+3. **audit**: scans npm dependencies with `npm audit` and fails on any
    high/critical advisory.
-3. **build**: packages installers on Windows, macOS, and Linux in parallel, then
+4. **build**: packages installers on Windows, macOS, and Linux in parallel, then
    copies each installer to a stable, architecture-specific download filename.
-4. **release**: for `X.Y.0`, creates the GitHub Release; for a patch, updates the
+5. **release**: for `X.Y.0`, creates the GitHub Release; for a patch, updates the
    line's existing `vX.Y.0` release. Either way the body is `releases/vX.Y.md`,
    the title is the tag being built (so it reads `v0.14.1` after that patch),
    and every installer is attached. Same-named files (the stable download
    names) are replaced, so the README links serve the newest patch. The release
    page keeps the installers of earlier patches next to them.
 
-Both **gate** and **audit** must pass before any build runs. If either fails
-(missing notes, tag mismatch, or a vulnerable dependency), no build runs and no
-release is created, fix the issue, then retag.
+**Gate**, **audit**, and **CI** must pass before any build or release. If one
+fails, fix the issue and release the corrected commit. CI runs again on manual
+workflow dispatch as well as tag pushes; it is not dependent on branch
+protection or a previous PR check.
+
+In an exceptional case a repository administrator can manually dispatch the
+Release workflow for an existing tag with `override_ci` enabled:
+`gh workflow run release.yml --ref main -f tag=vX.Y.Z -f override_ci=true`.
+The workflow checks that both the original actor and the actor triggering a
+rerun have admin access; an API error or lack of access fails closed. CI still
+runs, but its failure no longer blocks that run. The release gate and audit
+cannot be overridden this way. Document the reason and results in the release
+record.
+
+Tag-push workflows use the workflow files in the tagged commit. A hotfix based
+on an older release must include the current release and CI workflow changes
+before it is tagged. These checks do not prevent someone with sufficient
+repository access from publishing a release directly through the GitHub UI or
+API.
 
 > A vulnerability found here means a dependency needs updating. Run
 > `npm audit fix` (or bump the offending package), commit, and retag.

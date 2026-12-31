@@ -10,6 +10,7 @@
 #             (X.Y.Z, Z > 0) needs nothing more, but the vX.Y.0 GitHub Release
 #             must already exist because the patch is attached to it. Also runs a
 #             type-check.
+#   ci      → runs the CI workflow against the exact tagged commit.
 #   audit   → scans npm dependencies for known vulnerabilities and blocks the
 #             release on any high/critical advisory (npm audit).
 #   build   → builds and packages installers on Windows, macOS and Linux.
@@ -18,10 +19,8 @@
 #             every installer is attached. Stable-name installers are replaced,
 #             so the README download links follow the newest patch.
 #
-# Both `gate` and `audit` are hard prerequisites for `build`, so no installer is
-# ever produced for a tag that lacks its notes or ships a known-vulnerable
-# dependency. Tags from before this layout (one notes file per version) still
-# work: the gate reports them as `legacy`.
+# The gate, audit and CI are prerequisites for builds and publication. A
+# repository administrator can explicitly override only CI in a manual run.
 
 name: Release
 
@@ -37,6 +36,11 @@ on:
         description: 'Tag to build (e.g. v0.0.1). Required for manual runs.'
         required: true
         type: string
+      override_ci:
+        description: 'Administrator override: publish even if CI fails'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -53,12 +57,39 @@ jobs:
       kind: ${{ steps.gate.outputs.kind }}
       notes: ${{ steps.gate.outputs.notes }}
       release_tag: ${{ steps.gate.outputs.release_tag }}
+      sha: ${{ steps.commit.outputs.sha }}
+      ci_override: ${{ steps.override.outputs.enabled }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.RELEASE_TAG }}
           # Tags, to compare the What's new page with the previous release's.
           fetch-depth: 0
+      - name: Record tagged commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Authorize manual CI override
+        id: override
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OVERRIDE_CI: ${{ inputs.override_ci }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ "$OVERRIDE_CI" != "true" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for user in "$ACTOR" "$TRIGGERING_ACTOR"; do
+            permission=$(gh api "repos/$REPOSITORY/collaborators/$user/permission" --jq .permission)
+            if [ "$permission" != "admin" ]; then
+              echo "::error::CI override requires a repository administrator; $user has $permission."
+              exit 1
+            fi
+          done
+          echo "::warning::CI override authorized by $ACTOR (triggered by $TRIGGERING_ACTOR)."
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -80,13 +111,21 @@ jobs:
       - name: Type-check
         run: npm run typecheck
 
+  ci:
+    name: Release CI
+    needs: gate
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.gate.outputs.sha }}
+
   audit:
     name: Dependency vulnerability scan
+    needs: gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ needs.gate.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -98,7 +137,8 @@ jobs:
 
   build:
     name: Build ${{ matrix.os }}
-    needs: [gate, audit]
+    needs: [gate, audit, ci]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.audit.result == 'success' && (needs.ci.result == 'success' || needs.gate.outputs.ci_override == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -113,7 +153,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ needs.gate.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -160,16 +200,14 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [gate, audit, build]
+    needs: [gate, audit, ci, build]
     runs-on: ubuntu-latest
-    # Publish as long as the gate and audit passed and the run wasn't cancelled,
-    # even if one platform's build failed, so a single flaky/broken OS leg can't
-    # block shipping the installers that did build successfully.
-    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.audit.result == 'success' }}
+    # A failed platform build can still publish the installers that succeeded.
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.audit.result == 'success' && (needs.ci.result == 'success' || needs.gate.outputs.ci_override == 'true') }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ needs.gate.outputs.sha }}
       - name: Download all installers
         uses: actions/download-artifact@v4
         with:

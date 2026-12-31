@@ -28,5 +28,5 @@ Re-run Step 5 on the state you are about to ship, and get a fresh go-ahead (Step
 | Push rejected, or merge refused by `--match-head-commit` | The branch moved. Back to Step 2 (fetch and integrate), Step 5, push again. Never force. |
 | PR cannot be merged | Conflicts: stop and report (offer to merge `origin/main` into the release branch and resolve with the user). Required reviews or checks: see Step 8. Never `--admin`. |
 | Tag already on `origin` | Do not redo it. Check Step 10, and use its dispatch fallback if no run exists. Re-creating a tag needs explicit approval: `git tag -d vX.Y.Z` then `git push origin --delete vX.Y.Z`, fix, merge, and tag again. Deleting a tag does not remove a GitHub Release that was already published. |
-| Pipeline fails after tagging | No build runs and no release is created when `gate` or `audit` fails. Fix on the release branch, PR and merge, then retag (needs approval as above). |
+| Pipeline fails after tagging | No build runs and no release is created when `gate`, `audit` or required CI fails. Fix on the release branch, PR and merge, then retag (needs approval as above). An administrator may manually override CI only; see the release guide. Never use the override without explicit approval. |
 | `gh` is not authenticated | Ask the user to run `gh auth login`. |
