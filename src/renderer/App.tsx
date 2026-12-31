@@ -98,6 +98,7 @@ import {
   SunIcon,
   TrashIcon
 } from './icons'
+import OLLAMA_STARTERS from '../shared/ollama-starters.json'
 import { LogViewer } from './LogViewer'
 import { MonitorPanel } from './MonitorPanel'
 import { MonitorPill } from './MonitorPill'
@@ -637,9 +638,7 @@ export function App(): JSX.Element {
     const poll = async (): Promise<void> => {
       const jobs = await window.api.listDownloads().catch(() => [] as DownloadJob[])
       if (!alive) return
-      const byId: Record<string, DownloadJob> = {}
-      for (const j of jobs) byId[j.modelName] = j
-      setDownloads(byId)
+      setDownloads(Object.fromEntries(jobs.map((j) => [j.modelName, j])))
       for (const j of jobs) {
         if (j.complete && j.status === 'completed') {
           void window.api.controlDownload(j.id, 'remove').catch(() => {})
@@ -654,7 +653,7 @@ export function App(): JSX.Element {
     }
   }, [])
 
-  // Start a server-owned download and optimistically show it right away (the
+  // Start a download and optimistically show it right away (the
   // poll above then keeps it live). Throws so the Models panel can surface a
   // start failure inline.
   const downloadModel = async (id: string): Promise<void> => {
@@ -664,8 +663,8 @@ export function App(): JSX.Element {
 
   // Cancel + remove a download job, dropping it from the indicator immediately.
   const cancelModelDownload = async (job: DownloadJob): Promise<void> => {
-    await window.api.controlDownload(job.id, 'cancel').catch(() => {})
-    await window.api.controlDownload(job.id, 'remove').catch(() => {})
+    await window.api.controlDownload(job.id, 'cancel')
+    await window.api.controlDownload(job.id, 'remove')
     setDownloads((prev) => {
       const next = { ...prev }
       delete next[job.modelName]
@@ -4456,10 +4455,7 @@ function LoadedModelsPopover({
   )
 }
 
-// The Models slide-over: lists the models the server knows about and lets the
-// user load one as the agent's chat model. Models whose labels advertise
-// tool-calling are highlighted and sorted first, since those are the ones that
-// work well in the agent loop. Downloading, deleting and Omni are Lemonade's.
+// The Models slide-over lists the server's models and highlights tool calling.
 function Models({
   server,
   onClose,
@@ -4478,7 +4474,7 @@ function Models({
   /** Id of the model currently being loaded into memory, or null. */
   busyId: string | null
   setBusyId: (id: string | null) => void
-  /** Start a server-owned download; rejects if the server refuses to start it. */
+  /** Start a download; rejects if it cannot be started. */
   onDownload: (id: string) => Promise<void>
   /** Cancel and remove a download job. */
   onCancelDownload: (job: DownloadJob) => Promise<void>
@@ -4486,6 +4482,7 @@ function Models({
   const [models, setModels] = useState<ModelInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [pullName, setPullName] = useState('')
   // Quick-access filter across the catalogue.
   const [filter, setFilter] = useState<'all' | 'recommended' | 'agent'>('all')
   // Free-text search across model id, capability labels, and Omni components.
@@ -4501,7 +4498,7 @@ function Models({
     window.api
       .listModels()
       .then(setModels)
-      .catch(() => setModels([]))
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
       .finally(() => setLoading(false))
   }
 
@@ -4518,6 +4515,9 @@ function Models({
       const now = downloads[name]
       const wasActive = before.running || before.status === 'downloading'
       if (wasActive && (!now || now.complete || now.status === 'completed')) finished = true
+    }
+    if (Object.values(downloads).some((job) => job.complete && !prev[job.modelName]?.complete)) {
+      finished = true
     }
     prevDownloads.current = downloads
     if (finished) refresh()
@@ -4538,17 +4538,24 @@ function Models({
     }
   }
 
-  async function download(id: string): Promise<void> {
+  async function download(id: string): Promise<boolean> {
     setError(null)
     try {
       await onDownload(id)
+      return true
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+      return false
     }
   }
 
   async function cancelDownload(job: DownloadJob): Promise<void> {
-    await onCancelDownload(job)
+    setError(null)
+    try {
+      await onCancelDownload(job)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
   }
 
   async function unload(id: string): Promise<void> {
@@ -4594,11 +4601,24 @@ function Models({
     return haystack.includes(query)
   }
   const lemonade = server === 'lemonade'
+  const ollama = server === 'ollama'
+  const ollamaJobs = ollama
+    ? Object.values(downloads).filter((job) => job.id.startsWith('ollama:') &&
+        (isDownloadInFlight(job) || job.status === 'error'))
+    : []
+  const installed = (name: string): boolean =>
+    models.some((m) => m.id === name || m.id === `${name}:latest`)
+  const starters = ollama ? OLLAMA_STARTERS.filter(({ id }) => !installed(id)) : []
+  const requestedModel = pullName.trim()
+  const canPull = !!requestedModel && !installed(requestedModel) &&
+    !ollamaJobs.some((job) => job.modelName === requestedModel && isDownloadInFlight(job))
   // Nothing to filter by when the server never says which models call tools.
   const filterable = lemonade || models.some(agentModel)
 
   // Downloads in progress stay on top whatever the tab, filter or search says.
-  const { downloading, rest } = splitDownloading(models, downloads)
+  const { downloading, rest } = lemonade
+    ? splitDownloading(models, downloads)
+    : { downloading: [], rest: models }
   const inTab = tab === 'downloaded' ? rest.filter((m) => m.downloaded) : rest
   const filtered = inTab.filter((m) => matchesFilter(m) && matchesSearch(m))
   const { loaded, llms, others } = groupModels(filtered)
@@ -4613,7 +4633,7 @@ function Models({
       model={m}
       server={server}
       busy={busyId === m.id}
-      download={downloads[m.id]}
+      download={lemonade ? downloads[m.id] : undefined}
       onLoad={() => void load(m.id)}
       onUnload={() => void unload(m.id)}
       onDownload={() => void download(m.id)}
@@ -4629,11 +4649,9 @@ function Models({
           <div>
             <h2><CpuChipIcon /> Models</h2>
             <p className="pantry-sub">
-              {lemonade
+              {lemonade || ollama
                 ? 'Download or load a model to run the agent'
-                : server === 'ollama'
-                  ? 'Load a model to run the agent'
-                  : 'Pick a model to run the agent'}
+                : 'Pick a model to run the agent'}
             </p>
           </div>
           <button className="pantry-close" onClick={onClose} aria-label="Close" title="Close">
@@ -4702,17 +4720,69 @@ function Models({
         </div>}
 
         <div className="pantry-list">
+          {ollama && (
+            <>
+              <div className="pantry-section">Pull from Ollama</div>
+              <div className="pantry-card ollama-pull">
+                <form
+                  className="ollama-pull-form"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    if (!canPull) return
+                    void download(requestedModel).then((started) => {
+                      if (started) setPullName((current) => current.trim() === requestedModel ? '' : current)
+                    })
+                  }}
+                >
+                  <input
+                    className="models-search-input"
+                    aria-label="Ollama model name"
+                    placeholder="Model name or hf.co/owner/repo:tag"
+                    value={pullName}
+                    onChange={(e) => setPullName(e.target.value)}
+                    required
+                  />
+                  <button type="submit" className="btn-on btn-inline" disabled={!canPull}>
+                    <ArrowDownTrayIcon /> Pull
+                  </button>
+                </form>
+                {starters.length > 0 && (
+                  <div className="ollama-starters">
+                    <span className="card-status">Suggested for tools</span>
+                    {starters.map(({ id, size }) => (
+                      <button key={id} className="filter-chip" onClick={() => setPullName(id)}>
+                        {id} · {size}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {ollamaJobs.map((job) => (
+                <div key={job.id} className="pantry-card">
+                  <div className="card-main">
+                    <div className="card-title"><span className="card-name">{job.modelName}</span></div>
+                    {job.status === 'error'
+                      ? <div className="card-status err" role="alert">Download failed: {job.error}</div>
+                      : <ModelDownloadProgress job={job} />}
+                  </div>
+                  <div className="card-actions">
+                    {job.status === 'error'
+                      ? <>
+                          <button className="btn-on" onClick={() => void download(job.modelName)}>Retry</button>
+                          <button className="btn-off" onClick={() => void cancelDownload(job)}>Dismiss</button>
+                        </>
+                      : <button className="btn-off" onClick={() => void cancelDownload(job)}>Cancel</button>}
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
           {loading && <div className="pantry-empty">Loading models…</div>}
           {!loading && models.length === 0 && (
             <div className="pantry-empty">
-              {server === 'ollama' ? (
-                <>
-                  No models found. Add one with <code>ollama pull</code>, and check that Ollama is
-                  running.
-                </>
-              ) : (
-                `No models reported. Is the ${lemonade ? 'Lemonade ' : ''}server running?`
-              )}
+              {ollama
+                ? 'No models reported. If Ollama is running, pull a model to get started.'
+                : `No models reported. Is the ${lemonade ? 'Lemonade ' : ''}server running?`}
             </div>
           )}
           {error && <div className="card-status err">{error}</div>}
@@ -4768,6 +4838,31 @@ function Models({
             : "Loading swaps the server's active model."}
         </footer>
       </aside>
+    </div>
+  )
+}
+
+function ModelDownloadProgress({ job }: { job: DownloadJob }): JSX.Element {
+  const percent = Math.round(job.percent)
+  const pending = job.id.startsWith('ollama:') && !job.bytesTotal
+  return (
+    <div className="dl-progress" role="status" aria-live="polite">
+      <div className={`dl-bar${pending ? ' indeterminate' : ''}`}>
+        <div
+          className={`dl-fill ${job.status === 'paused' ? 'paused' : ''}`}
+          style={pending ? undefined : { width: `${Math.max(2, percent)}%` }}
+        />
+      </div>
+      <div className="dl-meta">
+        <span>
+          {pending ? 'Preparing download…' : `${job.status === 'paused' ? 'Paused' : 'Downloading'} · ${percent}%`}
+        </span>
+        {!pending && <span>
+          {formatBytes(job.bytesDownloaded)}
+          {job.bytesTotal > 0 ? ` / ${formatBytes(job.bytesTotal)}` : ''}
+          {job.totalFiles && job.totalFiles > 1 ? ` · file ${job.fileIndex ?? 1}/${job.totalFiles}` : ''}
+        </span>}
+      </div>
     </div>
   )
 }
@@ -4843,29 +4938,7 @@ function ModelCard({
             .filter(Boolean)
             .join(' · ')}
         </div>
-        {downloading && (
-          <div className="dl-progress" role="status" aria-live="polite">
-            <div className="dl-bar">
-              <div
-                className={`dl-fill ${download!.status === 'paused' ? 'paused' : ''}`}
-                style={{ width: `${Math.max(2, Math.round(download!.percent))}%` }}
-              />
-            </div>
-            <div className="dl-meta">
-              <span>
-                {download!.status === 'paused' ? 'Paused' : 'Downloading'} ·{' '}
-                {Math.round(download!.percent)}%
-              </span>
-              <span>
-                {formatBytes(download!.bytesDownloaded)}
-                {download!.bytesTotal > 0 ? ` / ${formatBytes(download!.bytesTotal)}` : ''}
-                {download!.totalFiles && download!.totalFiles > 1
-                  ? ` · file ${download!.fileIndex ?? 1}/${download!.totalFiles}`
-                  : ''}
-              </span>
-            </div>
-          </div>
-        )}
+        {downloading && download && <ModelDownloadProgress job={download} />}
         {failed && (
           <div className="card-status err">
             Download failed{download?.error ? `: ${download.error}` : ''}

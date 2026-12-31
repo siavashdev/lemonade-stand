@@ -1,6 +1,6 @@
 # Lemonade Stand , User Guide
 
-Lemonade Stand is a desktop agent that runs a local model (served by `lemond`)
+Lemonade Stand is a desktop agent that connects to a local [model server](#model-servers)
 and lets it call **tools** provided by **MCP servers**. You stock those tools
 from the **Pantry** (the Market), then just talk to the agent in plain English and
 it decides when to reach for a tool. Before any tool runs, you'll see an
@@ -104,10 +104,88 @@ OpenAI-compatible.
 |---|---|---|---|
 | Usual address | `http://localhost:13305/api/v1` | `http://localhost:11434/v1` | the server's `/v1` address (llama.cpp: `http://localhost:8080/v1`) |
 | Context size | set from the app | set on the server | read from the server; if it doesn't say, you enter it |
-| Models | load, unload, download, delete | load, unload | select |
+| Models | load, unload, download, delete | load, unload, pull from the desktop | select |
 | Monitoring, server logs, spoken replies, mic, Omni, the Lemonade tool server | Yes | No | No |
 
 The app remembers the chat model you pick for each kind of server.
+
+### First-run walkthrough: Ollama
+
+You don't need Lemonade Server for this. Ollama runs the model; Lemonade Stand
+connects to it and provides the chat and tools. Use a build of Lemonade Stand
+that has **Server type** in the connection menu (v2.0 or later).
+
+1. **Install and start Ollama.** Get it from [ollama.com/download](https://ollama.com/download).
+   If Ollama is already running, open its settings and set the context length to
+   **16,384** or higher if that option is available. To start it manually with
+   that setting, quit the running Ollama app or stop its service first (on Linux
+   with systemd, `sudo systemctl stop ollama`); otherwise the port will already
+   be in use. Leave the server terminal open.
+
+   Linux or macOS:
+
+   ```sh
+   OLLAMA_CONTEXT_LENGTH=16384 ollama serve
+   ```
+
+   Windows PowerShell:
+
+   ```powershell
+   $env:OLLAMA_CONTEXT_LENGTH = '16384'
+   ollama serve
+   ```
+
+2. **Connect Lemonade Stand.** Click the server status at the bottom of the
+   desktop app, even if it says **Server offline**. Set **Server type** to
+   **Ollama**, or leave it on **Auto**. Enter `http://localhost:11434/v1` in
+   **Base URL**, leave **API key** blank for a standard local install, and
+   click **Save & connect**. The status should go online; in Auto mode the
+   menu should say **Auto (found Ollama)**.
+3. **Download a tool-capable model.** In the desktop **Models** panel, under
+   **Pull from Ollama**, choose the suggested `qwen3.5:4b` (~3.3 GB) or enter
+   its name, then click **Pull**. The download shows progress and can be
+   cancelled. Keep the desktop app open until it finishes; Ollama saves the
+   model on the machine running the server, and it then appears in the picker.
+   The suggestions range from Qwen3.5 0.8B (~1.3 GB) and Ministral 3 (~3 GB)
+   to GPT-OSS 20B (~14 GB), Qwen3.8 (~18 GB), and Qwen4 (~37 GB). These
+   figures are download sizes; running a model, especially with a large
+   context, takes extra memory. Keep Ollama up to date for the newest tags.
+   If you don't see **Pull from Ollama** in your build, run
+   `ollama pull qwen3.5:4b` in a second terminal instead.
+4. **Pick a model and try chat.** Open **Models** in the status bar and use
+   **Use** or **Load** on `qwen3.5:4b` if it isn't active. Start a **New Session**
+   and send `Reply with exactly: Ollama is connected.` Look for a reply and
+   confirm the context indicator reports **16,384** or higher once the model is
+   running.
+5. **Try a real tool call.** Create a scratch folder with a file named `hello.txt`
+   containing `lemon`. In **Pantry**, find **Filesystem**, click **Browse…** to
+   choose that folder, then click **Add** (or **Update folder** and **Enable** if
+   already configured and disabled). Restart the app if you changed the Pantry
+   setup, then ask `Use the
+   Filesystem tool to read hello.txt from my allowed folder. What does it say?`
+   Approve the read if prompted. Look for a Filesystem tool call in the
+   transcript and confirm it reports `lemon`. A plain chat reply alone doesn't
+   verify tool use.
+
+If the app stays offline, check that `ollama list` works and that the app's URL
+uses the same host and port as Ollama. If chat works but the tool test fails,
+check the active model, Pantry setup, and context indicator. The picker also
+accepts names from the [Ollama library](https://ollama.com/search) and
+compatible Hugging Face GGUF references (`hf.co/owner/repo:tag`). If you cancel
+or quit during a pull, pull the same name again to resume where Ollama can.
+Ollama's tool-support label describes what the server reports, not how
+reliably a particular model will call tools.
+
+### Connect a different OpenAI-compatible server
+
+Start the server and load a chat model that supports tool calling. In the same
+connection menu, choose **OpenAI-compatible**, enter the server's API base URL
+(for example, `http://localhost:8080/v1` for llama.cpp), add a key only if the
+server requires one, and click **Save & connect**. Then use steps 4 and 5 above
+with your own model. If the server doesn't report its context size, use the
+context button in the status bar to enter the size configured on the server.
+
+### Connection limits
 
 **Local and private addresses only.** Apart from Lemonade, the app only uses a
 server on this computer or your private network (including Tailscale), so your

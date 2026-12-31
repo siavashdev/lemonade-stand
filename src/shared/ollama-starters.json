@@ -1,0 +1,8 @@
+[
+  { "id": "qwen3.5:0.8b", "size": "~1.3 GB" },
+  { "id": "ministral-3:3b", "size": "~3 GB" },
+  { "id": "qwen3.5:4b", "size": "~3.3 GB" },
+  { "id": "gpt-oss:20b", "size": "~14 GB" },
+  { "id": "qwen3.8:27b-q4_K_M", "size": "~18 GB" },
+  { "id": "qwen4:35b-a3b-q4_K_M", "size": "~37 GB" }
+]

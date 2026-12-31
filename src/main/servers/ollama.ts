@@ -1,5 +1,6 @@
 // Ollama: chat goes through its OpenAI routes; models, context size and loading
 // through its own /api routes.
+import type { DownloadJob } from '@shared/types'
 import {
   requestJson,
   serverRoot,
@@ -37,6 +38,124 @@ const LOAD_TIMEOUT_MS = 300_000
 const same = (listed: string | undefined, id: string): boolean =>
   listed === id || listed === `${id}:latest`
 
+interface PullUpdate {
+  status?: string
+  error?: string
+  digest?: string
+  total?: number
+  completed?: number
+}
+
+async function pullModel(
+  root: string,
+  headers: Record<string, string>,
+  job: DownloadJob,
+  signal: AbortSignal
+): Promise<void> {
+  const response = await fetch(`${root}/api/pull`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ model: job.modelName, stream: true }),
+    signal
+  })
+  if (!response.ok) {
+    throw new Error(`Ollama returned ${response.status}: ${(await response.text()) || response.statusText}`)
+  }
+  if (!response.body) throw new Error('Ollama did not return download progress.')
+
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  const layers = new Map<string, { total: number; completed: number }>()
+  let pending = ''
+  const update = (line: string): boolean => {
+    if (!line.trim()) return false
+    const progress = JSON.parse(line) as PullUpdate
+    if (progress.error) throw new Error(progress.error)
+    if (progress.status === 'success') return true
+    const total = progress.total
+    if (progress.digest && typeof total === 'number' && Number.isFinite(total) && total > 0) {
+      layers.set(progress.digest, {
+        total,
+        completed: typeof progress.completed === 'number' && Number.isFinite(progress.completed)
+          ? Math.min(total, Math.max(0, progress.completed))
+          : 0
+      })
+      job.bytesTotal = 0
+      job.bytesDownloaded = 0
+      for (const layer of layers.values()) {
+        job.bytesTotal += layer.total
+        job.bytesDownloaded += layer.completed
+      }
+      // Ollama announces layers as it encounters them, not up front.
+      job.percent = Math.min(99, Math.round(100 * job.bytesDownloaded / job.bytesTotal))
+    }
+    return false
+  }
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        if (update(pending)) return
+        throw new Error('Ollama ended the download without reporting success.')
+      }
+      const lines = (pending + value).split('\n')
+      pending = lines.pop() ?? ''
+      for (const line of lines) if (update(line)) return
+    }
+  } finally {
+    // Don't let stream teardown mask a pull error or a user cancellation.
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+function ollamaDownloads(root: string, headers: Record<string, string>): NonNullable<ServerAdapter['downloads']> {
+  const jobs = new Map<string, { job: DownloadJob; controller: AbortController }>()
+  return {
+    start(model: string): DownloadJob {
+      const modelName = typeof model === 'string' ? model.trim() : ''
+      if (!modelName || /\s|:\/\//.test(modelName)) {
+        throw new Error('Enter an Ollama model name such as qwen3.5:4b, not a URL.')
+      }
+      const id = `ollama:${modelName}`
+      const current = jobs.get(id)
+      if (current?.job.running) return { ...current.job }
+      const controller = new AbortController()
+      const job: DownloadJob = {
+        id, modelName, status: 'downloading', running: true,
+        percent: 0, bytesDownloaded: 0, bytesTotal: 0, complete: false
+      }
+      jobs.set(id, { job, controller })
+      void pullModel(root, headers, job, controller.signal)
+        .then(() => {
+          if (controller.signal.aborted) return
+          Object.assign(job, { percent: 100, status: 'completed', complete: true, running: false })
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return
+          Object.assign(job, { status: 'error', running: false, error: error instanceof Error ? error.message : String(error) })
+        })
+      return { ...job }
+    },
+    list: () => [...jobs.values()].map(({ job }) => ({ ...job })),
+    control(id, action) {
+      if (action === 'pause') throw new Error('Ollama downloads support cancel, not pause.')
+      const entry = jobs.get(id)
+      if (!entry) return
+      if (action === 'cancel') {
+        if (!entry.job.running) return
+        Object.assign(entry.job, { running: false, status: 'cancelled' })
+        entry.controller.abort()
+      } else if (!entry.job.running) {
+        jobs.delete(id)
+      }
+    },
+    abortAll() {
+      for (const { controller } of jobs.values()) controller.abort()
+      jobs.clear()
+    }
+  }
+}
+
 export function ollamaAdapter({ baseUrl, headers }: AdapterConnection): ServerAdapter {
   const root = serverRoot(baseUrl)
   const tags = async (): Promise<Tag[]> =>
@@ -60,6 +179,7 @@ export function ollamaAdapter({ baseUrl, headers }: AdapterConnection): ServerAd
 
   return {
     kind: 'ollama',
+    downloads: ollamaDownloads(root, headers),
 
     async listModels(): Promise<ServerModel[] | null> {
       let list: Tag[]

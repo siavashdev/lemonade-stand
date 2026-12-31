@@ -23,6 +23,7 @@
     "test:eval:documents": "cross-env LEMONADE_EVAL=1 vitest run test/documents-agent.eval.test.ts --disableConsoleIntercept",
     "test:optional": "cross-env RUN_UVX_TESTS=1 vitest run",
     "check-release": "node scripts/check-release.mjs",
+    "check-models": "node scripts/check-ollama-models.mjs",
     "audit": "npm audit --audit-level=high",
     "fetch-uv": "node scripts/fetch-uv.mjs",
     "fetch-officecli": "node scripts/fetch-officecli.mjs",

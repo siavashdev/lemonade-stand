@@ -133,6 +133,15 @@ The app shows this page once after an install or upgrade, and from Help & prefer
 - Keep it self-contained (inline `<style>` and SVG; no scripts, links or remote files) and use the theme variables.
 - In Step 6, list the highlights and tell the user to preview the file in a browser.
 
+### Suggested Ollama models (`X.Y.0` only)
+
+Run `npm run check-models` (warns only; needs network) and look for newer
+tool-calling models at <https://ollama.com/search?c=tools&o=newest>. Follow
+"Review the suggested Ollama models" in RELEASING.md. Propose changes to
+`src/shared/ollama-starters.json` and the User Guide list, and ask before making
+them; pulls can be many GB. Report the result in Step 6, including models not
+tool-tested or a check that could not run. Never block the release on it.
+
 ## Step 5 - Validate (the pipeline's gate and audit, plus what PR CI runs)
 
 Before running the gate, review the changes since `vPREV`, including new features

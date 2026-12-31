@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createServer, type Server } from 'node:http'
+import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { Agent } from '../src/main/agent/loop'
 import { LemonadeClient } from '../src/main/lemonade/client'
 import { addressScope, isPrivateIp } from '../src/main/servers/address'
 import { detectServer } from '../src/main/servers/detect'
 import { parseContextOverflow } from '../src/main/lemonade/models'
+import type { AgentEvent } from '../src/shared/types'
+import { READ } from './helpers/scripted-agent'
 
 // Stand-ins for model servers other than Lemonade, shaped like llama.cpp and
 // Ollama answer, with the real LemonadeClient talking to them.
@@ -18,6 +21,7 @@ interface Reply {
   /** Streamed as chat completion chunks. */
   deltas?: Body[]
   finish?: string
+  pull?: (response: ServerResponse) => void
 }
 
 interface Stub {
@@ -39,6 +43,11 @@ async function serve(handler: (method: string, path: string, body: Body) => Repl
       const path = req.url ?? '/'
       stub.requests.push({ method, path, body })
       const reply = handler(method, path, body)
+      if (reply.pull) {
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
+        reply.pull(res)
+        return
+      }
       if (reply.deltas) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
         const chunk = (delta: Body, finish: string | null): string =>
@@ -96,7 +105,9 @@ function llamaCpp(
   })
 }
 
-function ollama(): Promise<Stub> {
+function ollama(
+  options: { window?: number; chat?: (body: Body) => Reply; pull?: (body: Body) => Reply } = {}
+): Promise<Stub> {
   let loaded = false
   return serve((method, path, body) => {
     if (method === 'GET' && path === '/') return { text: 'Ollama is running' }
@@ -116,15 +127,16 @@ function ollama(): Promise<Stub> {
       }
     }
     if (method === 'GET' && path === '/api/ps') {
-      return { json: { models: loaded ? [{ name: 'qwen:4b', context_length: 4096 }] : [] } }
+      return { json: { models: loaded ? [{ name: 'qwen:4b', context_length: options.window ?? 4096 }] : [] } }
     }
     if (path === '/api/show') return { json: { model_info: { 'qwen.context_length': 262144 } } }
+    if (method === 'POST' && path === '/api/pull' && options.pull) return options.pull(body)
     if (path === '/api/generate') {
       loaded = body.keep_alive !== 0
       return { json: { done: true } }
     }
     if (path === '/v1/chat/completions') {
-      return { deltas: [{ reasoning: 'thinking it over' }, { content: 'hello' }] }
+      return options.chat?.(body) ?? { deltas: [{ reasoning: 'thinking it over' }, { content: 'hello' }] }
     }
     return notFound
   })
@@ -218,7 +230,74 @@ describe('server addresses', () => {
     expect(await client.health()).toBe(false)
     expect(await client.listModels()).toEqual([])
     await expect(client.chat(ask, [])).rejects.toThrow(/public address/)
+    const ollamaClient = connect('http://203.0.113.5/v1', 'ollama')
+    await expect(ollamaClient.startDownload('qwen3.5:4b')).rejects.toThrow(/public address/)
     expect(fetched).not.toHaveBeenCalled()
+  })
+})
+
+describe('Ollama downloads', () => {
+  it('streams progress across layers, then finishes and allows the job to be cleared', async () => {
+    let response: ServerResponse | undefined
+    const stub = await ollama({ pull: () => ({ pull: (res) => {
+      response = res
+      res.write('{"status":"pulling","digest":"a","total":100,"com')
+      res.write('pleted":50}\n{"status":"pulling","digest":"b","total":20,"completed":10}\n')
+    } }) })
+    const client = connect(stub.url)
+    const model = 'hf.co/example/model:Q4_K_M'
+    const { id } = await client.startDownload(model)
+    await vi.waitFor(async () => expect(await client.listDownloads()).toMatchObject([
+      { id, modelName: model, bytesDownloaded: 60, bytesTotal: 120, percent: 50, running: true }
+    ]))
+    await client.startDownload(model)
+    expect(stub.requests.filter((request) => request.path === '/api/pull')).toMatchObject([
+      { method: 'POST', body: { model, stream: true } }
+    ])
+
+    response?.end('{"status":"success"}')
+    await vi.waitFor(async () => expect(await client.listDownloads()).toMatchObject([
+      { id, status: 'completed', percent: 100, complete: true, running: false }
+    ]))
+    await client.controlDownload(id, 'remove')
+    expect(await client.listDownloads()).toEqual([])
+  })
+
+  it('surfaces in-stream errors and truncated pulls as failed jobs', async () => {
+    const stub = await ollama({ pull: ({ model }) => ({
+      pull: (res) => res.end(model === 'missing'
+        ? '{"error":"pull model manifest: file does not exist"}\n'
+        : '{"status":"verifying sha256 digest"}\n')
+    }) })
+    const client = connect(stub.url)
+    await expect(client.startDownload('https://hf.co/example/model')).rejects.toThrow(/not a URL/)
+    await client.startDownload('missing')
+    await client.startDownload('truncated')
+    await vi.waitFor(async () => expect(await client.listDownloads()).toMatchObject([
+      { modelName: 'missing', status: 'error', running: false, error: expect.stringContaining('does not exist') },
+      { modelName: 'truncated', status: 'error', running: false, error: expect.stringContaining('without reporting success') }
+    ]))
+  })
+
+  it('closes active requests on cancel or server change without leaving stale jobs', async () => {
+    const closed = vi.fn()
+    const stub = await ollama({ pull: () => ({ pull: (res) => {
+      res.on('close', closed)
+      res.write('{"status":"pulling","digest":"a","total":100,"completed":10}\n')
+    } }) })
+    const client = connect(stub.url)
+    const { id } = await client.startDownload('first')
+    await vi.waitFor(async () => expect(await client.listDownloads()).toMatchObject([{ percent: 10 }]))
+    await client.controlDownload(id, 'cancel')
+    await client.controlDownload(id, 'remove')
+    expect(await client.listDownloads()).toEqual([])
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1))
+
+    await client.startDownload('next')
+    await vi.waitFor(async () => expect(await client.listDownloads()).toMatchObject([{ percent: 10 }]))
+    client.setConnection((await llamaCpp()).url, '', 'openai')
+    expect(await client.listDownloads()).toEqual([])
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(2))
   })
 })
 
@@ -323,6 +402,55 @@ describe('an OpenAI-compatible server', () => {
       false,
       false
     ])
+  })
+})
+
+describe('agent tool use on another model server', () => {
+  it.each([
+    { kind: 'ollama', start: ollama, model: 'qwen:4b' },
+    { kind: 'openai', start: llamaCpp, model: QWEN }
+  ] as const)('detects $kind and completes a tool round trip', async ({ kind, start, model }) => {
+    const call = (name: string, args: object, id: string): Reply => ({
+      deltas: [{
+        tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }]
+      }],
+      finish: 'tool_calls'
+    })
+    const args = { path: 'hello.txt' }
+    const replies = [
+      call('load_tools', { names: [READ.function.name] }, 'load'),
+      call(READ.function.name, args, 'read'),
+      said('The file says lemon.')
+    ]
+    const stub = await start({
+      window: 16384,
+      chat: () => replies.shift() ?? { status: 500, json: { error: 'unexpected chat request' } }
+    })
+    const client = connect(stub.url)
+    expect((await client.serverInfo()).kind).toBe(kind)
+    const callTool = vi.fn(async () => ({ text: 'lemon', images: [] }))
+    const mcp = {
+      getOpenAiTools: () => [READ],
+      getToolSchema: () => READ.function.parameters,
+      callTool
+    }
+    const agent = new Agent(client, mcp as never, 20, '', 0)
+    agent.retryBackoffMs = [0, 0]
+    const approve = vi.fn(async () => true)
+    const events: AgentEvent[] = []
+
+    await agent.run([{ role: 'user', content: 'Read hello.txt' }], (e) => events.push(e), approve)
+
+    const requests = chats(stub)
+    expect(requests.map((body) => body.model)).toEqual([model, model, model])
+    expect(requests[1].tools).toContainEqual(READ)
+    expect(approve).toHaveBeenCalledOnce()
+    expect(callTool).toHaveBeenCalledExactlyOnceWith(READ.function.name, args, expect.any(Object))
+    expect(requests[2].messages).toContainEqual({
+      role: 'tool', tool_call_id: 'read', content: 'lemon'
+    })
+    expect(events).toContainEqual({ type: 'assistant_text', text: 'The file says lemon.' })
+    expect(events.at(-1)).toMatchObject({ type: 'done', reason: 'final' })
   })
 })
 

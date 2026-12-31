@@ -49,7 +49,7 @@ export class ModelControl {
     return {
       server: this.deps.server?.(),
       models: list.map(({ systemPrompt: _systemPrompt, components: _components, ...model }) => model),
-      downloads: downloads.filter(unfinished),
+      downloads: this.deps.server?.() === 'ollama' ? [] : downloads.filter(unfinished),
       busy: this.deps.working(),
       ...(this.change ? { changing: this.change } : {}),
       ...(this.error ? { error: this.error } : {})
@@ -59,6 +59,9 @@ export class ModelControl {
   async download(action: DownloadAction, id: string): Promise<{ ok: boolean; error?: string }> {
     try {
       const job = (await this.deps.downloads()).find((j) => j.modelName === id && unfinished(j))
+      if (this.deps.server?.() === 'ollama') {
+        return { ok: false, error: 'Manage Ollama downloads in the desktop Models panel.' }
+      }
       if (action === 'download') {
         if (job && (job.running || job.status === 'downloading')) return { ok: true }
         if (!(await this.deps.list()).some((m) => m.id === id && !m.downloaded)) {

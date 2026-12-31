@@ -116,6 +116,22 @@ release's highlights (see [The What's new pop-up](#the-whats-new-pop-up)).
 Patch notes stay in that file, so the release page for the line always shows
 every patch.
 
+#### Review the suggested Ollama models (`X.Y.0` only)
+
+The Models panel suggests the models in
+[`ollama-starters.json`](../src/shared/ollama-starters.json), and they age. Run:
+
+```powershell
+npm run check-models       # existence and last update on ollama.com; warns only
+```
+
+Then look for newer tool-calling models in the
+[Ollama library](https://ollama.com/search?c=tools&o=newest). `REVIEW` (not
+updated for a year or more) is a prompt to look, not a reason to remove. Before
+adding a model, pull it and have it make a real tool call in the app; say so if
+your hardware can't run it. When the list changes, update the model list in the
+[User Guide](USER_GUIDE.md) too. This never blocks a release.
+
 ### 3. Validate locally (the gate)
 
 Review all changes since the previous release, including new features and their
@@ -300,6 +316,7 @@ npm run package            # current OS, output in dist/
 | `npm run dev` | Run the app locally (version shows `dev`). |
 | `npm run check-release` | Validate the release gate for the current `package.json` version. |
 | `npm run audit` | Fail on any high/critical npm dependency vulnerability. |
+| `npm run check-models` | Report on the suggested Ollama models (warns only). |
 | `npm run package` | Build installers for the current OS into `dist/`. |
 | `npm run package:win\|mac\|linux` | Build installers for a specific OS. |
 | `git tag vX.Y.Z && git push --tags` | Trigger the release pipeline. |

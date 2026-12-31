@@ -1,5 +1,6 @@
 // What the client needs from a server that isn't Lemonade. Lemonade's own calls
 // stay in lemonade/client.ts.
+import type { DownloadJob } from '@shared/types'
 
 /** One model a server offers. Undefined means the server doesn't say. */
 export interface ServerModel {
@@ -34,6 +35,12 @@ export interface ServerAdapter {
   /** Absent when the server can't load or unload on request. Both throw on failure. */
   loadModel?(model: string, signal: AbortSignal): Promise<void>
   unloadModel?(model: string): Promise<void>
+  downloads?: {
+    start(model: string): DownloadJob
+    list(): DownloadJob[]
+    control(id: string, action: 'pause' | 'cancel' | 'remove'): void
+    abortAll(): void
+  }
 }
 
 export interface AdapterConnection {

@@ -1411,7 +1411,7 @@ ipcMain.handle('instructions:save', (_event, root: unknown, global: unknown, pro
 ipcMain.handle('app:data-folder', () => appPath)
 ipcMain.handle('app:release-check', async () => {
   if (!app.isPackaged) return null
-  const response = await fetch('https://api.github.com/repos/siavashhub/lemonade-stand/releases/latest', {
+  const response = await fetch('https://api.github.com/repos/siavashdev/lemonade-stand/releases/latest', {
     redirect: 'error',
     signal: AbortSignal.timeout(5000)
   })
@@ -1428,7 +1428,7 @@ ipcMain.handle('app:release-check', async () => {
   const difference = latest.slice(1).split('.').map((part, i) => Number(part) - current[i]).find((part) => part !== 0)
   return difference && difference > 0 ? latest : null
 })
-ipcMain.handle('app:open-releases', () => shell.openExternal('https://github.com/siavashhub/lemonade-stand/releases'))
+ipcMain.handle('app:open-releases', () => shell.openExternal('https://github.com/siavashdev/lemonade-stand/releases'))
 ipcMain.handle('app:open-lemonade-download', () => shell.openExternal('https://lemonade-server.ai/#getting-started'))
 
 // Resolve a possibly-relative folder path to an absolute, existing location.

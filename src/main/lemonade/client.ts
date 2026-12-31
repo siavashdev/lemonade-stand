@@ -485,6 +485,7 @@ export class LemonadeClient {
   }
 
   private useBaseUrl(baseUrl: string): void {
+    this.adapter?.downloads?.abortAll()
     this.baseURL = baseUrl
     this.client = new OpenAI({ baseURL: baseUrl, apiKey: this.apiKey || 'lemonade' })
     const connection = { baseUrl, headers: this.authHeaders() }
@@ -1096,15 +1097,14 @@ export class LemonadeClient {
   }
 
   /**
-   * Kick off a *server-owned* background download of a model via /pull with
-   * `stream:true, subscribe:false`. The server starts the job and returns a
-   * snapshot immediately; the download then proceeds independently of this
-   * connection, so it survives a renderer reload. Poll {@link listDownloads} to
-   * track progress. Returns the initial job snapshot.
+   * Start a model download and return its initial snapshot. Lemonade owns
+   * its background jobs; the Ollama adapter owns its pull streams. Poll
+   * {@link listDownloads} to track progress.
    */
   async startDownload(id: string): Promise<DownloadJob> {
     await this.ensureServer()
     this.assertAllowed()
+    if (this.adapter?.downloads) return this.adapter.downloads.start(id)
     if (this.adapter) throw new Error('Download models with the server’s own tools.')
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 30000)
@@ -1128,10 +1128,11 @@ export class LemonadeClient {
     }
   }
 
-  /** List the server's current model download jobs (for live progress). */
+  /** List the current model download jobs (for live progress). */
   async listDownloads(): Promise<DownloadJob[]> {
     await this.ensureServer()
-    if (this.adapter || this.blocked) return []
+    if (this.blocked) return []
+    if (this.adapter) return this.adapter.downloads?.list() ?? []
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 5000)
     try {
@@ -1150,8 +1151,12 @@ export class LemonadeClient {
     }
   }
 
-  /** Pause, cancel, or remove a server-owned model download job. */
+  /** Pause (Lemonade only), cancel, or remove a model download job. */
   async controlDownload(id: string, action: 'pause' | 'cancel' | 'remove'): Promise<void> {
+    if (id.startsWith('ollama:')) {
+      if (!this.blocked) this.adapter?.downloads?.control(id, action)
+      return
+    }
     if (this.adapter || this.blocked) return
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 10000)

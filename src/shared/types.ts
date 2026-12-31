@@ -310,15 +310,13 @@ export interface ForceStopResult {
   stillBusy: string[]
 }
 
-/** Progress snapshot for a server-owned model download job, surfaced so the UI
- * can show a live progress bar, byte counts, and status for a model being
- * pulled. Mirrors (a subset of) the Lemonade server's /downloads job shape. */
+/** Progress snapshot for a model download job. */
 export interface DownloadJob {
   /** Stable download id, e.g. `model:Qwen3-4B-GGUF`; used with the control API. */
   id: string
-  /** The Lemonade model name this job downloads. */
+  /** The server's model name this job downloads. */
   modelName: string
-  /** Lifecycle state reported by the server. */
+  /** Lifecycle state of the download. */
   status: 'downloading' | 'paused' | 'cancelled' | 'completed' | 'error'
   /** Whether the download worker is still active. */
   running: boolean
@@ -326,7 +324,7 @@ export interface DownloadJob {
   percent: number
   /** Total bytes downloaded across the whole job so far. */
   bytesDownloaded: number
-  /** Total expected bytes across all files, when known (0 until resolved). */
+  /** Expected bytes across the files reported so far (0 until resolved). */
   bytesTotal: number
   /** 1-based index of the file currently downloading, when reported. */
   fileIndex?: number
