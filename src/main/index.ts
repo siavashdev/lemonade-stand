@@ -69,7 +69,7 @@ import { hasJsonFile, writeAtomically } from './json-file'
 import { DEV_DESKTOP_ID, registerDevDesktopEntry } from './linux-desktop'
 import { openFolderOnLinux } from './open-folder'
 import { LemonadeClient } from './lemonade/client'
-import { isServerType, SERVER_NAMES, type ServerType } from '@shared/servers'
+import { isServerType, SERVER_NAMES, type ServerKind, type ServerType } from '@shared/servers'
 import { ServerLogStream } from './lemonade/logs'
 import { mergeInference, MonitorHub, parseInferenceStats, parseSystemStats } from './lemonade/monitor'
 import { parseBackendTiming } from './lemonade/inference'
@@ -359,6 +359,8 @@ let remoteTray: Tray | undefined
 let wakeId: number | undefined
 let quitRequested = false
 
+const modelInUse = (): boolean => sessionService.working || turns.active > 0 || runningPours.size > 0
+
 // Model changes asked for by the phone, with the same effects as the desktop's.
 const modelControl = new ModelControl({
   server: () => lemonade.serverKind,
@@ -372,7 +374,7 @@ const modelControl = new ModelControl({
   downloads: () => lemonade.listDownloads(),
   download: (id) => lemonade.startDownload(id),
   controlDownload: (jobId, action) => lemonade.controlDownload(jobId, action),
-  working: () => sessionService.working || turns.active > 0 || runningPours.size > 0,
+  working: modelInUse,
   changed: () => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('models:changed')
   }
@@ -1326,12 +1328,24 @@ ipcMain.handle('agent:control-download', (_event, id: string, action: 'pause' | 
   lemonade.controlDownload(id, action)
 )
 
-// Delete a downloaded model from local storage to free up disk space. Returns
-// the refreshed model list so the UI reflects its now not-downloaded state.
-ipcMain.handle('agent:delete-model', async (_event, id: string) => {
-  const result = await lemonade.deleteModel(id)
-  if (!result.ok) throw new Error(result.error ?? 'Failed to delete model')
-  return lemonade.listModels()
+// Delete from the server's storage, then refresh the list and active model.
+ipcMain.handle('agent:delete-model', (_event, id: string, server: ServerKind) => {
+  if (server === 'ollama') {
+    if (modelControl.changing) throw new Error('A model is already being changed.')
+    if (modelInUse()) throw new Error('Wait for running chats or Pitchers to finish before uninstalling.')
+  }
+  return modelControl.track(async () => {
+    const { address } = lemonade.configured
+    const previousModel = lemonade.activeModel
+    const result = await lemonade.deleteModel(id, server)
+    if (!result.ok) throw new Error(result.error ?? 'Failed to delete model')
+    const models = await lemonade.listModels()
+    if (server === 'ollama' && lemonade.serverKind === server &&
+        lemonade.configured.address === address && lemonade.activeModel !== previousModel) {
+      writeSettings(appPath, lemonade.modelSettings)
+    }
+    return models
+  })
 })
 
 ipcMain.handle('agent:undo-file-change', (_event, token: string) => mcp.undoFileChange(token))

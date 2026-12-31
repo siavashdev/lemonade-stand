@@ -2,7 +2,7 @@
 // Keep this file dependency-free so both build targets can import it.
 
 import type { SessionBroadcast, SessionCommand, SessionCommandResult, SessionSnapshot } from './session-protocol'
-import type { ServerInfo, ServerType } from './servers'
+import type { ServerInfo, ServerKind, ServerType } from './servers'
 import type { RemoteCommand, RemoteState } from './remote'
 
 export type Role = 'system' | 'user' | 'assistant' | 'tool'
@@ -837,7 +837,7 @@ export interface RendererApi {
   controlDownload(id: string, action: 'pause' | 'cancel' | 'remove'): Promise<void>
   /** Delete a downloaded model from local storage to free up disk space.
    * Returns the refreshed model list, or throws on failure. */
-  deleteModel(id: string): Promise<ModelInfo[]>
+  deleteModel(id: string, server: ServerKind): Promise<ModelInfo[]>
   /** The Market catalogue of installable tools/skills. */
   listCatalog(): Promise<CatalogEntry[]>
   /** Current state of every configured server (enabled or not). */

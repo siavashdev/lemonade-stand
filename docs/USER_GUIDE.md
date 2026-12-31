@@ -104,7 +104,7 @@ OpenAI-compatible.
 |---|---|---|---|
 | Usual address | `http://localhost:13305/api/v1` | `http://localhost:11434/v1` | the server's `/v1` address (llama.cpp: `http://localhost:8080/v1`) |
 | Context size | set from the app | set on the server | read from the server; if it doesn't say, you enter it |
-| Models | load, unload, download, delete | load, unload, pull from the desktop | select |
+| Models | load, unload, download, delete | load, unload; pull and delete from the desktop | select |
 | Monitoring, server logs, spoken replies, mic, Omni, the Lemonade tool server | Yes | No | No |
 
 The app remembers the chat model you pick for each kind of server.
@@ -175,6 +175,12 @@ compatible Hugging Face GGUF references (`hf.co/owner/repo:tag`). If you cancel
 or quit during a pull, pull the same name again to resume where Ollama can.
 Ollama's tool-support label describes what the server reports, not how
 reliably a particular model will call tools.
+
+To remove a model from disk, use **Uninstall → Confirm delete** on its card in
+the desktop **Models** panel. This removes the model from the connected Ollama
+server, not from Lemonade, and Ollama keeps any files shared with other models.
+Use **Unload** instead if you only want to free memory without deleting the
+download.
 
 ### Connect a different OpenAI-compatible server
 

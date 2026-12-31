@@ -987,15 +987,40 @@ export class LemonadeClient {
   }
 
   /**
-   * Delete a downloaded model from local storage via the server's /delete. If
-   * the model is currently loaded, the server unloads it first. Note: deleting
-   * an Omni collection removes only the collection entry , its component models
-   * stay on disk (delete those individually to reclaim their space).
+   * Delete a downloaded model through the server that offered it. Lemonade
+   * deletes only the Omni collection entry, not its component models.
    */
-  async deleteModel(id: string): Promise<{ ok: boolean; error?: string }> {
+  async deleteModel(id: string, server: ServerKind): Promise<{ ok: boolean; error?: string }> {
+    const generation = this.generation
     await this.ensureServer()
-    if (this.adapter || this.blocked) {
-      return { ok: false, error: this.blocked ?? 'Delete models with the server’s own tools.' }
+    if (this.blocked) return { ok: false, error: this.blocked }
+    if (generation !== this.generation || server !== this.kind) {
+      return { ok: false, error: 'The model server changed. Reopen Models and try again.' }
+    }
+    if (typeof id !== 'string' || !id.trim()) {
+      return { ok: false, error: 'A model name is required.' }
+    }
+    const adapter = this.adapter
+    if (adapter) {
+      if (!adapter.deleteModel) {
+        return { ok: false, error: 'Delete models with the server’s own tools.' }
+      }
+      try {
+        await adapter.deleteModel(id)
+        if (adapter === this.adapter) {
+          this.visionCapable.delete(id)
+          this.noThinkingSwitch.delete(id)
+          if (this.model === id) {
+            this.model = ''
+            this.modelChecked = false
+            this.serverContext = undefined
+          }
+        }
+        console.info(`[server] deleted "${id}" from ${SERVER_NAMES[server]}`)
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
     }
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 60000)

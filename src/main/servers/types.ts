@@ -35,6 +35,8 @@ export interface ServerAdapter {
   /** Absent when the server can't load or unload on request. Both throw on failure. */
   loadModel?(model: string, signal: AbortSignal): Promise<void>
   unloadModel?(model: string): Promise<void>
+  /** Absent when the server doesn't support deleting models from disk. */
+  deleteModel?(model: string): Promise<void>
   downloads?: {
     start(model: string): DownloadJob
     list(): DownloadJob[]

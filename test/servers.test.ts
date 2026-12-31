@@ -105,32 +105,40 @@ function llamaCpp(
   })
 }
 
-function ollama(
-  options: { window?: number; chat?: (body: Body) => Reply; pull?: (body: Body) => Reply } = {}
-): Promise<Stub> {
+function ollama(options: {
+  window?: number
+  chat?: (body: Body) => Reply
+  pull?: (body: Body) => Reply
+  deleteError?: string
+  backupChat?: string
+} = {}): Promise<Stub> {
   let loaded = false
+  const models = [
+    { name: 'nomic:latest', capabilities: ['embedding'] },
+    { name: 'big:cloud', remote_host: 'https://ollama.com', capabilities: ['completion', 'tools'] },
+    {
+      name: 'qwen:4b',
+      capabilities: ['completion', 'tools', 'thinking'],
+      details: { context_length: 262144 }
+    },
+    ...(options.backupChat ? [{ name: options.backupChat, capabilities: ['completion'] }] : [])
+  ]
   return serve((method, path, body) => {
     if (method === 'GET' && path === '/') return { text: 'Ollama is running' }
-    if (method === 'GET' && path === '/api/tags') {
-      return {
-        json: {
-          models: [
-            { name: 'nomic:latest', capabilities: ['embedding'] },
-            { name: 'big:cloud', remote_host: 'https://ollama.com', capabilities: ['completion', 'tools'] },
-            {
-              name: 'qwen:4b',
-              capabilities: ['completion', 'tools', 'thinking'],
-              details: { context_length: 262144 }
-            }
-          ]
-        }
-      }
-    }
+    if (method === 'GET' && path === '/api/tags') return { json: { models } }
     if (method === 'GET' && path === '/api/ps') {
       return { json: { models: loaded ? [{ name: 'qwen:4b', context_length: options.window ?? 4096 }] : [] } }
     }
     if (path === '/api/show') return { json: { model_info: { 'qwen.context_length': 262144 } } }
     if (method === 'POST' && path === '/api/pull' && options.pull) return options.pull(body)
+    if (method === 'DELETE' && path === '/api/delete') {
+      if (options.deleteError) return { status: 500, json: { error: options.deleteError } }
+      const index = models.findIndex(({ name }) => name === body.model)
+      if (index === -1) return notFound
+      models.splice(index, 1)
+      if (body.model === 'qwen:4b') loaded = false
+      return { text: '' }
+    }
     if (path === '/api/generate') {
       loaded = body.keep_alive !== 0
       return { json: { done: true } }
@@ -232,6 +240,9 @@ describe('server addresses', () => {
     await expect(client.chat(ask, [])).rejects.toThrow(/public address/)
     const ollamaClient = connect('http://203.0.113.5/v1', 'ollama')
     await expect(ollamaClient.startDownload('qwen3.5:4b')).rejects.toThrow(/public address/)
+    expect(await ollamaClient.deleteModel('qwen3.5:4b', 'ollama')).toMatchObject({
+      ok: false, error: expect.stringContaining('public address')
+    })
     expect(fetched).not.toHaveBeenCalled()
   })
 })
@@ -298,6 +309,77 @@ describe('Ollama downloads', () => {
     client.setConnection((await llamaCpp()).url, '', 'openai')
     expect(await client.listDownloads()).toEqual([])
     await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(2))
+  })
+})
+
+describe('model deletion', () => {
+  it('deletes only the requested Ollama tag and reselects an active chat model when needed', async () => {
+    const stub = await ollama({ backupChat: 'backup:latest' })
+    const client = connect(stub.url)
+    expect(await client.getContextInfo()).toMatchObject({ model: 'qwen:4b' })
+
+    expect(await client.deleteModel('qwen:4b', 'ollama')).toEqual({ ok: true })
+    expect(await client.listModels()).toMatchObject([
+      { id: 'nomic:latest', active: false },
+      { id: 'backup:latest', active: true }
+    ])
+    expect(await client.getContextInfo()).toMatchObject({ model: 'backup:latest' })
+    expect(stub.requests.filter((r) => r.path === '/api/delete')).toEqual([
+      { method: 'DELETE', path: '/api/delete', body: { model: 'qwen:4b' } }
+    ])
+
+    expect(await client.deleteModel('backup:latest', 'ollama')).toEqual({ ok: true })
+    expect(await client.listModels()).toMatchObject([{ id: 'nomic:latest', active: false }])
+    await expect(client.chat(ask, [])).rejects.toThrow(/no chat model/)
+    expect(chats(stub)).toEqual([])
+  })
+
+  it('keeps the installed active model and surfaces the Ollama error if deletion fails', async () => {
+    const client = connect((await ollama({ deleteError: 'storage is read-only' })).url)
+    await client.listModels()
+
+    expect(await client.deleteModel('qwen:4b', 'ollama')).toMatchObject({
+      ok: false, error: expect.stringContaining('storage is read-only')
+    })
+    expect(client.activeModel).toBe('qwen:4b')
+    expect(await client.listModels()).toContainEqual(expect.objectContaining({ id: 'qwen:4b', active: true }))
+  })
+
+  it('refuses to delete a tag while its untagged alias is being pulled', async () => {
+    const stub = await ollama({ pull: () => ({ pull: (res) => res.write('{"status":"pulling"}\n') }) })
+    const client = connect(stub.url)
+    const job = await client.startDownload('nomic')
+
+    expect(await client.deleteModel('nomic:latest', 'ollama')).toMatchObject({
+      ok: false, error: expect.stringContaining('download')
+    })
+    expect(stub.requests.some((r) => r.path === '/api/delete')).toBe(false)
+    await client.controlDownload(job.id, 'cancel')
+  })
+
+  it('rejects a stale server selection and keeps the existing Lemonade delete request', async () => {
+    const stub = await serve((method, path) =>
+      method === 'POST' && path === '/api/v1/delete' ? { text: '' } : notFound)
+    const client = new LemonadeClient(`${stub.url}/api/v1`, '', 'Lemonade-Model')
+
+    expect(await client.deleteModel('qwen:4b', 'ollama')).toMatchObject({
+      ok: false, error: expect.stringContaining('server changed')
+    })
+    expect(stub.requests).toEqual([])
+    expect(await client.deleteModel('Lemonade-Model', 'lemonade')).toEqual({ ok: true })
+    expect(stub.requests).toEqual([
+      { method: 'POST', path: '/api/v1/delete', body: { model_name: 'Lemonade-Model' } }
+    ])
+  })
+
+  it('leaves model management to generic OpenAI-compatible servers', async () => {
+    const stub = await llamaCpp()
+    const client = connect(stub.url, 'openai')
+
+    expect(await client.deleteModel(QWEN, 'openai')).toMatchObject({
+      ok: false, error: expect.stringContaining('own tools')
+    })
+    expect(stub.requests).toEqual([])
   })
 })
 

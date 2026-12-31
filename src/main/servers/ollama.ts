@@ -158,6 +158,7 @@ function ollamaDownloads(root: string, headers: Record<string, string>): NonNull
 
 export function ollamaAdapter({ baseUrl, headers }: AdapterConnection): ServerAdapter {
   const root = serverRoot(baseUrl)
+  const downloads = ollamaDownloads(root, headers)
   const tags = async (): Promise<Tag[]> =>
     (await requestJson<{ models?: Tag[] }>(`${root}/api/tags`, headers)).models ?? []
   const running = async (): Promise<Running[]> =>
@@ -179,7 +180,7 @@ export function ollamaAdapter({ baseUrl, headers }: AdapterConnection): ServerAd
 
   return {
     kind: 'ollama',
-    downloads: ollamaDownloads(root, headers),
+    downloads,
 
     async listModels(): Promise<ServerModel[] | null> {
       let list: Tag[]
@@ -232,6 +233,21 @@ export function ollamaAdapter({ baseUrl, headers }: AdapterConnection): ServerAd
     }),
 
     loadModel: (model, signal) => generate({ model }, signal),
-    unloadModel: (model) => generate({ model, keep_alive: 0 })
+    unloadModel: (model) => generate({ model, keep_alive: 0 }),
+    async deleteModel(model) {
+      if (downloads.list().some((job) => job.running && same(model, job.modelName))) {
+        throw new Error('Cancel this model’s download or wait for it to finish before uninstalling.')
+      }
+      const response = await fetch(`${root}/api/delete`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ model }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(60_000)
+      })
+      if (!response.ok) {
+        throw new Error(`Ollama returned ${response.status}: ${(await response.text()) || response.statusText}`)
+      }
+    }
   }
 }

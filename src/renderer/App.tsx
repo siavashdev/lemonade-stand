@@ -2685,6 +2685,7 @@ export function App(): JSX.Element {
       )}
       {activePanel === 'models' && (
         <Models
+          key={serverInfo.kind}
           server={serverInfo.kind}
           onClose={closePanel}
           onChanged={() => {
@@ -4483,6 +4484,7 @@ function Models({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [pullName, setPullName] = useState('')
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   // Quick-access filter across the catalogue.
   const [filter, setFilter] = useState<'all' | 'recommended' | 'agent'>('all')
   // Free-text search across model id, capability labels, and Omni components.
@@ -4574,14 +4576,16 @@ function Models({
 
   async function remove(id: string): Promise<void> {
     setBusyId(id)
+    setDeletingId(id)
     setError(null)
     try {
-      setModels(await window.api.deleteModel(id))
+      setModels(await window.api.deleteModel(id, server))
       onChanged()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
       refresh()
     } finally {
+      setDeletingId(null)
       setBusyId(null)
     }
   }
@@ -4633,6 +4637,7 @@ function Models({
       model={m}
       server={server}
       busy={busyId === m.id}
+      deleting={deletingId === m.id}
       download={lemonade ? downloads[m.id] : undefined}
       onLoad={() => void load(m.id)}
       onUnload={() => void unload(m.id)}
@@ -4785,7 +4790,7 @@ function Models({
                 : `No models reported. Is the ${lemonade ? 'Lemonade ' : ''}server running?`}
             </div>
           )}
-          {error && <div className="card-status err">{error}</div>}
+          {error && <div className="card-status err" role="alert">{error}</div>}
 
           {downloading.length > 0 && (
             <>
@@ -4871,6 +4876,7 @@ function ModelCard({
   model,
   server,
   busy,
+  deleting,
   download,
   onLoad,
   onUnload,
@@ -4881,6 +4887,7 @@ function ModelCard({
   model: ModelInfo
   server: ServerKind
   busy: boolean
+  deleting: boolean
   download?: DownloadJob
   onLoad: () => void
   onUnload: () => void
@@ -4900,6 +4907,7 @@ function ModelCard({
   const size = model.sizeGb ? `${model.sizeGb.toFixed(2)} GB` : null
   const downloading = isDownloadInFlight(download)
   const failed = download?.status === 'error'
+  const uninstallable = loadable && model.downloaded && !downloading
   return (
     <div className={`pantry-card ${model.active ? 'is-on' : ''}`}>
       <div className="card-main">
@@ -4950,7 +4958,7 @@ function ModelCard({
               <div className="dl-fill" />
             </div>
             <div className="dl-meta">
-              <span>Loading model into memory…</span>
+              <span>{deleting ? 'Deleting model from disk…' : 'Loading model into memory…'}</span>
               <span>This can take a moment</span>
             </div>
           </div>
@@ -4992,7 +5000,7 @@ function ModelCard({
                     : 'Load this model into server memory (takes a moment)'
             }
           >
-            {busy ? 'Loading…' : model.active ? 'Active' : model.loaded || !loadable ? 'Use' : 'Load'}
+            {busy && !deleting ? 'Loading…' : model.active ? 'Active' : model.loaded || !loadable ? 'Use' : 'Load'}
           </button>
         )}
         {loadable && model.loaded && !downloading && (
@@ -5011,7 +5019,7 @@ function ModelCard({
         )}
         {/* Uninstall is offered only for models actually on disk. A two-step
             confirm guards the destructive delete. */}
-        {lemonade && model.downloaded && !downloading && !confirmDelete && (
+        {uninstallable && !confirmDelete && (
           <button
             className="btn-remove"
             disabled={busy}
@@ -5021,7 +5029,7 @@ function ModelCard({
             <TrashIcon /> Uninstall
           </button>
         )}
-        {model.downloaded && !downloading && confirmDelete && (
+        {uninstallable && confirmDelete && (
           <>
             <button
               className="btn-danger"
@@ -5032,7 +5040,7 @@ function ModelCard({
               }}
               title="Permanently delete this model's files"
             >
-              {busy ? 'Deleting…' : 'Confirm delete'}
+              Confirm delete
             </button>
             <button className="btn-off" disabled={busy} onClick={() => setConfirmDelete(false)}>
               Keep

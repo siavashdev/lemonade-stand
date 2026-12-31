@@ -172,8 +172,8 @@ const api: RendererApi = {
     return ipcRenderer.invoke('agent:control-download', id, action)
   },
 
-  deleteModel(id: string) {
-    return ipcRenderer.invoke('agent:delete-model', id)
+  deleteModel(id, server) {
+    return ipcRenderer.invoke('agent:delete-model', id, server)
   },
 
   listCatalog() {
