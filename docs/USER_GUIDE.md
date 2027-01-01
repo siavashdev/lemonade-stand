@@ -108,7 +108,8 @@ picks it up after its current step and replies; what happens next depends on the
 chat's [mode](#agent-modes). Press **Ctrl+Enter**
 (⌘+Enter on macOS) or click the lightning-bolt button to **interrupt now**: the reply being written is
 cut short and thrown away, and the agent takes your message right
-away. Press **Alt+Enter**, or hold the send (arrow) button and choose **Queue until done**,
+away. Press **Alt+Enter**, or open the chevron next to the send arrow and choose
+**Queue until done** (holding the arrow also opens those options),
 to hold the message until the agent has completely finished (its final answer is
 written and every plan step is done); it then carries on with your message as a
 follow-up, in the same conversation. Your message shows as *Queued* (or *After

@@ -77,6 +77,17 @@ answer matches its result. It is intentionally not part of CI because it
 requires a running local server and model and its exact response wording can
 vary.
 
+## Desktop send options
+
+While the agent is working, type a follow-up. The chevron next to the send
+arrow should be visible without hovering. Click it or hold the arrow to open
+**Queue until done** above the composer. Releasing the held arrow should leave
+the draft unsent; choosing the option should queue it until the current task
+finishes. A quick click on the arrow should still send after the current step.
+
+Tab to **More send options**, press Enter to open it, then Tab to the queue
+action. Escape should close the options and return focus to the chevron.
+
 ## Word and Excel tools
 
 `npm test` covers the Documents tools with the pinned OfficeCLI engine

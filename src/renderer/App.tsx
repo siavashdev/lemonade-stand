@@ -520,9 +520,9 @@ export function App(): JSX.Element {
   const [caret, setCaret] = useState(0)
   const [slashIndex, setSlashIndex] = useState(0)
   const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null)
-  // Holding the influence lemon opens a small menu with the "after done" option.
   const [showQueueMenu, setShowQueueMenu] = useState(false)
   const queueMenuRef = useRef<HTMLSpanElement>(null)
+  const queueToggleRef = useRef<HTMLButtonElement>(null)
   const queueHoldTimer = useRef<number | null>(null)
   const queueHoldFired = useRef(false)
 
@@ -541,26 +541,20 @@ export function App(): JSX.Element {
     queueHoldTimer.current = null
   }
 
-  // Close the menu on an outside click or Escape, and when its button goes away.
   const canInfluence = busy && (input.trim() !== '' || attachments.length > 0)
   useEffect(() => {
-    if (!canInfluence) {
-      setShowQueueMenu(false)
-      return
-    }
-    if (!showQueueMenu) return
-    const onDown = (e: MouseEvent): void => {
+    setShowQueueMenu(false)
+    queueHoldFired.current = false
+    return cancelQueueHold
+  }, [canInfluence, sessionId])
+
+  useEffect(() => {
+    if (!canInfluence || !showQueueMenu) return
+    const onDown = (e: PointerEvent): void => {
       if (!queueMenuRef.current?.contains(e.target as Node)) setShowQueueMenu(false)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setShowQueueMenu(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
+    document.addEventListener('pointerdown', onDown)
+    return () => document.removeEventListener('pointerdown', onDown)
   }, [canInfluence, showQueueMenu])
   // Ids of Pitchers currently pouring in the background, driven by
   // pitcher_started / pitcher_finished events. Backs the sticky "pouring…" bar
@@ -1671,7 +1665,12 @@ export function App(): JSX.Element {
       className={`app chat-size-${textSize}`}
       onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing) return
-        if (event.key === 'Escape' && !activePanel && (busy || transcribing)) {
+        if (event.key !== 'Escape') return
+        if (canInfluence && showQueueMenu) {
+          event.preventDefault()
+          if (queueMenuRef.current?.contains(document.activeElement)) queueToggleRef.current?.focus()
+          setShowQueueMenu(false)
+        } else if (!activePanel && (busy || transcribing)) {
           event.preventDefault()
           stop()
         }
@@ -2383,40 +2382,51 @@ export function App(): JSX.Element {
             <MicrophoneIcon />
           </button>
         )}
-        {busy && (input.trim() || attachments.length > 0) && (
+        {canInfluence && (
           <>
             <span className="influence-wrap" ref={queueMenuRef}>
               <button
-                className="send-btn influence-btn"
-                onClick={() => {
+                className="send-btn influence-btn influence-primary"
+                onClick={(e) => {
                   // The press that opened the menu also ends in a click; ignore that one.
-                  if (queueHoldFired.current) queueHoldFired.current = false
-                  else void influence('step')
+                  if (e.detail > 0 && queueHoldFired.current) {
+                    queueHoldFired.current = false
+                    return
+                  }
+                  void influence('step')
                 }}
-                onPointerDown={startQueueHold}
+                onPointerDown={(e) => {
+                  if (e.isPrimary && e.button === 0) startQueueHold()
+                }}
                 onPointerUp={cancelQueueHold}
                 onPointerLeave={cancelQueueHold}
                 onPointerCancel={cancelQueueHold}
                 onContextMenu={(e) => e.preventDefault()}
                 aria-label="Influence after this step"
-                aria-haspopup="menu"
-                aria-expanded={showQueueMenu}
                 title="Influence: the agent picks this up after its current step (Enter). Hold for more options."
               >
                 <ArrowUpIcon />
               </button>
-              {showQueueMenu && (
-                <div className="queue-menu" role="menu">
-                  <button
-                    className="queue-menu-item"
-                    role="menuitem"
-                    onClick={() => void influence('followup')}
-                    title="Wait until the agent has finished everything, then send this as a follow-up (Alt+Enter)"
-                  >
-                    <ClockIcon /> Queue until done
-                  </button>
-                </div>
-              )}
+              <button
+                ref={queueToggleRef}
+                className="send-btn influence-btn influence-options"
+                onClick={() => setShowQueueMenu((open) => !open)}
+                aria-label="More send options"
+                aria-expanded={showQueueMenu}
+                aria-controls="queue-menu"
+                title="More send options"
+              >
+                <ChevronUpIcon />
+              </button>
+              <div className="queue-menu" id="queue-menu" hidden={!showQueueMenu}>
+                <button
+                  className="queue-menu-item"
+                  onClick={() => void influence('followup')}
+                  title="Wait until the agent has finished everything, then send this as a follow-up (Alt+Enter)"
+                >
+                  <ClockIcon /> Queue until done
+                </button>
+              </div>
             </span>
             <button
               className="send-btn influence-btn interrupt"

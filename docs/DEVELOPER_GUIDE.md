@@ -275,7 +275,7 @@ be influenced).
   the influence. When no completion is in flight (a tool is running, or a prompt is
   open) it degrades to a normal influence. A real Stop aborts the run signal and ends
   the turn as before.
-- **After done (Alt+Enter, or hold the send button → "Queue until done").** `InfluenceMode` is
+- **After done (Alt+Enter, or send options chevron → "Queue until done").** `InfluenceMode` is
   `'step' | 'interrupt' | 'followup'`. A follow-up goes into a separate list in the
   channel, so `hasPending()` and the unfinished-plan nudge ignore it. When the model
   gives a final answer (and the plan nudge has not fired), `Agent.run` shows the
