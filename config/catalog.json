@@ -38,7 +38,7 @@
       "pathLabel": "Folder for documents",
       "pathFrom": "filesystem",
       "note": "Built into the app and runs offline. Originals are never changed: every new or edited file is saved in <folder>/<chat name>/output/, Word changes are tracked unless you ask to update in place, and each save can be undone. It reads files in this folder and files you attach to the chat.",
-      "homepage": "https://github.com/siavashhub/lemonade-stand/blob/main/docs/USER_GUIDE.md"
+      "homepage": "https://github.com/siavashdev/lemonade-stand/blob/main/docs/USER_GUIDE.md"
     },
     {
       "id": "fetch",

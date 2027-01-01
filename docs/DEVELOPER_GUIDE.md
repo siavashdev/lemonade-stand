@@ -1,11 +1,86 @@
-# Logs
+# Lemonade Stand Developer Guide
+
+Start here to build Lemonade Stand from source or find your way around the
+application. For installer and app usage, see the [user guide](USER_GUIDE.md).
+
+- [Development setup](#development-setup)
+- [Architecture](#architecture) and [model servers](#model-servers)
+- [Logs](#logs) and [monitoring](#monitor)
+- [Recipes](#recipes), [Word and Excel](#word-and-excel-documents) and [phone access](#phone-access)
+- [Sessions](#sessions-run-independently) and [tool server and storage recovery](#tool-server-and-storage-recovery)
+- [Influencing a turn](#influencing-a-running-turn), [agent modes](#agent-modes-and-saved-plans) and [stopping inference](#stopping-inference)
+- [Failure recovery](#failure-recovery), [loop guards](#loop-guards) and [context control](#context-control)
+- [How a turn ends](#how-a-turn-ends), [notifications](#busy-indicator-and-notifications) and [thinking toggle](#thinking-toggle)
+- [Testing](TESTING.md) and [releasing](RELEASING.md)
+
+## Development setup
+
+Use Node.js 22.12 or newer and start a model server:
+[Lemonade](LEMONADE_SERVER.md), or
+[Ollama or another OpenAI-compatible server](USER_GUIDE.md#model-servers).
+From the repository root, install dependencies and, on a fresh checkout, copy
+the environment template:
+
+```powershell
+npm ci
+Copy-Item .env.example .env
+```
+
+On macOS or Linux use `cp .env.example .env`. On Ubuntu, use a current Node
+release (for example via [nvm](https://github.com/nvm-sh/nvm)); the distribution
+package may be too old. Run `npm ci` again after switching Node versions, and
+don't reuse `node_modules` across operating systems.
+
+In `.env`, set `LEMONADE_BASE_URL` to the server's API URL (for Lemonade,
+include `/api/v1`) and `LEMONADE_MODEL` to a model it can serve. Only set
+`LEMONADE_API_KEY` if your server requires it. The app's server status pill also
+lets you change the server type, address and key.
+
+```text
+npm run dev        # launch the app with hot reload
+npm run typecheck  # type-check main and renderer
+npm run build      # production build into out/
+```
+
+The `predev` step checks the Electron binary and fetches the pinned OfficeCLI
+engine if needed. See [Testing](TESTING.md) for local checks and optional
+dependencies.
+
+### Development troubleshooting
+
+- If `crypto.hash` is missing, check `node --version` and switch to Node 22.12+.
+- If Electron is missing, run `npm ci`, then retry `npm run dev`.
+- If Ubuntu reports a SUID sandbox error, first try a checkout on a native
+  Linux filesystem, rather than an NTFS volume mounted with `nosuid`. If you
+  still need `ELECTRON_DISABLE_SANDBOX=1 npm run dev`, use it only for local
+  development with trusted content; it disables the Chromium sandbox.
+
+## Architecture
+
+The Electron main process runs the agent's tool-calling loop, talks to the
+model server over HTTP, and connects to MCP servers over stdio or Streamable
+HTTP. The React renderer streams the agent's replies and tool activity. The
+optional phone web app uses the same chats and agent.
+
+Lemonade's `/mcp` gateway can expose its chat, Omni, image and transcription
+tools alongside third-party tools. For custom MCP connections, see
+[`config/servers.json`](../config/servers.json) and the
+[user guide](USER_GUIDE.md#how-to-enable-a-tool). Enable only servers you trust:
+their tools run with the app's privileges, and their descriptions and results
+are sent to the model. Put local API keys and headers in `.env` or
+`config/servers.local.json`, not in tracked configuration.
+
+The Word & Excel tool uses [OfficeCLI](https://github.com/iOfficeAI/OfficeCLI)
+(Apache-2.0), bundled in the installers with its license and notices.
+
+## Logs
 
 Lemonade Stand has two log viewers, both under the hamburger button (☰) next to
 the app name in the top bar. Each has a search box, a level filter, **Follow**
 (keeps the newest line in view; scrolling up pauses it), **Copy** (copies the
 lines currently shown) and **Clear** (empties the view, not the log itself).
 
-## Lemonade Server logs
+### Lemonade Server logs
 
 The live log of the Lemonade server the app is connected to: its retained
 backlog first, then each new line as it is written.
@@ -22,7 +97,7 @@ backlog first, then each new line as it is written.
   again each time, because the server restarts its sequence numbers when it
   restarts. Changing the server in **Connection** moves the stream to the new one.
 
-## Lemonade Stand logs
+### Lemonade Stand logs
 
 The app's own output: everything the main process writes with `console.log`,
 `console.info`, `console.warn`, `console.error` and `console.debug`, plus the
@@ -31,7 +106,7 @@ tag column. The newest 5000 lines are kept in memory
 ([`src/main/logger.ts`](../src/main/logger.ts)); nothing is written to disk
 unless you turn on the log file below.
 
-## Log file (optional)
+### Log file (optional)
 
 Writing a log file as well, for attaching to a bug report, is opt-in.
 You change log level by either an environment variable like LOG_LEVEL=debug or
@@ -50,7 +125,7 @@ When it is on, the **Lemonade Stand logs** viewer shows the file's path with a
 **Show file** button, and the file starts with everything logged before it was
 opened.
 
-# Recipes
+## Recipes
 
 Recipes (SKILL.md-style skills) are saved procedures the agent follows **only when
 the prompt names them**. The model is never told the library exists (no catalogue in
@@ -82,7 +157,7 @@ the system prompt, no `use_recipe` tool), so recipes cost nothing until chosen.
   Imports are capped at 256 KB per file and never overwrite an existing recipe.
 - Tests: [`test/recipes.test.ts`](../test/recipes.test.ts).
 
-# Sessions run independently
+## Sessions run independently
 
 Several chat sessions can have a turn in flight at once (start a task, open **History** or
 click **New Session**, start another), and none of them touches another. Two things make
@@ -150,7 +225,7 @@ continues it.
   defaults, and what gets saved), and [`test/session-service.test.ts`](../test/session-service.test.ts)
   (two clients, reconnect, racing answers, queued messages, saving and titles).
 
-# Tool server and storage recovery
+## Tool server and storage recovery
 
 - MCP connections belong to the app, not the window. Closing the macOS window
   cancels orphaned interactive turns but leaves tool servers available. Quitting
@@ -167,7 +242,7 @@ continues it.
   unreadable file. Repair or move the damaged file (and its backup, if also
   damaged) before saving settings again.
 
-# Word and Excel documents
+## Word and Excel documents
 
 The **Word & Excel** Pantry tool is a first-party MCP server
 ([`src/main/documents/`](../src/main/documents/)), built by electron-vite as a
@@ -204,7 +279,7 @@ with a SHA-256 for every platform and its Apache-2.0 notices, and packaged under
 then run the tests, including the sample round trip on real files
 (see [TESTING.md](TESTING.md#word-and-excel-tools)).
 
-# Phone access
+## Phone access
 
 - **Same repository and host.** The Electron main process owns the agent and session
   service; a paired phone is another client of that service. The phone build is a
@@ -253,7 +328,7 @@ then run the tests, including the sample round trip on real files
   only the shell, never `/api` or chat data. A locked phone or closed app cannot be
   alerted.
 
-# Influencing a running turn
+## Influencing a running turn
 
 The composer stays enabled while a turn runs. Messages sent then go through the
 session service's `influence` command into the
@@ -297,7 +372,7 @@ be influenced).
   reducer clears the turn's `collected` list when it adopts it.
 - Tests: [`test/agent-influence.test.ts`](../test/agent-influence.test.ts).
 
-# Agent modes and saved plans
+## Agent modes and saved plans
 
 Each chat has an `AgentMode` (`check-in`, the default; `plan`; `hands-free`) and at most
 one `SavedPlan` (`steps`, `summary`, `status`), both stored in its conversation file. The
@@ -328,7 +403,7 @@ hands-free with no saved plan.
 - Tests: [`test/agent-modes.test.ts`](../test/agent-modes.test.ts),
   [`test/sessions.test.ts`](../test/sessions.test.ts).
 
-# Stopping inference
+## Stopping inference
 
 The chat transcripts live in the main process and are mirrored by the renderer, so a
 window reload or renderer crash no longer loses a running task or its Stop button.
@@ -352,7 +427,7 @@ window reload or renderer crash no longer loses a running task or its Stop butto
   `/unload`, which the Models panel offers for loaded and active models alike.
 - Tests: `force stop` in [`test/lemonade-client.test.ts`](../test/lemonade-client.test.ts).
 
-# Failure recovery
+## Failure recovery
 
 The agent loop ([`loop.ts`](../src/main/agent/loop.ts)) tries to recover from failures
 instead of ending the turn, and only gives up after a bounded number of attempts. When it
@@ -437,7 +512,7 @@ does give up, it says why (see *How a turn ends*).
   `Agent` with the scripted model in
   [`test/helpers/scripted-agent.ts`](../test/helpers/scripted-agent.ts).
 
-# Loop guards
+## Loop guards
 
 [`LoopGuard`](../src/main/agent/guards.ts) watches the real tool calls of one turn
 (built-in tools don't count). `executeCall` asks it before running a call and tells it the
@@ -475,7 +550,7 @@ result afterwards; any message from the user resets it.
 - Tests: [`test/agent-guards.test.ts`](../test/agent-guards.test.ts),
   [`test/agent-notes.test.ts`](../test/agent-notes.test.ts).
 
-# Model servers
+## Model servers
 
 `LemonadeClient` ([`client.ts`](../src/main/lemonade/client.ts)) keeps its name and its
 Lemonade code. For any other server it hands listing models, context size, loading and the
@@ -503,7 +578,7 @@ Omni and the `lemonade` MCP gateway are Lemonade only; the screens hide them fro
 - Tests: [`test/servers.test.ts`](../test/servers.test.ts) runs the real client against
   fake llama.cpp and Ollama servers.
 
-# Context control
+## Context control
 
 A local model's window (8k to 32k tokens) fills fast, mostly with tool output. The loop
 keeps a turn inside it with layers that run cheapest first. They change the model-facing
@@ -581,7 +656,7 @@ history only; the transcript the user sees is untouched.
   `summarize` and reserve cases in
   [`test/lemonade-client.test.ts`](../test/lemonade-client.test.ts).
 
-# How a turn ends
+## How a turn ends
 
 Every way out of `Agent.run` goes through `finish(reason)`, which emits `history_sync`
 (the conversation as it should be saved) and then `done { reason, stats }`. Neither can be
@@ -636,7 +711,7 @@ history), `run` emits an `error` and `done { reason: 'error' }` instead of throw
   [`test/sessions.test.ts`](../test/sessions.test.ts) and
   [`test/history-store.test.ts`](../test/history-store.test.ts).
 
-# Busy indicator and notifications
+## Busy indicator and notifications
 
 While the agent works, the taskbar/dock icon shows it. `BusyIndicator` in
 [`src/main/busy.ts`](../src/main/busy.ts) is reference-counted: each interactive turn
@@ -657,7 +732,7 @@ A renderer reload does not release a running turn.
   window. A user Stop never notifies.
 - Tests: [`test/busy.test.ts`](../test/busy.test.ts).
 
-# Thinking toggle
+## Thinking toggle
 
 The **Thinking** button in the footer status bar (between the context usage badge and the
 monitor pill) turns the model's reasoning phase on or off live, with no model reload.
@@ -675,7 +750,7 @@ monitor pill) turns the model's reasoning phase on or off live, with no model re
   such as Playwright extraction, but leave it on for tasks that need judgment.
 - Tests: `chat() thinking toggle` in [`test/lemonade-client.test.ts`](../test/lemonade-client.test.ts).
 
-# Monitor
+## Monitor
 
 A **Monitoring pill** in the status bar ([`src/renderer/MonitorPill.tsx`](../src/renderer/MonitorPill.tsx):
 idle/working dot, live tok/s with a sparkline, CPU) is always visible; clicking it,

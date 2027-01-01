@@ -1,19 +1,7 @@
 # Continuous integration.
 #
-# Runs on pushes and pull requests to main, and is reusable by the Release
-# workflow for the exact tagged commit.
-#
-#   audit         → clean install, then fails on any high/critical npm advisory
-#                   (npm audit). Make it a required status check too.
-#   test          → type-check + unit and integration tests, including the
-#                   Ollama and OpenAI-compatible agent flows against local HTTP
-#                   stand-ins (no model or GPU). This is the gate you want as
-#                   a required status check for merging.
-#   test-optional → the opt-in `uvx`-based server tests (time, sqlite, git,
-#                   fetch). These need the `uv` toolchain and network access, so
-#                   they run separately and are allowed to fail without blocking
-#                   a merge (continue-on-error).
-#
+# Local commands and CI coverage are described in docs/TESTING.md.
+
 name: CI
 
 on:

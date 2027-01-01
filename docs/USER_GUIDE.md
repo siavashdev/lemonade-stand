@@ -1,4 +1,4 @@
-# Lemonade Stand , User Guide
+# Lemonade Stand User Guide
 
 Lemonade Stand is a desktop agent that connects to a local [model server](#model-servers)
 and lets it call **tools** provided by **MCP servers**. You stock those tools
@@ -761,29 +761,14 @@ folder next to your settings, one folder per recipe.
   - **Recipes**: tick any saved [recipe](#recipes) in the Pitcher editor and its instructions are included in every run
   - **Graceful serialization**: pours never collide with interactive chat turns; they queue and run when the user isn't typing
 
-## Quick test checklist
-
-| Tool | One‑line test prompt | Needs a path? |
-|------|----------------------|---------------|
-| Lemonade Gateway | "List the models my server has." | No (needs `/mcp` URL) |
-| Filesystem | "List the files in my allowed folder." | Folder |
-| Web Fetch | "Fetch example.com and summarize it." | No |
-| Git | "What's the git status of my repo?" | Repo folder |
-| Memory | "Remember my recipe uses 4 lemons." | No |
-| Time | "What time is it in Tokyo?" | No |
-| SQLite | "List the tables in my database." | `.db` file |
-| Word & Excel | "Make `budget.xlsx` with Rent 1200, Lemons 300 and a total." | Folder |
-| Playwright Browser | "Open example.com and tell me what it says." | No (needs Chrome, Edge, or Playwright Chromium) |
-
----
-
 ## Troubleshooting
 
 - **"Server offline" in the status bar.** Lemonade Stand needs a
   [model server](#model-servers) to talk to. Click **Server offline** to check the
   address, server type and API key. If you don't have a server yet, use
-  **Download Lemonade Server** there, install and start it, and the status turns
-  online by itself.
+  **Download Lemonade Server** there or follow the
+  [server setup guide](LEMONADE_SERVER.md). Install and start it, and the status
+  turns online by itself.
 - **"… is a public address."** Apart from Lemonade, only servers on this computer
   or your private network are used. See [Model servers](#model-servers).
 - **History shows “Backup copy” or “Unreadable conversation”.** If the main
