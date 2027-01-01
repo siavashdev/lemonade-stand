@@ -4358,7 +4358,8 @@ button.server-status:hover {
 
 .pitcher-field > input:focus,
 .pitcher-field > textarea:focus,
-.pitcher-row > input:focus {
+.pitcher-row > input:focus,
+.recipe-paste textarea:focus {
   outline: none;
   border-color: var(--accent);
 }
@@ -4506,6 +4507,13 @@ button.server-status:hover {
 /* --- Recipes -------------------------------------------------------------- */
 
 .recipe-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.recipe-toolbar-actions {
+  align-self: flex-start;
   display: flex;
   align-items: center;
   gap: 8px;

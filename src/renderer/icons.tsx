@@ -219,6 +219,14 @@ export function ArrowDownTrayIcon(props: IconProps): JSX.Element {
   )
 }
 
+export function ArrowUpTrayIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M7.5 9 12 4.5m0 0L16.5 9M12 4.5v12" />
+    </Icon>
+  )
+}
+
 // trash , delete a saved conversation
 export function TrashIcon(props: IconProps): JSX.Element {
   return (

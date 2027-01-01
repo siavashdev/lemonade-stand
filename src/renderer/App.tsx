@@ -64,6 +64,7 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   ArrowDownTrayIcon,
+  ArrowUpTrayIcon,
   PopOutIcon,
   ArrowPathIcon,
   BookOpenIcon,
@@ -3972,18 +3973,20 @@ function Recipes({
         ) : (
           <>
             <div className="history-search recipe-toolbar">
-              <button
-                className="pantry-add"
-                onClick={() => {
-                  setMessage(null)
-                  setEditing(blank())
-                }}
-              >
-                <PlusIcon /> New recipe
-              </button>
-              <button className="history-confirm-no" onClick={() => void importFiles()}>
-                Import…
-              </button>
+              <div className="recipe-toolbar-actions">
+                <button
+                  className="pantry-add"
+                  onClick={() => {
+                    setMessage(null)
+                    setEditing(blank())
+                  }}
+                >
+                  <PlusIcon /> New recipe
+                </button>
+                <button className="history-confirm-no" onClick={() => void importFiles()}>
+                  <ArrowUpTrayIcon /> Import
+                </button>
+              </div>
               <input
                 type="text"
                 placeholder="Search recipes…"
