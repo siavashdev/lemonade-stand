@@ -96,6 +96,11 @@ In **Preferences → Advanced**, change the per-turn step limit, model
 stall timeout, and tool timeout. Saved values apply to new turns; set a timeout
 to `0` to disable it.
 
+After a turn uses tools, the final reply may include an app-built **Receipt**
+listing file changes, pages opened with the browser's navigate tool, and calls
+that did not complete. It is an activity record, not a verification that the
+requested result is correct.
+
 While the agent is working the chat box stays open, so you can change its
 direction mid-task. Type a message and press **Enter** to **influence** it: the agent
 picks it up after its current step and replies; what happens next depends on the

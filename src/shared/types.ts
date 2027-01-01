@@ -689,6 +689,15 @@ export interface TurnStats {
   modelRetries: number
   compactions: number
   durationMs: number
+  receipt?: TurnReceipt
+}
+
+/** Observable work and incomplete calls, recorded from tool results by the app. */
+export interface TurnReceipt {
+  files: string[]
+  pages: string[]
+  failures: string[]
+  truncated?: boolean
 }
 
 /** Severity of a log line, normalized to lower case. The Lemonade server reports

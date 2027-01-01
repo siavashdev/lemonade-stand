@@ -19,6 +19,7 @@ import type {
   SavedPlan,
   TurnStats
 } from '@shared/types'
+import { recordTurnReceipt } from '@shared/turn-receipt'
 import {
   PLAN_PIN_PREFIX,
   hasUnfinishedSteps,
@@ -1583,7 +1584,7 @@ export class Agent {
   ): void {
     turn.heldCalls++
     const [server, ...rest] = name.split('__')
-    emit({
+    const result: Extract<AgentEvent, { type: 'tool_result' }> = {
       type: 'tool_result',
       server: rest.length > 0 ? server : 'lemonade-stand',
       tool: rest.join('__') || name,
@@ -1593,7 +1594,9 @@ export class Agent {
         turn.mode === 'plan'
           ? 'Not run: Plan first changes nothing until you approve a plan.'
           : 'Not run: waiting for you to say continue.'
-    })
+    }
+    turn.stats.receipt = recordTurnReceipt(turn.stats.receipt, result)
+    emit(result)
     messages.push({ role: 'tool', tool_call_id: call.id, content: notes.heldCallResult(turn.mode) })
   }
 
@@ -2244,11 +2247,13 @@ export class Agent {
     outcome.failed++
     outcome.calls.push(identity)
     turn.stats.toolFailures++
-    emit({
+    const result: Extract<AgentEvent, { type: 'tool_result' }> = {
       type: 'tool_result', server: label.server, tool: label.tool, ok: false,
       args: call.type === 'function' ? call.function.arguments : undefined,
       preview: text.slice(0, 280), output: text
-    })
+    }
+    turn.stats.receipt = recordTurnReceipt(turn.stats.receipt, result)
+    emit(result)
     messages.push({ role: 'tool', tool_call_id: call.id, content: text })
   }
 
@@ -2607,14 +2612,16 @@ export class Agent {
     const allowed = typeof decision === 'boolean' ? decision : decision.allowed
     const denyReason = typeof decision === 'boolean' ? undefined : decision.reason
     if (!allowed) {
-      emit({
+      const result: Extract<AgentEvent, { type: 'tool_result' }> = {
         type: 'tool_result',
         server: serverId,
         tool: toolLabel,
         ok: false,
         args,
         preview: denyReason ?? 'Denied by user'
-      })
+      }
+      turn.stats.receipt = recordTurnReceipt(turn.stats.receipt, result)
+      emit(result)
       messages.push({
         role: 'tool',
         tool_call_id: call.id,
@@ -2631,6 +2638,7 @@ export class Agent {
     let resultText: string
     let resultImages: { data: string; mimeType: string }[] = []
     let resultFileChange: { path: string; diff: string; undoToken?: string; warning?: string } | undefined
+    let savedDocumentPath: string | undefined
     let ok = true
     try {
       const filePreviewId = typeof decision === 'boolean' ? undefined : decision.filePreviewId
@@ -2641,6 +2649,7 @@ export class Agent {
       })
       resultText = result.text
       resultImages = result.images
+      if (result.documents && !result.documents.stagedId) savedDocumentPath = result.documents.path
       // A saved document gets a way to its folder, like other files.
       if (result.documents && !result.documents.stagedId) {
         const folderPath = dirname(result.documents.path)
@@ -2674,7 +2683,7 @@ export class Agent {
     const durationMs = performance.now() - startedAt
     // Stop pressed while the call ran: it was cancelled, and the turn ends.
     if (signal?.aborted) {
-      emit({
+      const result: Extract<AgentEvent, { type: 'tool_result' }> = {
         type: 'tool_result',
         server: serverId,
         tool: toolLabel,
@@ -2684,7 +2693,9 @@ export class Agent {
         durationMs,
         preview: resultText.slice(0, 280),
         ...(resultFileChange ? { fileChange: resultFileChange } : {})
-      })
+      }
+      turn.stats.receipt = recordTurnReceipt(turn.stats.receipt, result)
+      emit(result)
       messages.push({ role: 'tool', tool_call_id: call.id, content: resultText })
       return
     }
@@ -2741,17 +2752,24 @@ export class Agent {
       }
     }
 
-    emit({
+    const resultEvent: Extract<AgentEvent, { type: 'tool_result' }> = {
       type: 'tool_result',
       server: serverId,
       tool: toolLabel,
       ok: !failed,
       callId: call.id,
+      args,
       output,
       durationMs,
       preview: resultText.slice(0, 280),
-      ...(resultFileChange ? { fileChange: resultFileChange } : {})
-    })
+      ...(resultFileChange
+        ? { fileChange: resultFileChange }
+        : savedDocumentPath
+          ? { fileChange: { path: savedDocumentPath, diff: '' } }
+          : {})
+    }
+    turn.stats.receipt = recordTurnReceipt(turn.stats.receipt, resultEvent)
+    emit(resultEvent)
 
     // What the model reads next to the result: a hint for a failure, and a note
     // when the same call keeps coming back.

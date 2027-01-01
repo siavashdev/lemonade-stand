@@ -39,6 +39,20 @@ export function ReplyContent({ entry, actions }: { entry: Extract<TranscriptEntr
       </button>)}
       {actions}
       {stats && <span>{(stats.durationMs / 1000).toFixed(1)}s · {stats.steps} steps · {stats.toolCalls} tool calls · {stats.modelRetries} retries</span>}
+      {stats?.receipt && (stats.receipt.files.length > 0 || stats.receipt.pages.length > 0 || stats.receipt.failures.length > 0) &&
+        <details className="turn-receipt">
+          <summary>Receipt · {stats.receipt.files.length} files · {stats.receipt.pages.length} pages · {stats.receipt.failures.length} issues</summary>
+          {stats.receipt.files.length > 0 && <div><strong>Files changed</strong><ul>
+            {stats.receipt.files.map((path) => <li key={path}><code>{path}</code></li>)}
+          </ul></div>}
+          {stats.receipt.pages.length > 0 && <div><strong>Pages visited</strong><ul>
+            {stats.receipt.pages.map((url) => <li key={url}><code>{url}</code></li>)}
+          </ul></div>}
+          {stats.receipt.failures.length > 0 && <div><strong>Calls that did not complete</strong><ul>
+            {stats.receipt.failures.map((failure, index) => <li key={`${failure}-${index}`}>{failure}</li>)}
+          </ul></div>}
+          {stats.receipt.truncated && <div>Some receipt items were omitted.</div>}
+        </details>}
       {status && <span role="status">{status}</span>}
     </div>}
   </>

@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { Agent } from '../src/main/agent/loop'
 import { LemonadeClient } from '../src/main/lemonade/client'
 import type { AgentEvent, ChatMessage } from '../src/shared/types'
-import { WRITE } from './helpers/scripted-agent'
+import { tool, WRITE } from './helpers/scripted-agent'
 
 // The real Agent driving the real LemonadeClient over HTTP, against a stand-in
 // server that streams scripted replies. The loop's own tests fake the client, and
@@ -109,7 +109,14 @@ afterEach(async () => {
 })
 
 // The model gets one tool, `srv__write`, whose calls are recorded.
-function setup(replyCap = 2048): {
+function setup(
+  replyCap = 2048,
+  tools = [WRITE],
+  callTool?: (
+    name: string,
+    args: Record<string, unknown>
+  ) => Promise<{ text: string; images: never[]; fileChange?: { path: string; diff: string } }>
+): {
   client: LemonadeClient
   agent: Agent
   written: Record<string, unknown>[]
@@ -118,12 +125,12 @@ function setup(replyCap = 2048): {
   const client = new LemonadeClient(stand.url, '', 'Qwen3-4B', 16384, 512, replyCap)
   const written: Record<string, unknown>[] = []
   const mcp = {
-    getOpenAiTools: () => [WRITE],
-    getToolSchema: () => WRITE.function.parameters,
-    callTool: async (_name: string, args: Record<string, unknown>) => {
+    getOpenAiTools: () => tools,
+    getToolSchema: (name: string) => tools.find((tool) => tool.function.name === name)?.function.parameters,
+    callTool: callTool ?? (async (_name: string, args: Record<string, unknown>) => {
       written.push(args)
       return { text: 'written', images: [] }
-    }
+    })
   }
   const agent = new Agent(client, mcp as never, 20, '', 0)
   agent.retryBackoffMs = [0, 0]
@@ -139,6 +146,41 @@ const doneOf = (events: AgentEvent[]): Extract<AgentEvent, { type: 'done' }> =>
   events.find((e): e is Extract<AgentEvent, { type: 'done' }> => e.type === 'done')!
 
 describe('the agent against a server that streams its replies', () => {
+  it('builds the final receipt from file changes, browser navigations and failed calls', async () => {
+    const navigate = tool('srv__browser_navigate', { url: { type: 'string' } }, ['url'])
+    stand.script = [
+      { call: { name: 'update_plan', args: JSON.stringify({ steps: [{ title: 'Update and browse', status: 'in-progress' }] }) } },
+      { call: { name: 'load_tools', args: JSON.stringify({ names: ['srv__write', navigate.function.name] }) } },
+      { call: { name: 'srv__write', args: JSON.stringify({ path: '/work/report.md', content: 'done' }) } },
+      { call: { name: navigate.function.name, args: JSON.stringify({ url: 'https://example.com/report?token=hidden' }) } },
+      { call: { name: navigate.function.name, args: JSON.stringify({ url: 'https://unavailable.example' }) } },
+      { call: { name: 'update_plan', args: JSON.stringify({ steps: [{ title: 'Update and browse', status: 'completed' }] }) } },
+      { text: 'The work is complete.' }
+    ]
+    const { run } = setup(2048, [WRITE, navigate], async (name, args) => {
+      if (name.endsWith('browser_navigate') && args.url === 'https://unavailable.example')
+        return { text: 'Tool error: timed out', images: [] }
+      if (name.endsWith('write')) return {
+        text: 'written', images: [], fileChange: { path: String(args.path), diff: '+done' }
+      }
+      return { text: 'Page opened', images: [] }
+    })
+
+    const events = await run()
+
+    expect(events.filter((event) => event.type === 'tool_result' && event.tool === 'browser_navigate')
+      .map((event) => event.type === 'tool_result' ? { ok: event.ok, args: event.args } : null))
+      .toEqual([
+        { ok: true, args: { url: 'https://example.com/report?token=hidden' } },
+        { ok: false, args: { url: 'https://unavailable.example' } }
+      ])
+    expect(doneOf(events).stats?.receipt).toEqual({
+      files: ['/work/report.md'],
+      pages: ['https://example.com/report'],
+      failures: ['srv → browser_navigate: Tool error: timed out']
+    })
+  })
+
   it('asks again with a larger reply cap when a tool call is cut off, and runs the call it gets', async () => {
     const full = JSON.stringify({ path: 'report.md', content: 'x'.repeat(200) })
     stand.script = [

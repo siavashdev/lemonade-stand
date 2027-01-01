@@ -349,7 +349,10 @@ describe('influence', () => {
 
 describe('turn lifecycle', () => {
   it('stores statistics on the latest completed reply of that turn only', () => {
-    const stats = { durationMs: 1200, steps: 1, toolCalls: 2, modelRetries: 3, toolFailures: 0, compactions: 0 }
+    const stats = {
+      durationMs: 1200, steps: 1, toolCalls: 2, modelRetries: 3, toolFailures: 0, compactions: 0,
+      receipt: { files: ['/work/report.docx'], pages: ['https://example.com/'], failures: [] }
+    }
     const state = run(
       twoRunningSessions(),
       emit('a', { type: 'assistant_text', text: 'Completed.' }),
