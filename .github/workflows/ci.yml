@@ -1,18 +1,6 @@
 # Continuous integration.
 #
-# Runs on every push to main and on every pull request targeting main. Two jobs:
-#
-#   test          → type-check + unit tests + the filesystem MCP integration
-#                   test. Deterministic and network-light (only the `npx`
-#                   filesystem server, no model, no GPU). This is the gate you
-#                   want as a required status check for merging.
-#   test-optional → the opt-in `uvx`-based server tests (time, sqlite, git,
-#                   fetch). These need the `uv` toolchain and network access, so
-#                   they run separately and are allowed to fail without blocking
-#                   a merge (continue-on-error).
-#
-# Make the `test` job a required check in branch protection to enforce green
-# tests before merging to main.
+# Local commands and CI coverage are described in docs/TESTING.md.
 
 name: CI
 
