@@ -51,6 +51,19 @@ describe('saved conversation list', () => {
     expect(saved.messageCount).toBe(3)
   })
 
+  it('keeps separate runs under the same Pitcher even if display titles differ', () => {
+    const pitcherRun = { pitcherId: 'scheduled', startedAt: 42, durationMs: 1200, toolCalls: 3 }
+    writeSession(dir, { ...stored(3), id: 'first-run', pourStatus: 'error', pitcherRun })
+    writeSession(dir, { ...stored(3), id: 'second-run', title: 'Renamed Pitcher', pourStatus: 'ok',
+      pitcherRun: { ...pitcherRun, startedAt: 55, arrivals: ['/inbox/new.txt'] } })
+    expect(listSessions(dir)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'first-run', pourStatus: 'error', pitcherRun }),
+      expect.objectContaining({ id: 'second-run', pourStatus: 'ok', pitcherRun: expect.objectContaining({
+        pitcherId: 'scheduled', arrivals: ['/inbox/new.txt']
+      }) })
+    ]))
+  })
+
   it('searches visible messages rather than compacted history and sorts pins first', () => {
     writeRaw('older.json', {
       ...stored(3), id: 'older', title: 'Older', pinned: true,

@@ -20,6 +20,16 @@ const api: RendererApi = {
   setPermissionModeLock: (mode) => ipcRenderer.invoke('developer:set-permission-mode-lock', mode),
   getAgentLimits: () => ipcRenderer.invoke('settings:get-agent-limits'),
   setAgentLimits: (limits) => ipcRenderer.invoke('settings:set-agent-limits', limits),
+  getTrayMode: () => ipcRenderer.invoke('settings:get-tray-mode'),
+  setTrayMode: (enabled) => ipcRenderer.invoke('settings:set-tray-mode', enabled),
+  getDesktopStartup: () => ipcRenderer.invoke('settings:get-desktop-startup'),
+  setLaunchAtLogin: (enabled) => ipcRenderer.invoke('settings:set-launch-at-login', enabled),
+  setQuickAsk: (enabled) => ipcRenderer.invoke('settings:set-quick-ask', enabled),
+  onQuickAsk(handler) {
+    ipcRenderer.on('quick-ask', handler)
+    return () => ipcRenderer.removeListener('quick-ask', handler)
+  },
+  takeQuickAsk: () => ipcRenderer.invoke('quick-ask:take'),
   onSessionBroadcast(handler) {
     const listener = (_event: unknown, update: Parameters<typeof handler>[0]): void => handler(update)
     ipcRenderer.on('sessions:update', listener)
@@ -226,6 +236,10 @@ const api: RendererApi = {
   runPitcher(id: string) {
     return ipcRenderer.invoke('pitcher:run', id)
   },
+  retryPitcher: (id, sessionId) => ipcRenderer.invoke('pitcher:retry', id, sessionId),
+  listPitcherApprovals: () => ipcRenderer.invoke('pitcher:approvals'),
+  listPitcherWatchErrors: () => ipcRenderer.invoke('pitcher:watch-errors'),
+  answerPitcherApproval: (id, approve) => ipcRenderer.invoke('pitcher:answer', id, approve),
 
   cancelPitcher(id: string) {
     return ipcRenderer.invoke('pitcher:cancel', id)

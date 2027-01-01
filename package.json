@@ -2,7 +2,7 @@
   "name": "lemonade-stand",
   "version": "1.2.0",
   "description": "A desktop MCP client / agent host that drives local models served by Lemonade (lemond) over HTTP.",
-  "desktopName": "lemonade-stand.desktop",
+  "desktopName": "com.lemonadestand.app.desktop",
   "author": "",
   "license": "Apache-2.0",
   "type": "module",

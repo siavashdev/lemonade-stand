@@ -73,6 +73,7 @@ export interface SessionRuntime {
   pinned?: boolean
   /** Kept so continuing a Pitcher run's chat doesn't lose its outcome. */
   pourStatus?: StoredSession['pourStatus']
+  pitcherRun?: StoredSession['pitcherRun']
   createdAt: number
   /** The visual transcript. */
   entries: TranscriptEntry[]
@@ -161,6 +162,7 @@ export function runtimeFromStored(session: StoredSession): SessionRuntime {
     title: session.title,
     pinned: session.pinned,
     pourStatus: session.pourStatus,
+    pitcherRun: session.pitcherRun,
     entries: notice && !entries.some((entry) => entry.kind === 'warning' && entry.text === notice)
       ? [...entries, { kind: 'warning', text: notice }]
       : entries,
@@ -240,6 +242,7 @@ export function toStoredSession(s: SessionRuntime, model?: string): StoredSessio
     ...(s.busy || s.endReason === 'interrupted' ? { interrupted: true } : {}),
     ...(s.pinned ? { pinned: true } : {}),
     ...(s.pourStatus ? { pourStatus: s.pourStatus } : {}),
+    ...(s.pitcherRun ? { pitcherRun: s.pitcherRun } : {}),
     model,
     history: s.history,
     mode: s.mode,

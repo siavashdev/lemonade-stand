@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DEV_DESKTOP_ID, registerDevDesktopEntry } from '../src/main/linux-desktop'
+import { DEV_DESKTOP_ID, linuxLoginEnabled, registerDevDesktopEntry, setLinuxLogin } from '../src/main/linux-desktop'
 
 describe('registerDevDesktopEntry', () => {
   let dataHome: string
@@ -14,6 +14,31 @@ describe('registerDevDesktopEntry', () => {
     iconPath = join(dataHome, 'icon.png')
     writeFileSync(iconPath, 'old-icon')
     process.env.XDG_DATA_HOME = dataHome
+  })
+
+  describe('Linux launch at login', () => {
+    it('creates a per-user autostart entry and removes it when turned off', () => {
+      const configHome = mkdtempSync(join(tmpdir(), 'ls-autostart-'))
+      const desktopName = 'com.lemonadestand.app.desktop'
+      const previous = process.env.XDG_CONFIG_HOME
+      process.env.XDG_CONFIG_HOME = configHome
+      try {
+        expect(linuxLoginEnabled(desktopName)).toBe(false)
+        setLinuxLogin(desktopName, true, '/apps/Lemonade Stand 100%.AppImage')
+        const file = join(configHome, 'autostart', desktopName)
+        expect(readFileSync(file, 'utf8')).toContain(
+          'Exec="/apps/Lemonade Stand 100%%.AppImage" "--lemonade-started-at-login"'
+        )
+        expect(linuxLoginEnabled(desktopName)).toBe(true)
+        setLinuxLogin(desktopName, false, '/apps/Lemonade Stand 100%.AppImage')
+        expect(readdirSync(join(configHome, 'autostart'))).toEqual([])
+        expect(linuxLoginEnabled(desktopName)).toBe(false)
+      } finally {
+        if (previous === undefined) delete process.env.XDG_CONFIG_HOME
+        else process.env.XDG_CONFIG_HOME = previous
+        rmSync(configHome, { recursive: true, force: true })
+      }
+    })
   })
 
   afterEach(() => {

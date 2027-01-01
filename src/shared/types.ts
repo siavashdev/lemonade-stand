@@ -408,6 +408,7 @@ export interface SessionSummary {
   interrupted?: boolean
   /** Set on a conversation saved by a Pitcher run: how the pour ended. */
   pourStatus?: 'ok' | 'error' | 'stopped'
+  pitcherRun?: PitcherRun
 }
 
 /** A fully persisted conversation: both what the model sees (`history`) and what
@@ -448,6 +449,7 @@ export interface Recipe {
  * while the app is open. */
 export type PitcherTrigger =
   | { type: 'on-open' }
+  | { type: 'folder'; path: string }
   | { type: 'daily'; at: string } // "HH:MM", 24-hour local time
   | { type: 'weekly'; days: number[]; at: string } // days: 0=Sunday..6=Saturday
   | { type: 'monthly'; day: number; at: string } // day 1-31; short months use their last day
@@ -468,9 +470,9 @@ export interface Pitcher {
   trigger: PitcherTrigger
   output: PitcherOutput
   /** Qualified tool names (`<serverId>__<toolName>`) auto-approved during a
-   * pour. Anything not listed is denied, so a scheduled task never gets a blank
-   * cheque to run tools it wasn't explicitly granted. */
+   * pour. Other calls are denied unless a user explicitly approves them. */
   allowedTools: string[]
+  waitForApproval?: boolean
   /** Ids of recipes whose instructions are included in every pour, so a
    * scheduled run follows the same procedure each time. */
   recipes?: string[]
@@ -498,9 +500,31 @@ export interface PitcherRunResult {
   stopped?: boolean
 }
 
+export interface PitcherRun {
+  pitcherId: string
+  startedAt: number
+  durationMs: number
+  toolCalls: number
+  arrivals?: string[]
+  error?: string
+}
+
+export interface PitcherApproval {
+  id: string
+  pitcherId: string
+  name: string
+  server: string
+  tool: string
+  args: unknown
+  filePreview?: { path: string; diff: string; warning?: string }
+  mutationWarning?: string
+}
+
 /** Pushed to the renderer as a Pitcher's run state changes. */
 export type PitcherEvent =
   | { type: 'pitcher_started'; id: string }
+  | { type: 'pitcher_approvals_changed'; approvals: PitcherApproval[] }
+  | { type: 'pitcher_watch_error'; id: string; error?: string }
   | {
       type: 'pitcher_finished'
       id: string
@@ -757,6 +781,19 @@ export interface RendererApi {
   setPermissionModeLock(mode: PermissionMode | null): Promise<void>
   getAgentLimits(): Promise<AgentLimits>
   setAgentLimits(limits: AgentLimits): Promise<void>
+  getTrayMode(): Promise<{ enabled: boolean; unavailable: boolean } | null>
+  setTrayMode(enabled: boolean): Promise<void>
+  getDesktopStartup(): Promise<{
+    login: { enabled: boolean; error?: string } | null
+    quickAsk: boolean
+    quickAskLabel: string
+    quickAskError?: string
+    linuxWayland: boolean
+  }>
+  setLaunchAtLogin(enabled: boolean): Promise<{ enabled: boolean; error?: string }>
+  setQuickAsk(enabled: boolean): Promise<void>
+  onQuickAsk(handler: () => void): () => void
+  takeQuickAsk(): Promise<boolean>
   onSessionBroadcast(handler: (update: SessionBroadcast) => void): () => void
   getRemoteState(): Promise<RemoteState>
   remoteCommand(command: RemoteCommand): Promise<RemoteState>
@@ -885,6 +922,10 @@ export interface RendererApi {
   deletePitcher(id: string): Promise<Pitcher[]>
   /** Pour a Pitcher immediately ("Pour now"). */
   runPitcher(id: string): Promise<PitcherRunResult>
+  retryPitcher(id: string, sessionId: string): Promise<PitcherRunResult>
+  listPitcherApprovals(): Promise<PitcherApproval[]>
+  listPitcherWatchErrors(): Promise<Record<string, string>>
+  answerPitcherApproval(id: string, approve: boolean): Promise<boolean>
   /** Stop an in-flight pour (scheduled or manual) started for this Pitcher. */
   cancelPitcher(id: string): Promise<void>
   /** Subscribe to Pitcher run-state events. Returns an unsubscribe function. */

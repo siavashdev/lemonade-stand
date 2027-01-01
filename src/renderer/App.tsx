@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { JSX, UIEvent } from 'react'
 import type {
   AgentMode,
@@ -19,6 +19,7 @@ import type {
   OptionValues,
   PermissionMode,
   Pitcher,
+  PitcherApproval,
   PitcherEvent,
   PitcherTrigger,
   Recipe,
@@ -239,6 +240,7 @@ type Panel =
   | 'whatsnew'
   | 'developer'
   | 'changes'
+  | 'needs-you'
 
 const EXAMPLE_TASKS = [
   { Icon: LightBulbIcon, label: 'Explain a topic', prompt: 'Explain a topic in plain language' },
@@ -559,6 +561,9 @@ export function App(): JSX.Element {
   // pitcher_started / pitcher_finished events. Backs the sticky "pouring…" bar
   // shown above the composer, each row with its own Stop button.
   const [runningPitchers, setRunningPitchers] = useState<string[]>([])
+  const [pitcherApprovals, setPitcherApprovals] = useState<PitcherApproval[]>([])
+  const [pitcherWatchErrors, setPitcherWatchErrors] = useState<Record<string, string>>({})
+  const [pitcherError, setPitcherError] = useState<string | null>(null)
   // Bumped by every History open, so a slow load can't override a later choice.
   const openRequestRef = useRef(0)
   // The session on screen, for listeners registered once that must not act on a
@@ -723,7 +728,7 @@ export function App(): JSX.Element {
 
   // Reload the configured Pitchers (scheduled tasks) backing the Pitchers panel.
   function refreshPitchers(): void {
-    window.api.listPitchers().then(setPitchers).catch(() => setPitchers([]))
+    window.api.listPitchers().then(setPitchers).catch((err) => setPitcherError(`Could not load Pitchers: ${String(err)}`))
   }
 
   // Reload the saved recipes, dropping any attached id that no longer exists
@@ -751,10 +756,10 @@ export function App(): JSX.Element {
 
   // Start another conversation. The one on screen is left exactly as it is, still
   // running if a turn is in flight: sessions never stop or clear each other.
-  function newSession(): void {
+  function newSession(force = false): void {
     openRequestRef.current++
     // Reuse a blank session (including its draft), with the default permissions.
-    if (entries.length === 0 && history.length === 0 && !busy) {
+    if (!force && entries.length === 0 && history.length === 0 && !busy) {
       if (!store.permissionModeLock && permissionMode !== 'manual') {
         void command({ type: 'patch', sessionId, patch: { permissionMode: 'manual' } })
       }
@@ -769,6 +774,18 @@ export function App(): JSX.Element {
     // instead of leaving focus on the button (which would swallow keystrokes).
     requestAnimationFrame(() => inputRef.current?.focus())
   }
+
+  const [quickAskSignal, setQuickAskSignal] = useState(0)
+  const openQuickAsk = useEffectEvent(() => {
+    closePanel()
+    newSession(true)
+  })
+  useEffect(() => {
+    if (!quickAskSignal || !clientId.current) return
+    void window.api.takeQuickAsk().then((pending) => {
+      if (pending) openQuickAsk()
+    }).catch((error) => setHistoryError(`Could not open quick ask: ${String(error)}`))
+  }, [quickAskSignal])
 
   // Put a saved conversation on screen so the user can continue it. A session
   // that is already open here (running, or just finished) is shown as it is right
@@ -850,15 +867,39 @@ export function App(): JSX.Element {
   // pour , success OR failure , now saves a conversation, so refresh on any
   // finish so a failed run's transcript shows up in History too.
   useEffect(() => {
-    return window.api.onPitcherEvent((evt: PitcherEvent) => {
-      refreshPitchers()
+    const showApprovals = (approvals: PitcherApproval[]): void => {
+      setPitcherApprovals(approvals)
+      setRunningPitchers((ids) => [...new Set([...ids, ...approvals.map((approval) => approval.pitcherId)])])
+    }
+    let approvalsChanged = false
+    let watchErrorsChanged = false
+    const off = window.api.onPitcherEvent((evt: PitcherEvent) => {
       if (evt.type === 'pitcher_started') {
         setRunningPitchers((ids) => (ids.includes(evt.id) ? ids : [...ids, evt.id]))
       } else if (evt.type === 'pitcher_finished') {
         setRunningPitchers((ids) => ids.filter((x) => x !== evt.id))
+        refreshPitchers()
         refreshSessions()
+      } else if (evt.type === 'pitcher_approvals_changed') {
+        approvalsChanged = true
+        showApprovals(evt.approvals)
+      } else if (evt.type === 'pitcher_watch_error') {
+        watchErrorsChanged = true
+        setPitcherWatchErrors((old) => {
+          const next = { ...old }
+          if (evt.error) next[evt.id] = evt.error
+          else delete next[evt.id]
+          return next
+        })
       }
     })
+    void window.api.listPitcherApprovals().then((approvals) => {
+      if (!approvalsChanged) showApprovals(approvals)
+    }).catch((err) => setPitcherError(`Could not load approvals: ${String(err)}`))
+    void window.api.listPitcherWatchErrors().then((errors) => {
+      if (!watchErrorsChanged) setPitcherWatchErrors(errors)
+    }).catch((err) => setPitcherError(`Could not load watch status: ${String(err)}`))
+    return off
   }, [])
 
   useEffect(() => {
@@ -885,6 +926,8 @@ export function App(): JSX.Element {
       }
       applyUpdate(update)
     })
+    const signalQuickAsk = (): void => setQuickAskSignal((signal) => signal + 1)
+    const offQuickAsk = window.api.onQuickAsk(signalQuickAsk)
     window.api.connectSessions(initialSessionId.current).then((snapshot) => {
       clientId.current = snapshot.clientId
       sessionSequence.current = snapshot.sequence
@@ -903,8 +946,9 @@ export function App(): JSX.Element {
         applyUpdate(update)
       }
       bufferedUpdates.current = []
+      signalQuickAsk()
     }).catch((error) => setHistoryError(`Could not connect to chats: ${String(error)}`))
-    return off
+    return () => { off(); offQuickAsk() }
   }, [])
 
   // Keep the context-usage indicator current: recompute the per-category split
@@ -1532,6 +1576,8 @@ export function App(): JSX.Element {
   const findQuery = find?.query.trim().toLowerCase()
   const matches = findQuery ? entries.flatMap((entry, i) => matchesChatMessage(entry, findQuery) ? [i] : []) : []
   const firstUserMessage = entries.findIndex((entry) => entry.kind === 'user')
+  const chatsNeedingInput = Object.values(store.byId).filter((session) => sessionStatus(session) === 'needs-input')
+  const needsYouCount = chatsNeedingInput.length + pitcherApprovals.length
   const changes = entries.filter((entry): entry is Extract<Entry, { kind: 'tool' }> =>
     entry.kind === 'tool' && (entry.ok || !!entry.fileDiff) && !!(entry.filePath || entry.fileDiff || entry.undoToken))
 
@@ -1717,10 +1763,13 @@ export function App(): JSX.Element {
           </div>
         </span>
         <div className="topbar-center">
+          <button className="session-seg-btn" onClick={() => setActivePanel('needs-you')}>
+            Needs you{needsYouCount > 0 && <span className="tools-badge attention">{needsYouCount}</span>}
+          </button>
           <div className="session-seg">
             <button
               className="session-seg-btn primary"
-              onClick={newSession}
+              onClick={() => newSession()}
               title="Start a new chat. This one is saved, and keeps running if it is still working"
             >
               <PlusIcon /> New Session
@@ -2693,6 +2742,10 @@ export function App(): JSX.Element {
         />
       )}
       {activePanel === 'remote' && <RemoteAccess onClose={closePanel} />}
+      {activePanel === 'needs-you' && (
+        <NeedsYou chats={chatsNeedingInput} approvals={pitcherApprovals} error={pitcherError}
+          onOpenSession={openSession} onClose={closePanel} />
+      )}
       {activePanel === 'changes' && <div className="pantry-overlay" onClick={closePanel}>
         <aside className="pantry" aria-label="Changes in this chat" onClick={(event) => event.stopPropagation()}>
           <header className="pantry-head">
@@ -2746,6 +2799,9 @@ export function App(): JSX.Element {
           tools={tools}
           recipes={recipes}
           runningIds={runningPitchers}
+          sessions={sessions}
+          watchErrors={pitcherWatchErrors}
+          error={pitcherError}
           onChanged={setPitchers}
           onOpenSession={openSession}
           onClose={closePanel}
@@ -4065,11 +4121,70 @@ function RecipeEditor({
 // The Pitchers slide-over: manage scheduled tasks ("Pitchers") that pour fresh
 // results on a timer or when the app opens. Each Pitcher is a saved prompt plus
 // a trigger, an output target, and a whitelist of tools it may auto-run.
+function NeedsYou({ chats, approvals, error, onOpenSession, onClose }: {
+  chats: SessionRuntime[]
+  approvals: PitcherApproval[]
+  error: string | null
+  onOpenSession: (id: string) => void
+  onClose: () => void
+}): JSX.Element {
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [answering, setAnswering] = useState(false)
+  async function act(action: () => Promise<boolean | void>): Promise<void> {
+    setAnswering(true)
+    setActionError(null)
+    try {
+      if (await action() === false) setActionError('This approval is no longer waiting.')
+    } catch (err) {
+      setActionError(String(err))
+    } finally {
+      setAnswering(false)
+    }
+  }
+  return <div className="pantry-overlay" onClick={onClose}>
+    <aside className="pantry" aria-label="Needs you" onClick={(event) => event.stopPropagation()}>
+      <header className="pantry-head">
+        <div><h2>Needs you</h2><p className="pantry-sub">Chats and Pitchers waiting for your input</p></div>
+        <button className="pantry-close" onClick={onClose} aria-label="Close"><XMarkIcon /></button>
+      </header>
+      <div className="history-list">
+        {(actionError || error) && <div className="line error" role="alert">{actionError ?? error}</div>}
+        {!chats.length && !approvals.length && <div className="empty">Nothing is waiting for you.</div>}
+        {chats.map((chat) => <div className="history-item" key={chat.id}>
+          <button className="history-open" onClick={() => onOpenSession(chat.id)}>
+            <span className="history-title">{chat.title || 'Untitled conversation'}</span>
+            <span className="history-meta">Open chat to respond</span>
+          </button>
+        </div>)}
+        {approvals.map((approval) => <section className="chat-change" key={approval.id}>
+          <strong>{approval.name} · {approval.server} → {approval.tool}</strong>
+          <ApprovalDiff preview={approval.filePreview} warning={approval.mutationWarning} />
+          <details><summary>Tool arguments</summary><pre className="file-diff">{JSON.stringify(approval.args, null, 2)}</pre></details>
+          <div className="reply-footer">
+            <button className="continue-chip" disabled={answering} onClick={() => void act(
+              () => window.api.answerPitcherApproval(approval.id, true)
+            )}>Approve once</button>
+            <button className="continue-chip" disabled={answering} onClick={() => void act(
+              () => window.api.answerPitcherApproval(approval.id, false)
+            )}>Deny</button>
+            <button className="continue-chip" disabled={answering} onClick={() => void act(
+              () => window.api.cancelPitcher(approval.pitcherId)
+            )}>Stop pour</button>
+          </div>
+        </section>)}
+      </div>
+    </aside>
+  </div>
+}
+
 function Pitchers({
   pitchers,
   tools,
   recipes,
   runningIds,
+  sessions,
+  watchErrors,
+  error,
   onChanged,
   onOpenSession,
   onClose
@@ -4078,12 +4193,22 @@ function Pitchers({
   tools: AgentTool[]
   recipes: Recipe[]
   runningIds: string[]
+  sessions: SessionSummary[]
+  watchErrors: Record<string, string>
+  error: string | null
   onChanged: (list: Pitcher[]) => void
   onOpenSession: (id: string) => void
   onClose: () => void
 }): JSX.Element {
   const [editing, setEditing] = useState<Pitcher | null>(null)
   const [pouringId, setPouringId] = useState<string | null>(null)
+  const [runHistoryId, setRunHistoryId] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   const blank = (): Pitcher => ({
     id: crypto.randomUUID(),
@@ -4095,28 +4220,33 @@ function Pitchers({
     allowedTools: []
   })
 
-  const save = async (p: Pitcher): Promise<void> => {
-    onChanged(await window.api.savePitcher(p))
-    setEditing(null)
-  }
-  const remove = async (id: string): Promise<void> => {
-    onChanged(await window.api.deletePitcher(id))
-  }
-  const toggle = async (p: Pitcher): Promise<void> => {
-    onChanged(await window.api.savePitcher({ ...p, enabled: !p.enabled }))
-  }
-  const pour = async (id: string): Promise<void> => {
-    setPouringId(id)
+  const update = async (action: () => Promise<Pitcher[]>, closeEditor = false): Promise<void> => {
+    setActionError(null)
     try {
-      const r = await window.api.runPitcher(id)
+      onChanged(await action())
+      if (closeEditor) setEditing(null)
+    } catch (err) {
+      setActionError(String(err))
+    }
+  }
+  const pour = async (id: string, retrySessionId?: string): Promise<void> => {
+    setPouringId(id)
+    setActionError(null)
+    try {
+      const r = retrySessionId ? await window.api.retryPitcher(id, retrySessionId) : await window.api.runPitcher(id)
       onChanged(await window.api.listPitchers())
-      if (r.ok && r.sessionId) onOpenSession(r.sessionId)
+      if (r.ok && r.sessionId && mounted.current) onOpenSession(r.sessionId)
+      else if (!r.stopped) setActionError(r.error ?? 'The Pitcher failed.')
+    } catch (err) {
+      setActionError(String(err))
     } finally {
       setPouringId(null)
     }
   }
 
   const describeTrigger = (p: Pitcher): string => describeTriggerLabel(p.trigger)
+  const runs = sessions.filter((s) => s.pitcherRun?.pitcherId === runHistoryId)
+    .sort((a, b) => (b.pitcherRun?.startedAt ?? 0) - (a.pitcherRun?.startedAt ?? 0))
 
   return (
     <div className="pantry-overlay history-overlay" onClick={onClose}>
@@ -4127,7 +4257,7 @@ function Pitchers({
               <PitcherIcon /> Pitchers
             </h2>
             <p className="pantry-sub">
-              Scheduled tasks, poured fresh on a timer or when the app opens
+              Tasks triggered by a schedule, app launch, or new files
             </p>
           </div>
           <button className="pantry-close" onClick={onClose} aria-label="Close" title="Close">
@@ -4135,6 +4265,7 @@ function Pitchers({
           </button>
         </header>
 
+        {(actionError || error) && <div className="line error" role="alert">{actionError ?? error}</div>}
         {editing ? (
           <PitcherEditor
             key={editing.id}
@@ -4142,8 +4273,37 @@ function Pitchers({
             tools={tools}
             recipes={recipes}
             onCancel={() => setEditing(null)}
-            onSave={save}
+            onSave={(p) => void update(() => window.api.savePitcher(p), true)}
           />
+        ) : runHistoryId ? (
+          <>
+            <div className="history-search">
+              <button className="continue-chip" onClick={() => setRunHistoryId(null)}>Back to Pitchers</button>
+              <strong>{pitchers.find((p) => p.id === runHistoryId)?.name} run history</strong>
+            </div>
+            <div className="history-list">
+              {!runs.length && <div className="empty">No recorded runs yet.</div>}
+              {runs.map((s) => {
+                const run = s.pitcherRun
+                if (!run) return null
+                return <div className="history-item" key={s.id}>
+                  <button className="history-open" onClick={() => onOpenSession(s.id)}>
+                    <span className="history-title">
+                      {s.pourStatus && <PourMark status={s.pourStatus} />} {new Date(run.startedAt).toLocaleString()}
+                    </span>
+                    <span className="history-meta">
+                      {s.pourStatus === 'ok' ? 'Succeeded' : s.pourStatus === 'stopped' ? 'Stopped' : 'Failed'}
+                      {' · '}{(run.durationMs / 1000).toFixed(1)}s · {run.toolCalls} tool {run.toolCalls === 1 ? 'call' : 'calls'}
+                      {run.error && ` · ${run.error}`}
+                    </span>
+                  </button>
+                  {s.pourStatus !== 'ok' && <button className="history-del" title="Retry with the current Pitcher settings"
+                    disabled={!!pouringId || runningIds.includes(runHistoryId)}
+                    onClick={() => void pour(runHistoryId, s.id)}>Retry</button>}
+                </div>
+              })}
+            </div>
+          </>
         ) : (
           <>
             <div className="history-search">
@@ -4170,6 +4330,7 @@ function Pitchers({
                     </span>
                     <span className="history-meta">
                       {describeTrigger(p)} · serves {p.output}
+                      {watchErrors[p.id] && <span className="pitcher-failed" role="alert"> · {watchErrors[p.id]}</span>}
                       {p.lastStatus === 'error' && (
                         <span className="pitcher-failed">
                           {' · failed'}
@@ -4184,6 +4345,8 @@ function Pitchers({
                         : ''}
                     </span>
                   </button>
+                  <button className="history-del" onClick={() => setRunHistoryId(p.id)}
+                    aria-label={`Run history for ${p.name}`} title="Run history"><ClockIcon /></button>
                   {p.lastSessionId && (
                     <button
                       className="history-del"
@@ -4222,7 +4385,7 @@ function Pitchers({
                   )}
                   <button
                     className="history-del"
-                    onClick={() => toggle(p)}
+                    onClick={() => void update(() => window.api.savePitcher({ ...p, enabled: !p.enabled }))}
                     aria-label={p.enabled ? 'Disable' : 'Enable'}
                     title={p.enabled ? 'Disable' : 'Enable'}
                   >
@@ -4230,7 +4393,7 @@ function Pitchers({
                   </button>
                   <button
                     className="history-del"
-                    onClick={() => remove(p.id)}
+                    onClick={() => void update(() => window.api.deletePitcher(p.id))}
                     aria-label="Delete Pitcher"
                     title="Delete Pitcher"
                   >
@@ -4264,6 +4427,8 @@ function defaultTrigger(type: string, at = '08:00'): PitcherTrigger {
       return { type: 'interval', everyMinutes: 60 }
     case 'on-open':
       return { type: 'on-open' }
+    case 'folder':
+      return { type: 'folder', path: '' }
     default:
       return { type: 'daily', at }
   }
@@ -4289,6 +4454,7 @@ function PitcherEditor({
 }): JSX.Element {
   const [draft, setDraft] = useState<Pitcher>(initial)
   const [toolSearch, setToolSearch] = useState<string>('')
+  const [browseError, setBrowseError] = useState<string | null>(null)
 
   const set = (patch: Partial<Pitcher>): void => setDraft((d) => ({ ...d, ...patch }))
 
@@ -4313,6 +4479,7 @@ function PitcherEditor({
     draft.name.trim().length > 0 &&
     draft.prompt.trim().length > 0 &&
     !('at' in draft.trigger && !draft.trigger.at) &&
+    !(draft.trigger.type === 'folder' && !draft.trigger.path) &&
     !(draft.trigger.type === 'weekly' && draft.trigger.days.length === 0)
 
   const filteredTools = useMemo(() => {
@@ -4363,6 +4530,7 @@ function PitcherEditor({
             <option value="monthly">Monthly on day</option>
             <option value="interval">Every</option>
             <option value="on-open">When the app opens</option>
+            <option value="folder">When files arrive in a folder</option>
           </select>
           {draft.trigger.type === 'monthly' && (
             <input
@@ -4427,6 +4595,17 @@ function PitcherEditor({
         {draft.trigger.type === 'interval' && (
           <em className="pitcher-hint">Runs while the app is open; missed runs aren&apos;t caught up.</em>
         )}
+        {draft.trigger.type === 'folder' && <div className="pitcher-field">
+          <button className="continue-chip" onClick={() => {
+            setBrowseError(null)
+            void window.api.pickPath('folder').then((path) => {
+              if (path) setDraft((old) => old.trigger.type === 'folder' ? { ...old, trigger: { type: 'folder', path } } : old)
+            }).catch((err) => setBrowseError(String(err)))
+          }}>Choose watched folder</button>
+          <span>{draft.trigger.path || 'No folder selected'}</span>
+          <em className="pitcher-hint">Only new files while the app is open. To prevent loops, files created during any pour are ignored.</em>
+          {browseError && <div className="line error" role="alert">{browseError}</div>}
+        </div>}
       </div>
 
       <label className="pitcher-field">
@@ -4444,9 +4623,14 @@ function PitcherEditor({
         <span>
           Allowed tools{' '}
           <em className="pitcher-hint">
-            (auto-approved during a pour, everything else is blocked)
+            (auto-approved during a pour)
           </em>
         </span>
+        <label className="pitcher-tool">
+          <input type="checkbox" checked={draft.waitForApproval ?? false}
+            onChange={(event) => set({ waitForApproval: event.target.checked })} />
+          <span>Wait for one-time approval in Needs you instead of blocking other tools</span>
+        </label>
         <input
           type="text"
           className="pitcher-search"

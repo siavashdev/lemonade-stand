@@ -102,6 +102,7 @@ function Switch(props: {
   label: string
   hint: string
   checked: boolean
+  disabled?: boolean
   onChange: (checked: boolean) => void
 }): JSX.Element {
   return (
@@ -115,10 +116,92 @@ function Switch(props: {
         role="switch"
         className="switch"
         checked={props.checked}
+        disabled={props.disabled}
         onChange={(e) => props.onChange(e.target.checked)}
       />
     </label>
   )
+}
+
+function BackgroundSettings(): JSX.Element | null {
+  const [trayMode, setTrayMode] = useState<Awaited<ReturnType<typeof window.api.getTrayMode>>>()
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    void window.api.getTrayMode().then((mode) => {
+      if (active) setTrayMode(mode)
+    }).catch((err) => { if (active) setError(String(err)) })
+    return () => { active = false }
+  }, [])
+  async function change(enabled: boolean): Promise<void> {
+    setError('')
+    setSaving(true)
+    try {
+      await window.api.setTrayMode(enabled)
+      setTrayMode({ enabled, unavailable: false })
+    } catch (err) {
+      setError(String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+  if (!trayMode && !error) return null
+  return <>
+    <h3 className="pantry-section">Background</h3>
+    {trayMode && <div className="help-card">
+      <Switch label="Keep running in the tray"
+        hint="Keep Pitchers running after closing the window, even when Phone access is off. Use Quit to stop the app."
+        checked={trayMode.enabled} disabled={saving} onChange={(enabled) => void change(enabled)} />
+    </div>}
+    {(error || trayMode?.unavailable) && <p role="alert">{error ||
+      'The system tray is unavailable. Keep the window open if you want Pitchers to keep running.'}</p>}
+  </>
+}
+
+function StartupSettings(): JSX.Element {
+  const [state, setState] = useState<Awaited<ReturnType<typeof window.api.getDesktopStartup>>>()
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    void window.api.getDesktopStartup().then((value) => {
+      if (active) setState(value)
+    }).catch((err) => { if (active) setError(String(err)) })
+    return () => { active = false }
+  }, [])
+  async function change(setting: 'login' | 'shortcut', enabled: boolean): Promise<void> {
+    if (!state) return
+    setError('')
+    setSaving(true)
+    try {
+      if (setting === 'login') {
+        const login = await window.api.setLaunchAtLogin(enabled)
+        setState({ ...state, login })
+      } else {
+        await window.api.setQuickAsk(enabled)
+        setState({ ...state, quickAsk: enabled, quickAskError: undefined })
+      }
+    } catch (err) {
+      setError(String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return <>
+    <h3 className="pantry-section">Startup and shortcuts</h3>
+    {state && <div className="help-card">
+      {state.login && <Switch label="Launch at login"
+        hint="Start Pitcher schedules when you sign in. With tray mode on, the window stays closed."
+        checked={state.login.enabled} disabled={saving} onChange={(enabled) => void change('login', enabled)} />}
+      <Switch label="Global quick ask"
+        hint={`${state.quickAskLabel} opens a new chat while the app is running.${state.linuxWayland ? ' Your desktop may need to approve the shortcut or assign a different key.' : ''}`}
+        checked={state.quickAsk} disabled={saving} onChange={(enabled) => void change('shortcut', enabled)} />
+    </div>}
+    {state?.login?.error && <p role="alert">{state.login.error}</p>}
+    {state?.quickAskError && <p role="alert">{state.quickAskError}</p>}
+    {error && <p role="alert">{error}</p>}
+  </>
 }
 
 export function Preferences(props: Props): JSX.Element {
@@ -178,7 +261,7 @@ export function Preferences(props: Props): JSX.Element {
           ))}
         </div>
         <div className="help-body" role="tabpanel">
-          {tab === 'advanced' && <AdvancedSettings />}
+          {tab === 'advanced' && <><BackgroundSettings /><StartupSettings /><AdvancedSettings /></>}
           {tab === 'display' && (
             <>
               <h3 className="pantry-section">Display</h3>

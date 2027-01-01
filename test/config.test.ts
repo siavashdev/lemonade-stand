@@ -74,6 +74,14 @@ describe('settings storage', () => {
     expect(loadConfig(dir)).toMatchObject({ maxSteps: 42, stallTimeoutSeconds: 0, toolTimeoutSeconds: 31 })
   })
 
+  it('opts out of background tray mode by default and restores an explicit choice', () => {
+    expect(loadConfig(dir).keepInTray).toBe(false)
+    writeSettings(dir, { keepInTray: true })
+    expect(loadConfig(dir).keepInTray).toBe(true)
+    writeSettings(dir, { keepInTray: false })
+    expect(loadConfig(dir).keepInTray).toBe(false)
+  })
+
   it('loads and clears the permission lock without restoring it from a stale backup', () => {
     writeSettings(dir, { permissionModeLock: 'allow-all', contextSize: 8192 })
     expect(loadConfig(dir).permissionModeLock).toBe('allow-all')

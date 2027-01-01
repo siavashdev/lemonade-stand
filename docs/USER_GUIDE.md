@@ -599,8 +599,21 @@ retries, tool calls, its plan or Napkin) shows up in the session you are looking
 - A reply is spoken aloud only for the session you are looking at.
 - Each session keeps its own half-typed message, so switching away and back doesn't lose it.
 - Reloading the window keeps running tasks and their progress, and a crashed window
-  reloads once to show them again. Closing the window stops them (unless **Phone access**
-  is on, which keeps the app in the tray); keep it open while the agent works.
+  reloads once to show them again. On Windows and Linux, closing the window normally
+  quits the app. To keep chats and Pitchers running, turn on **Preferences → Advanced →
+  Keep running in the tray**. This is off by default and does not enable Phone access.
+  Use **Open Lemonade Stand** in the tray to reopen the window, or **Quit** to stop the app.
+  Keep the window open if your desktop does not provide a system tray.
+- In **Preferences → Advanced**, turn on **Launch at login** to start Pitcher schedules
+  at sign-in. The app opens normally unless **Keep running in the tray** is on and the
+  tray is available. On Linux, this uses your desktop's autostart folder; if you move
+  the AppImage, turn the setting off and back on from the new location.
+- **Global quick ask** is off by default. When enabled, press **Ctrl+Shift+Space**
+  (**Cmd+Shift+Space** on macOS) to show the running app and focus a new chat. If the
+  key is already taken, free it in the other app or system settings first. On Wayland,
+  this requires a desktop with a Global Shortcuts portal and a desktop entry that
+  matches the app. Approve the request or edit the assignment in your desktop's
+  shortcut settings if prompted.
 
 > **One model, one turn at a time.** Lemonade runs your model with a single slot by
 > default, so sessions take turns at the model: while one is generating, another waits
@@ -660,7 +673,8 @@ and deleting chats stay on the computer. A phone can deny a computer-only reques
 does not leave the agent waiting.
 
 Phone access keeps the computer awake by default. Closing the window hides it in the
-tray while access is on; use **Quit Lemonade Stand** in the menu to stop it.
+tray while access is on, even if **Keep running in the tray** is off. Use **Quit
+Lemonade Stand** in the app menu (or **Quit** in the tray) to stop the app.
 
 If the phone cannot reach the computer (another network, computer asleep, app closed), the
 app turns **read only** until it reconnects, which it does on its own. You can still read
@@ -724,17 +738,18 @@ folder next to your settings, one folder per recipe.
 ---
 
 ## Pitchers
-(scheduled tasks) run prompts fresh on a timer or when the app opens
+(scheduled tasks) run prompts fresh on a timer, at launch, or when files arrive.
   - **On-open trigger**: runs once each app launch
   - **Daily trigger**: runs at a local HH:MM each day (with automatic catch-up on launch if the time was missed while the app was closed)
   - **Weekly trigger**: runs at a local HH:MM on the weekdays you pick (e.g. Mondays, or Mon-Fri), with the same catch-up on launch
   - **Monthly trigger**: runs at a local HH:MM on a chosen day of the month (a day past the end of a short month runs on its last day), with the same catch-up on launch
   - **Interval trigger**: repeats every 15 minutes to 24 hours while the app is open (no catch-up for runs missed while it was closed)
-  - **Per-task tool whitelist**: only explicitly-allowed MCP tools can auto-run during a pour; everything else is denied so scheduled tasks can't be steered into unintended actions
-  - **Bounded retry**: if a local model flakily fails to call its tools, a pour retries once
+  - **Folder trigger**: choose a folder in the Pitcher editor. Only newly arrived regular files at its top level trigger a run after they settle; existing files, edits, hidden files, and common partial downloads do not. The run receives the paths. Use a separate input and output folder: arrivals during an active pour are ignored to prevent feedback loops. A folder trigger does not grant file access.
+  - **Per-task tool allow-list**: only checked MCP tools run automatically. Other calls are denied by default. Opt into **Wait for one-time approval** to review them in the desktop **Needs you** inbox alongside waiting chats. Approve once, deny, or stop the pour; secret-path calls still require an interactive chat. A pending request ends when the app quits or the pour's one-hour deadline expires.
+  - **Run history and retry**: open a Pitcher's clock button to view saved outcomes, durations and tool-call counts. Open the transcript to see the result. Retry a failed or stopped run with the current Pitcher configuration and its original arrival paths; this starts a new run and does not undo earlier changes. Automatic retry is limited to one retry before any tool ran or user approval was requested.
   - **Dual output**: serve poured results to the **Napkin** panel (rich artifacts) or save as a **conversation** in history
   - **Desktop notifications** when results are ready and the window isn't focused
-  - **Managed from a new Pitchers panel**: create, edit, enable/disable, manually "Pour now", and see last-run status + errors
+  - **Managed from the Pitchers panel**: create, edit, enable/disable, manually **Pour now**, and see watcher and run errors
   - **Create from chat**: just ask the agent to schedule, automate, or repeat a task (e.g. "every morning at 8, fetch example.com and summarize the headlines"). It drafts a Pitcher, pre-selects the tools it needs, and opens a pre-filled editor for you to review the trigger and tools and save. Nothing is scheduled until you confirm, and you can add or remove any pre-selected tool first
   - **Recipes**: tick any saved [recipe](#recipes) in the Pitcher editor and its instructions are included in every run
   - **Graceful serialization**: pours never collide with interactive chat turns; they queue and run when the user isn't typing

@@ -139,7 +139,7 @@ const SCAN_DAYS = 62
 /** Epoch ms of the first calendar fire strictly after `after`; null for
  * triggers that aren't tied to the clock (on-open, interval). */
 export function nextFireAt(t: PitcherTrigger, after = new Date()): number | null {
-  if (t.type === 'on-open' || t.type === 'interval') return null
+  if (t.type === 'on-open' || t.type === 'interval' || t.type === 'folder') return null
   for (let i = 0; i <= SCAN_DAYS; i++) {
     const d = new Date(after)
     d.setDate(d.getDate() + i)
@@ -152,7 +152,7 @@ export function nextFireAt(t: PitcherTrigger, after = new Date()): number | null
 
 /** Epoch ms of the most recent calendar fire at or before `now`, or null. */
 export function lastFireAt(t: PitcherTrigger, now = new Date()): number | null {
-  if (t.type === 'on-open' || t.type === 'interval') return null
+  if (t.type === 'on-open' || t.type === 'interval' || t.type === 'folder') return null
   for (let i = 0; i <= SCAN_DAYS; i++) {
     const d = new Date(now)
     d.setDate(d.getDate() - i)
@@ -201,6 +201,8 @@ export function describeTrigger(t: PitcherTrigger): string {
   switch (t.type) {
     case 'on-open':
       return 'When the app opens'
+    case 'folder':
+      return `New files in ${t.path}`
     case 'daily':
       return `Daily at ${t.at}`
     case 'weekly': {

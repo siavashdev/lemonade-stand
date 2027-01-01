@@ -1,6 +1,7 @@
 import type { Pitcher } from '@shared/types'
 import { isMissed, nextFireAt } from '@shared/schedule'
 import { readPitchers } from '../config'
+import { FolderWatch } from './folder-watch'
 
 // setTimeout overflows (and fires immediately) past ~24.8 days, which a monthly
 // task can exceed, so long waits are split into hops.
@@ -15,26 +16,44 @@ const MAX_TIMEOUT_MS = 2 ** 31 - 1
  */
 export class PitcherScheduler {
   private timers = new Map<string, NodeJS.Timeout>()
-  private queue: string[] = []
+  private queue = new Map<string, Set<string>>()
+  private watches = new Map<string, FolderWatch>()
+  private watchTimer?: NodeJS.Timeout
+  private activePours = 0
+  private watchErrors = new Map<string, string>()
   private draining = false
   private stopped = false
 
   constructor(
     private readonly cwd: string,
-    private readonly pour: (p: Pitcher) => Promise<void>,
-    private readonly isBusy: () => boolean
+    private readonly pour: (p: Pitcher, arrivals: string[]) => Promise<void>,
+    private readonly isBusy: () => boolean,
+    private readonly watchStatus: (id: string, error?: string) => void = () => {}
   ) {}
+
+  get errors(): Record<string, string> {
+    return Object.fromEntries(this.watchErrors)
+  }
+
+  beginPour(): () => void {
+    this.activePours++
+    return () => {
+      // A tool can create an output after the last poll but before completion.
+      this.pollFolders()
+      this.activePours--
+    }
+  }
 
   /** Call once after the window exists. Runs on-open + any missed scheduled
    * fires, then arms timers for future fires. */
   start(): void {
     this.stopped = false
     const pitchers = readPitchers(this.cwd).filter((p) => p.enabled)
+    this.arm(pitchers)
     for (const p of pitchers) {
       if (p.trigger.type === 'on-open') this.enqueue(p.id)
       else if (isMissed(p)) this.enqueue(p.id)
     }
-    this.arm(pitchers)
   }
 
   /** Re-read from disk and rebuild all timers (after a save or delete). */
@@ -49,15 +68,63 @@ export class PitcherScheduler {
     this.stopped = true
     for (const t of this.timers.values()) clearTimeout(t)
     this.timers.clear()
+    clearInterval(this.watchTimer)
+    this.watchTimer = undefined
+    this.watches.clear()
+    this.queue.clear()
+    this.watchErrors.clear()
   }
 
   private arm(pitchers: Pitcher[]): void {
-    for (const p of pitchers) this.schedule(p, new Date())
+    if (this.stopped) return
+    const watching = new Set(pitchers.filter((p) => p.trigger.type === 'folder').map((p) => p.id))
+    for (const id of this.watches.keys()) {
+      if (!watching.has(id)) {
+        this.watches.delete(id)
+        this.queue.delete(id)
+        this.setWatchError(id)
+      }
+    }
+    for (const p of pitchers) {
+      if (p.trigger.type === 'folder') {
+        if (this.watches.get(p.id)?.path !== p.trigger.path) {
+          this.queue.delete(p.id)
+          this.watches.set(p.id, new FolderWatch(p.trigger.path))
+        }
+      } else this.schedule(p, new Date())
+    }
+    this.pollFolders()
+    if (this.watches.size && !this.watchTimer) this.watchTimer = setInterval(() => this.pollFolders(), 1000)
+    if (!this.watches.size && this.watchTimer) {
+      clearInterval(this.watchTimer)
+      this.watchTimer = undefined
+    }
+  }
+
+  private setWatchError(id: string, error?: string): void {
+    if (this.watchErrors.get(id) === error) return
+    if (error) this.watchErrors.set(id, error)
+    else this.watchErrors.delete(id)
+    this.watchStatus(id, error)
+  }
+
+  private pollFolders(): void {
+    const ready: [string, string[]][] = []
+    for (const [id, watch] of this.watches) {
+      try {
+        const arrivals = watch.poll(this.activePours > 0)
+        this.setWatchError(id)
+        if (arrivals.length) ready.push([id, arrivals])
+      } catch (error) {
+        this.setWatchError(id, `Cannot watch ${watch.path}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    for (const [id, arrivals] of ready) this.enqueue(id, arrivals)
   }
 
   /** Arm the timer for `p`'s next fire strictly after `after`. */
   private schedule(p: Pitcher, after: Date): void {
-    if (p.trigger.type === 'on-open') return
+    if (p.trigger.type === 'on-open' || p.trigger.type === 'folder') return
     const existing = this.timers.get(p.id)
     if (existing) clearTimeout(existing)
 
@@ -92,8 +159,10 @@ export class PitcherScheduler {
 
   /** Queue a pour by id. Shared by timers and the manual "Pour now" path so
    * every run goes through the same serialized, busy-aware drain. */
-  enqueue(id: string): void {
-    if (!this.queue.includes(id)) this.queue.push(id)
+  enqueue(id: string, arrivals: string[] = []): void {
+    const pending = this.queue.get(id) ?? new Set<string>()
+    for (const path of arrivals) pending.add(path)
+    this.queue.set(id, pending)
     void this.drain()
   }
 
@@ -101,20 +170,22 @@ export class PitcherScheduler {
     if (this.draining) return
     this.draining = true
     try {
-      while (this.queue.length && !this.stopped) {
+      while (this.queue.size && !this.stopped) {
         // Never collide with an interactive turn; wait it out.
         if (this.isBusy()) {
           await new Promise((r) => setTimeout(r, 2000))
           continue
         }
-        const id = this.queue.shift()!
+        const next = this.queue.entries().next()
+        if (next.done) break
+        const [id, arrivals] = next.value
+        this.queue.delete(id)
         const p = readPitchers(this.cwd).find((x) => x.id === id)
         if (!p || !p.enabled) continue
         try {
-          await this.pour(p)
-        } catch {
-          // pour() is expected to record its own failure; never let one bad
-          // pour break the drain loop for the rest of the queue.
+          await this.pour(p, [...arrivals])
+        } catch (error) {
+          console.error(`[pitcher] scheduled run failed (${id}):`, error)
         }
       }
     } finally {

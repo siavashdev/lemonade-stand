@@ -88,6 +88,8 @@ export interface AppConfig {
   /** Prompt the user before every MCP tool call (default true). */
   requireApproval: boolean
   permissionModeLock: PermissionMode | null
+  keepInTray: boolean
+  quickAsk: boolean
   /** Fraction (0-1) of the usable context budget at which older messages are
    * auto-summarized to reclaim room. 0 disables auto-compaction. */
   compactThreshold: number
@@ -148,6 +150,8 @@ export function loadConfig(cwd: string = process.cwd()): AppConfig {
         : 'auto',
     manualContextSize: saved.manualContextSize,
     serverModels: saved.serverModels,
+    keepInTray: saved.keepInTray === true,
+    quickAsk: saved.quickAsk === true,
     model: saved.model ?? process.env.LEMONADE_MODEL ?? 'Qwen3-1.7B-GGUF',
     // A value saved in settings.json wins so packaged users can tune it without
     // touching env; the env var is only the initial default before that.
@@ -213,6 +217,8 @@ const PITCHERS_LOCAL_FILE = 'config/pitchers.local.json'
 /** User-chosen state that must survive restarts (e.g. the active chat model). */
 export interface AppSettings {
   permissionModeLock?: PermissionMode | null
+  keepInTray?: boolean
+  quickAsk?: boolean
   globalInstructions?: string
   projectInstructions?: Record<string, string>
   /** The model the user last loaded as the agent's chat model, if any. */

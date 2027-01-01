@@ -83,7 +83,8 @@ function toSummary(s: StoredSession): SessionSummary {
     messageCount: Number.isFinite(s.messageCount) ? s.messageCount : countMessages(s.history),
     ...(s.pinned ? { pinned: true } : {}),
     ...(s.interrupted ? { interrupted: true } : {}),
-    ...(s.pourStatus ? { pourStatus: s.pourStatus } : {})
+    ...(s.pourStatus ? { pourStatus: s.pourStatus } : {}),
+    ...(s.pitcherRun ? { pitcherRun: s.pitcherRun } : {})
   }
 }
 
