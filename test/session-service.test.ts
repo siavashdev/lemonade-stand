@@ -51,6 +51,40 @@ const send = (service: SessionService, client = 'desktop', sessionId = 'a') =>
   service.command(client, { type: 'send', sessionId, input: { text: 'hello', recipeIds: ['r'] } })
 
 describe('main-process session service', () => {
+  it('branches and replays messages without changing the original or inheriting its grants', async () => {
+    const { service, stored, running } = harness()
+    await service.command('desktop', { type: 'patch', sessionId: 'a', patch: { permissionMode: 'allow-all' } })
+    await send(service)
+    running.get('a')!.emit({ type: 'assistant_text', text: 'First answer' })
+    running.get('a')!.emit({ type: 'done', reason: 'final' })
+    await service.command('desktop', { type: 'send', sessionId: 'a', input: { text: 'Later question' } })
+    running.get('a')!.emit({ type: 'done', reason: 'final' })
+    const original = stored.get('a')
+    const fork = (newId: string, index: number, action: 'branch' | 'edit' | 'regenerate', text?: string) =>
+      service.command('desktop', { type: 'fork', sessionId: 'a', newId, index, action, text })
+    expect(await fork('branch', 1, 'branch')).toEqual({ ok: true })
+    expect(stored.get('branch')?.entries.map((entry) => 'text' in entry ? entry.text : '')).toEqual(['hello', 'First answer'])
+    expect(running.has('branch')).toBe(false)
+    expect(await fork('retry', 1, 'regenerate')).toEqual({ ok: true })
+    expect(running.get('retry')?.messages).toEqual([{ role: 'user', content: expect.stringContaining('### Recipe: Recipe') }])
+    expect(running.get('retry')?.options.permissionMode).toBe('manual')
+    expect(await fork('edit', 0, 'edit', 'changed')).toEqual({ ok: true })
+    expect(running.get('edit')?.messages).toEqual([{ role: 'user', content: expect.stringMatching(/^changed/) }])
+    expect(stored.get('a')).toBe(original)
+  })
+
+  it('persists pins for both open and unopened conversations and keeps them after rename', async () => {
+    const { service, stored, running } = harness()
+    await send(service)
+    running.get('a')!.emit({ type: 'done', reason: 'final' })
+    stored.set('past', { ...stored.get('a')!, id: 'past' })
+    for (const sessionId of ['a', 'past']) {
+      expect(await service.command('desktop', { type: 'pin', sessionId, pinned: true })).toEqual({ ok: true })
+      await service.command('desktop', { type: 'rename', sessionId, title: 'Renamed' })
+      expect(stored.get(sessionId)).toMatchObject({ pinned: true, title: 'Renamed' })
+    }
+  })
+
   it('keeps reachable paths, warns about unreachable files, and carries vision data', () => {
     const turn = buildSessionTurn({
       text: 'look',

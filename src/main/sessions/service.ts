@@ -1,6 +1,6 @@
 import type {
   AgentEvent, ChatMessage, ContextBreakdown, InfluenceMode, MessageAttachment, PermissionMode, Recipe,
-  SessionSummary, StoredSession, TurnOptions
+  SessionSummary, StoredSession, TranscriptEntry, TurnOptions
 } from '@shared/types'
 import {
   initSessions, reduceSessions, toStoredSession,
@@ -219,6 +219,12 @@ export class SessionService {
     return this.state?.byId[id]
   }
 
+  conversation(id: string): StoredSession | null {
+    if (!validId(id)) throw new Error('Invalid session id')
+    const live = this.runtime(id)
+    return live ? toStoredSession(live, this.deps.model()) : this.deps.history.read(id)
+  }
+
   async command(clientId: string, command: SessionCommand, source: 'desktop' | 'phone' = 'desktop'): Promise<SessionCommandResult> {
     if (!this.state) throw new Error('Connect the session client first')
     const client = this.clients.get(clientId)
@@ -284,6 +290,10 @@ export class SessionService {
           this.failed(s.id, error)
         }
         return { ok: true }
+      }
+      case 'fork': {
+        if (source !== 'desktop') return { ok: false, message: 'Message actions are only available on the computer.' }
+        return this.fork(clientId, command)
       }
       case 'influence': {
         const s = this.runtime(command.sessionId)
@@ -423,6 +433,21 @@ export class SessionService {
         } else this.broadcast({ history: this.deps.history.rename(command.sessionId, title) })
         return { ok: true }
       }
+      case 'pin': {
+        if (source !== 'desktop' || typeof command.pinned !== 'boolean') {
+          return { ok: false, message: 'Invalid pin request.' }
+        }
+        const s = this.runtime(command.sessionId)
+        const saved = s ? null : this.deps.history.read(command.sessionId)
+        if (s?.history.length) {
+          this.dispatch({ type: 'pin', sessionId: s.id, pinned: command.pinned }, clientId)
+          this.persist(s.id, true)
+          if (this.runtime(s.id)?.saveError) return { ok: false, message: 'Could not save the pin. Retry saving the chat.' }
+        } else if (saved) {
+          this.broadcast({ history: this.deps.history.write({ ...saved, pinned: command.pinned }) })
+        } else return { ok: false, message: 'Could not open the conversation to update its pin.' }
+        return { ok: true }
+      }
       case 'reset': {
         for (const s of Object.values(this.state.byId)) if (s.busy) this.deps.cancel(s.id)
         const history = this.deps.history.clear()
@@ -444,6 +469,71 @@ export class SessionService {
         return { ok: true }
       }
     }
+  }
+
+  private async fork(clientId: string, command: Extract<SessionCommand, { type: 'fork' }>): Promise<SessionCommandResult> {
+    const original = this.runtime(command.sessionId)
+    if (!original || original.busy || this.compacting.has(original.id)) {
+      return { ok: false, message: 'Wait until the conversation is idle before branching.' }
+    }
+    const { newId, index, action } = command
+    if (!validId(newId) || this.runtime(newId) || this.deps.history.read(newId) ||
+        !Number.isInteger(index) || index < 0) {
+      return { ok: false, message: 'Invalid conversation branch.' }
+    }
+    const selected = original.entries[index]
+    if (selected?.kind !== 'user' && (selected?.kind !== 'assistant' || selected.streaming)) {
+      return { ok: false, message: 'Choose a completed chat message to branch from.' }
+    }
+    let end = index + 1
+    let prompt: Extract<TranscriptEntry, { kind: 'user' }> | undefined
+    if (action === 'edit' && selected.kind === 'user' && typeof command.text === 'string') {
+      end = index
+      prompt = { ...selected, text: command.text.trim() }
+    } else if (action === 'regenerate' && selected.kind === 'assistant') {
+      end = index
+      while (end > 0) {
+        const entry = original.entries[--end]
+        if (entry.kind === 'user') {
+          prompt = entry
+          break
+        }
+      }
+      if (!prompt) return { ok: false, message: 'There is no user message to regenerate from.' }
+    } else if (action !== 'branch') {
+      return { ok: false, message: 'Invalid message action.' }
+    }
+    if (prompt && !prompt.text.trim() && !prompt.attachments?.length) {
+      return { ok: false, message: 'Enter a message or attach a file.' }
+    }
+
+    const entries = original.entries.slice(0, end).filter(
+      (entry): entry is Extract<TranscriptEntry, { kind: 'user' | 'assistant' }> =>
+        entry.kind === 'user' || (entry.kind === 'assistant' && !entry.streaming)
+    )
+    const options: TurnOptions = {
+      mode: original.mode, permissionMode: this.state?.permissionModeLock ?? 'manual', plan: null
+    }
+    const recipes = this.deps.recipes()
+    const roots = this.deps.roots()
+    const documents = this.deps.documents?.()
+    const inputFor = (entry: Extract<TranscriptEntry, { kind: 'user' }>) => ({
+      text: entry.text, attachments: entry.attachments,
+      recipeIds: entry.recipeIds ?? recipes.filter((recipe) => entry.recipes?.includes(recipe.name)).map((recipe) => recipe.id)
+    })
+    const history: ChatMessage[] = entries.map((entry) => entry.kind === 'user'
+      ? buildSessionTurn(inputFor(entry), options, roots, recipes, documents).message
+      : { role: 'assistant', content: entry.text })
+    const now = Date.now()
+    this.dispatch({ type: 'open', activate: false, session: {
+      id: newId, title: '', createdAt: now, updatedAt: now, messageCount: history.length,
+      mode: options.mode, plan: null, entries, history
+    } }, clientId)
+    this.select(clientId, newId)
+    if (prompt) return this.command(clientId, { type: 'send', sessionId: newId, input: inputFor(prompt) })
+    this.persist(newId)
+    void this.breakdown(newId)
+    return { ok: true }
   }
 
   private select(clientId: string, sessionId: string): boolean {

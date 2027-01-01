@@ -89,6 +89,23 @@ const everyEvent: AgentEvent[] = [
 ]
 
 describe('session isolation', () => {
+  it('updates the matching tool card in place even when another transcript entry arrives first', () => {
+    const output = `${'x'.repeat(500)} end`
+    const state = run(
+      twoRunningSessions(),
+      emit('a', { type: 'tool_call', server: 'fs', tool: 'read', args: { path: 'a' }, callId: 'read-a' }),
+      emit('a', { type: 'assistant_text', text: 'Read completed' }),
+      emit('a', {
+        type: 'tool_result', server: 'fs', tool: 'read', callId: 'read-a', ok: true,
+        preview: 'short preview', output, durationMs: 125
+      })
+    )
+    expect(state.byId.a.entries.slice(-2)).toEqual([
+      expect.objectContaining({ kind: 'tool', input: '{\n  "path": "a"\n}', detail: output, ok: true, durationMs: 125 }),
+      { kind: 'assistant', text: 'Read completed' }
+    ])
+  })
+
   it.each(everyEvent.map((event) => [event.type, event] as const))(
     'a %s event for one session leaves another untouched',
     (_type, event) => {

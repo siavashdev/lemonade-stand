@@ -12,18 +12,23 @@ export function PlanSteps({ steps, className = '' }: { steps: PlanStep[]; classN
   </ul>
 }
 
-export function ReplyContent({ entry }: { entry: Extract<TranscriptEntry, { kind: 'assistant' }> }): JSX.Element {
-  const contentRef = useRef<HTMLDivElement>(null)
+export function useCopyText(): { copy: (text: string) => Promise<void>; status: string } {
   const [status, setStatus] = useState('')
+  async function copy(text: string): Promise<void> {
+    try { await navigator.clipboard.writeText(text); setStatus('Copied') }
+    catch (error) { setStatus(`Copy failed: ${String(error)}`) }
+  }
+  return { copy, status }
+}
+
+export function ReplyContent({ entry, actions }: { entry: Extract<TranscriptEntry, { kind: 'assistant' }>; actions?: ReactNode }): JSX.Element {
+  const contentRef = useRef<HTMLDivElement>(null)
+  const { copy, status } = useCopyText()
   const html = useMemo(() => DOMPurify.sanitize(marked.parse(entry.text, { async: false })), [entry.text])
   const [blocks, setBlocks] = useState<string[]>([])
   useEffect(() => {
     if (!entry.streaming) setBlocks(Array.from(contentRef.current?.querySelectorAll('pre code') ?? [], (code) => code.textContent ?? ''))
   }, [entry.streaming, html])
-  async function copy(text: string): Promise<void> {
-    try { await navigator.clipboard.writeText(text); setStatus('Copied') }
-    catch (error) { setStatus(`Copy failed: ${String(error)}`) }
-  }
   const stats = entry.stats
   return <>
     <div ref={contentRef} dangerouslySetInnerHTML={{ __html: html }} />
@@ -32,6 +37,7 @@ export function ReplyContent({ entry }: { entry: Extract<TranscriptEntry, { kind
       {blocks.map((text, i) => <button key={i} className="continue-chip" onClick={() => void copy(text)}>
         {blocks.length === 1 ? 'Copy code' : `Copy code ${i + 1}`}
       </button>)}
+      {actions}
       {stats && <span>{(stats.durationMs / 1000).toFixed(1)}s · {stats.steps} steps · {stats.toolCalls} tool calls · {stats.modelRetries} retries</span>}
       {status && <span role="status">{status}</span>}
     </div>}
@@ -49,8 +55,15 @@ export function ToolLine({ entry, onUndo, undoDisabled = false }: { entry: Extra
     catch (error) { setUndoStatus(error instanceof Error ? error.message : String(error)) }
     finally { setUndoing(false) }
   }
-  return <div className={`line tool ${entry.ok === false ? 'tool-err' : ''}`}>
-    <span className="tool-label">{entry.label}</span><span className="tool-detail">{entry.detail}</span>
+  const status = entry.ok === false ? 'Failed' : entry.ok ? 'Succeeded' : entry.callId ? 'Running' : 'Call'
+  const input = entry.input ?? (entry.ok === undefined ? entry.detail : undefined)
+  return <details className={`line tool ${entry.ok === false ? 'tool-err' : ''}`}>
+    <summary>
+      <span className="tool-label">{entry.label}</span>
+      <span className="tool-status">{status}{entry.durationMs !== undefined && ` · ${(entry.durationMs / 1000).toFixed(2)}s`}</span>
+    </summary>
+    {input !== undefined && <div>Input<pre className="file-diff">{input || '(unavailable)'}</pre></div>}
+    {entry.ok !== undefined && <div>Output<pre className="file-diff">{entry.detail || '(empty)'}</pre></div>}
     {entry.fileDiff && <details className="tool-file-diff"><summary>View file diff</summary><pre className="file-diff">{entry.fileDiff}</pre></details>}
     {entry.undoToken && onUndo && <div className="tool-undo">
       <button type="button" disabled={undoDisabled || undoing || undoStatus === 'Undone'} onClick={() => void undo()}>
@@ -58,7 +71,7 @@ export function ToolLine({ entry, onUndo, undoDisabled = false }: { entry: Extra
       </button>
       {undoStatus && undoStatus !== 'Undone' && <span role="alert">{undoStatus}</span>}
     </div>}
-  </div>
+  </details>
 }
 
 export function ReasoningLine({ entry, icon }: { entry: Extract<TranscriptEntry, { kind: 'reasoning' }>; icon?: ReactNode }): JSX.Element {

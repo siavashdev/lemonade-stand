@@ -202,6 +202,12 @@ const api: RendererApi = {
   listSessions() {
     return ipcRenderer.invoke('history:list')
   },
+  searchSessions(query) {
+    return ipcRenderer.invoke('history:search', query)
+  },
+  exportSession(id) {
+    return ipcRenderer.invoke('history:export', id)
+  },
 
   listPitchers() {
     return ipcRenderer.invoke('pitcher:list')

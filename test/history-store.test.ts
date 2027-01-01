@@ -51,6 +51,20 @@ describe('saved conversation list', () => {
     expect(saved.messageCount).toBe(3)
   })
 
+  it('searches visible messages rather than compacted history and sorts pins first', () => {
+    writeRaw('older.json', {
+      ...stored(3), id: 'older', title: 'Older', pinned: true,
+      entries: [{ kind: 'assistant', text: 'The ORCHARD is ready' }]
+    })
+    writeRaw('newer.json', {
+      ...stored(3), id: 'newer', title: 'Orchard plan', updatedAt: 9,
+      entries: [{ kind: 'tool', label: 'read', detail: 'hidden term' }]
+    })
+    expect(listSessions(dir, ' Orchard ').map((chat) => chat.id)).toEqual(['older', 'newer'])
+    expect(listSessions(dir, 'hidden term')).toEqual([])
+    expect(listSessions(dir)[0]).toMatchObject({ id: 'older', pinned: true })
+  })
+
   it('keeps the count an older file was saved with', () => {
     writeRaw('old.json', { ...stored(7), id: 'old' })
 

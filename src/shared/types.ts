@@ -366,7 +366,7 @@ export type PermissionMode = 'manual' | 'ask-per-tool' | 'allow-all'
  * restored exactly as it looked, not just as the model saw it. Kept here so both
  * processes can persist/round-trip it. */
 export type TranscriptEntry =
-  | { kind: 'user'; text: string; attachments?: MessageAttachment[]; recipes?: string[] }
+  | { kind: 'user'; text: string; attachments?: MessageAttachment[]; recipes?: string[]; recipeIds?: string[] }
   | { kind: 'assistant'; text: string; streaming?: boolean; stats?: TurnStats }
   // The model's chain-of-thought, shown as a live-streaming block that collapses
   // to a one-line summary once the turn moves on. Kept in the visual transcript
@@ -378,6 +378,9 @@ export type TranscriptEntry =
       kind: 'tool'
       label: string
       detail: string
+      callId?: string
+      input?: string
+      durationMs?: number
       ok?: boolean
       undoToken?: string
       fileDiff?: string
@@ -398,6 +401,7 @@ export interface SessionSummary {
   /** Number of model-facing messages, for a rough size hint in the list. */
   messageCount: number
   storageStatus?: 'recovered' | 'unreadable'
+  pinned?: boolean
   /** Set on a conversation saved by a Pitcher run: how the pour ended. */
   pourStatus?: 'ok' | 'error' | 'stopped'
 }
@@ -534,13 +538,17 @@ export type AgentEvent =
   // its panel collapses to a summary. Display only: never fed back into the
   // model-facing history (would bloat the context window) and never spoken by TTS.
   | { type: 'reasoning'; text: string }
-  | { type: 'tool_call'; server: string; tool: string; args: unknown }
+  | { type: 'tool_call'; server: string; tool: string; args: unknown; callId?: string }
   | {
       type: 'tool_result'
       server: string
       tool: string
       ok: boolean
       preview: string
+      callId?: string
+      args?: unknown
+      output?: string
+      durationMs?: number
       fileChange?: { path: string; diff: string; undoToken?: string; warning?: string }
     }
   // The chat's plan changed: the model created or revised it via the built-in
@@ -854,6 +862,8 @@ export interface RendererApi {
   pickPath(kind: 'folder' | 'file'): Promise<string | null>
   /** List saved conversations, newest first, for the history sidebar. */
   listSessions(): Promise<SessionSummary[]>
+  searchSessions(query: string): Promise<SessionSummary[]>
+  exportSession(id: string): Promise<boolean>
   /** List all configured Pitchers (scheduled tasks). */
   listPitchers(): Promise<Pitcher[]>
   /** Create or update a Pitcher, then reschedule. Returns the refreshed list. */

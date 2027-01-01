@@ -34,6 +34,7 @@ const MOD_KEY = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'
 const SHORTCUTS: [string, string[]][] = [
   ['New chat', [MOD_KEY, 'Shift', 'N']],
   ['Search History', [MOD_KEY, 'Shift', 'F']],
+  ['Find in conversation', [MOD_KEY, 'F']],
   ['Stop the active turn', ['Esc']],
   ['Recall older messages (start with an empty composer)', ['↑']],
   ['Go to newer messages or clear recalled text', ['↓']],

@@ -70,6 +70,7 @@ export interface SessionRuntime {
   /** The model-suggested title. Empty until one arrives; the saved file then
    * falls back to the start of the first message. */
   title: string
+  pinned?: boolean
   /** Kept so continuing a Pitcher run's chat doesn't lose its outcome. */
   pourStatus?: StoredSession['pourStatus']
   createdAt: number
@@ -157,6 +158,7 @@ export function runtimeFromStored(session: StoredSession): SessionRuntime {
   return {
     ...createRuntime(session.id, session.createdAt),
     title: session.title,
+    pinned: session.pinned,
     pourStatus: session.pourStatus,
     entries: settleReasoning(session.entries ?? []),
     history: session.history ?? [],
@@ -231,6 +233,7 @@ export function toStoredSession(s: SessionRuntime, model?: string): StoredSessio
     createdAt: s.createdAt,
     updatedAt: Date.now(),
     messageCount: countMessages(s.history),
+    ...(s.pinned ? { pinned: true } : {}),
     ...(s.pourStatus ? { pourStatus: s.pourStatus } : {}),
     model,
     history: s.history,
@@ -327,6 +330,42 @@ function endTurn(s: SessionRuntime, onScreen: boolean, keepReplies: boolean, res
 }
 
 /** Apply one event from a session's turn to that session. */
+export function recordToolEvent(
+  entries: TranscriptEntry[],
+  event: Extract<AgentEvent, { type: 'tool_call' | 'tool_result' }>
+): TranscriptEntry[] {
+  const label = `${event.server} → ${event.tool}`
+  const input = typeof event.args === 'string' ? event.args : JSON.stringify(event.args, null, 2)
+  if (event.type === 'tool_call') {
+    return [...entries, { kind: 'tool', label, detail: '', input, callId: event.callId }]
+  }
+  let match = -1
+  for (let i = entries.length - 1; event.callId && i >= 0; i--) {
+    const entry = entries[i]
+    if (entry.kind === 'tool' && entry.callId === event.callId && entry.ok === undefined) {
+      match = i
+      break
+    }
+  }
+  const pending = entries[match]
+  const output = event.output ?? event.preview
+  const result: TranscriptEntry = {
+    kind: 'tool', label,
+    detail: event.fileChange?.warning ? `${output}\n${event.fileChange.warning}` : output,
+    input: pending?.kind === 'tool' ? pending.input : input,
+    ok: event.ok,
+    durationMs: event.durationMs,
+    ...(event.fileChange?.undoToken ? { undoToken: event.fileChange.undoToken } : {}),
+    ...(event.fileChange?.diff ? { fileDiff: event.fileChange.diff } : {})
+  }
+  return match < 0 ? [...entries, result] : entries.map((entry, i) => i === match ? result : entry)
+}
+
+export function matchesChatMessage(entry: TranscriptEntry, lowerQuery: string): boolean {
+  return (entry?.kind === 'user' || entry?.kind === 'assistant') &&
+    typeof entry.text === 'string' && entry.text.toLowerCase().includes(lowerQuery)
+}
+
 function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean, restoreQueued = true): SessionRuntime {
   switch (event.type) {
     case 'assistant_text':
@@ -379,22 +418,8 @@ function applyEvent(s: SessionRuntime, event: AgentEvent, onScreen: boolean, res
       return addEntry(s, { kind: 'reasoning', text: event.text })
     }
     case 'tool_call':
-      return addEntry(s, {
-        kind: 'tool',
-        label: `${event.server} → ${event.tool}`,
-        detail: JSON.stringify(event.args)
-      })
     case 'tool_result':
-      return addEntry(s, {
-        kind: 'tool',
-        label: `${event.server} ← ${event.tool}`,
-        detail: event.fileChange?.warning
-          ? `${event.preview}\n${event.fileChange.warning}`
-          : event.preview,
-        ok: event.ok,
-        ...(event.fileChange?.undoToken ? { undoToken: event.fileChange.undoToken } : {}),
-        ...(event.fileChange?.diff ? { fileDiff: event.fileChange.diff } : {})
-      })
+      return { ...s, entries: recordToolEvent(s.entries, event) }
     case 'plan_updated':
       // Drives the sticky plan bar above the composer; it updates in place as the
       // model works through the steps. No steps means the plan was cleared.
@@ -538,6 +563,7 @@ export type SharedSessionAction =
   | { type: 'reset'; sessionId: string }
   /** The model suggested a title (kept only if the session has none yet). */
   | { type: 'title'; sessionId: string; title: string; force?: boolean }
+  | { type: 'pin'; sessionId: string; pinned: boolean }
   | { type: 'patch'; sessionId: string; patch: SessionPatch }
   | { type: 'permission_mode_lock'; mode: PermissionMode | null }
   | { type: 'add_entry'; sessionId: string; entry: TranscriptEntry }
@@ -702,6 +728,10 @@ export function reduceSessions(state: SessionsState, action: SessionsAction): Se
       const s = state.byId[action.sessionId]
       if (!s || (s.title && !action.force) || !action.title) return state
       return commit(state, { ...s, title: action.title })
+    }
+    case 'pin': {
+      const s = state.byId[action.sessionId]
+      return s ? commit(state, { ...s, pinned: action.pinned }) : state
     }
     case 'patch': {
       const s = state.byId[action.sessionId]

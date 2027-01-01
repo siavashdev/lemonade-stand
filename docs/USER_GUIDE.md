@@ -48,6 +48,16 @@ Send `/compact` to compact the chat or `/model` to open Models. Finished replies
 offer copy buttons and the final reply of a turn shows its timing and tool-use
 summary.
 
+Use **Branch from here** to start a separate chat through a selected message.
+**Edit and resend** and **Regenerate** also start a separate branch, leaving the
+original intact. A branch carries forward messages and attachments, not prior
+tool runs or plans. Regeneration reruns the preceding user message using the
+current model and normal approval settings; it does not undo past changes.
+
+**History** searches saved titles and message text. Use **Rename**, **Pin** or
+**Export** on a conversation; pinned chats stay at the top, and export saves a
+local JSON copy. Use **Ctrl/Command+F** to find matching messages in the open chat.
+
 Set global instructions and instructions for the chosen Filesystem root in the
 same panel. The agent also reads a root `AGENTS.md` (up to 8 KB); only enable
 and use project folders you trust. Preferences and instructions are local.
@@ -56,6 +66,8 @@ sending any chat or project data. The check is off by default.
 
 The agent starts with a small built-in tool set and discovers/loads connected
 MCP tool schemas only when a task needs them. Tools and their results stay local.
+Expand a tool card to see its arguments and complete text output. The tool's
+status and elapsed time appear on the card even when collapsed.
 Filesystem `write_file` and `edit_file` approval cards include a diff. If a
 Filesystem diff cannot be prepared, the file stays untouched and the agent sees
 the error so it can recover. Word & Excel changes also include a diff.

@@ -79,8 +79,6 @@
 .phone-transcript .line { min-width: 0; max-width: 100%; }
 .phone-transcript .line.user { max-width: 88%; }
 .phone-transcript .bubble { max-width: 100%; overflow-wrap: anywhere; }
-.phone-transcript .line.tool { flex-wrap: wrap; }
-.phone-transcript .tool-detail { flex: 1; min-width: 0; }
 .phone-transcript .line.reasoning { font-size: 12px; }
 .phone-transcript .reply-footer { flex-wrap: wrap; font-size: 12px; color: var(--muted); }
 .phone-empty { margin: auto; display: grid; justify-items: center; gap: 12px; text-align: center; }

@@ -33,6 +33,8 @@ export type SessionCommand =
   | { type: 'retry_save'; sessionId: string }
   | { type: 'remove'; sessionId: string; fallbackId: string }
   | { type: 'rename'; sessionId: string; title: string }
+  | { type: 'pin'; sessionId: string; pinned: boolean }
+  | { type: 'fork'; sessionId: string; newId: string; index: number; action: 'branch' | 'edit' | 'regenerate'; text?: string }
   | { type: 'reset'; sessionId: string }
   | { type: 'claim_returned'; sessionId: string; ids: string[] }
 
@@ -81,7 +83,7 @@ export function buildSessionTurn(
     entry: {
       kind: 'user', text: input.text,
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-      ...(attached.length ? { recipes: attached.map((r) => r.name) } : {})
+      ...(attached.length ? { recipes: attached.map((r) => r.name), recipeIds: attached.map((r) => r.id) } : {})
     },
     options
   }

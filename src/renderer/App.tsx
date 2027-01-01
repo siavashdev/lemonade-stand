@@ -42,7 +42,7 @@ import { LocalHelp } from './LocalHelp'
 import { RemoteAccess } from './RemoteAccess'
 import { WhatsNew } from './WhatsNew'
 import { hasUnseenWhatsNew } from './whats-new'
-import { ApprovalDiff, PlanSteps, ReasoningLine, ReplyContent, ToolLine } from '../ui/transcript'
+import { ApprovalDiff, PlanSteps, ReasoningLine, ReplyContent, ToolLine, useCopyText } from '../ui/transcript'
 import { BrandLogo } from '../ui/logo'
 import { NapkinContent } from '../ui/napkin'
 import { blobToWavBytes, bytesToBase64 } from '../ui/audio'
@@ -107,6 +107,7 @@ import { groupModels, isDownloadInFlight, splitDownloading } from './model-list'
 import {
   actionForClient,
   initSessions,
+  matchesChatMessage,
   otherSessions,
   reduceSessions,
   returnToDraft,
@@ -567,6 +568,9 @@ export function App(): JSX.Element {
   }, [sessionId])
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const historySearchRef = useRef<HTMLInputElement>(null)
+  const [findChat, setFindChat] = useState<{ sessionId: string; query: string; position: number } | null>(null)
+  const findInputRef = useRef<HTMLInputElement>(null)
+  const [forking, setForking] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   // Whether the transcript follows new output; off while the user reads further up.
   // The ref is what scrolling acts on; the state only shows the jump button.
@@ -1530,8 +1534,57 @@ export function App(): JSX.Element {
     .filter(Boolean)
     .join(', ')
 
+  const find = findChat?.sessionId === sessionId ? findChat : null
+  const findQuery = find?.query.trim().toLowerCase()
+  const matches = findQuery ? entries.flatMap((entry, i) => matchesChatMessage(entry, findQuery) ? [i] : []) : []
+  const firstUserMessage = entries.findIndex((entry) => entry.kind === 'user')
+  const matchPosition = matches.length ? (find?.position ?? 0) % matches.length : 0
+  const found = matches[matchPosition]
+
+  useEffect(() => {
+    if (found === undefined) return
+    setFollow(false)
+    scrollRef.current?.querySelector(`[data-chat-message="${found}"]`)?.scrollIntoView({ block: 'center' })
+  }, [sessionId, found, findQuery])
+
+  function moveFind(direction: number): void {
+    if (find && matches.length) {
+      setFindChat({ ...find, position: (matchPosition + direction + matches.length) % matches.length })
+    }
+  }
+
+  function openFind(): void {
+    if (!find) setFindChat({ sessionId, query: '', position: 0 })
+    requestAnimationFrame(() => findInputRef.current?.focus())
+  }
+
+  async function forkMessage(index: number, action: 'branch' | 'edit' | 'regenerate', text?: string): Promise<boolean> {
+    if (forking || busy || (action !== 'branch' && modelLoading)) return false
+    const request = ++openRequestRef.current
+    const newId = crypto.randomUUID()
+    setForking(true)
+    try {
+      const ok = await command({ type: 'fork', sessionId, newId, index, action, text })
+      if (ok && request === openRequestRef.current) {
+        setPlanExpanded(false)
+        setFindChat(null)
+        dispatch({ type: 'activate', sessionId: newId })
+        requestAnimationFrame(() => inputRef.current?.focus())
+      }
+      return ok
+    } finally {
+      setForking(false)
+    }
+  }
+
   useEffect(() => {
     function onChatShortcut(event: KeyboardEvent): void {
+      if (!event.defaultPrevented && !event.isComposing && (event.ctrlKey || event.metaKey) &&
+          !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f' && !activePanel) {
+        event.preventDefault()
+        openFind()
+        return
+      }
       if (
         event.defaultPrevented || event.isComposing || event.repeat ||
         !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey
@@ -1655,6 +1708,9 @@ export function App(): JSX.Element {
                 <div className="brand-menu-divider" />
                 <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('help')}>
                   <BookOpenIcon /> Help &amp; preferences {releaseStatus.update && <span>• {releaseStatus.update}</span>}
+                </button>
+                <button className="brand-menu-item" role="menuitem" onClick={openFind}>
+                  Find in conversation
                 </button>
                 <button className="brand-menu-item" role="menuitem" onClick={() => window.api.quitApp()}>
                   <XMarkIcon /> Quit Lemonade Stand
@@ -1785,6 +1841,24 @@ export function App(): JSX.Element {
 
       <div className="stage">
         <div className="chat-col">
+          {find && <div className="chat-find" role="search" onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              setFindChat(null)
+              inputRef.current?.focus()
+            }
+          }}>
+            <input ref={findInputRef} aria-label="Find in conversation" placeholder="Find in conversation…"
+              value={find.query}
+              onChange={(event) => setFindChat({ ...find, query: event.target.value, position: 0 })}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') moveFind(event.shiftKey ? -1 : 1)
+              }} />
+            <span role="status">{matches.length ? `${matchPosition + 1} / ${matches.length}` : 'No matches'}</span>
+            <button className="continue-chip" disabled={!matches.length} onClick={() => moveFind(-1)}>Previous</button>
+            <button className="continue-chip" disabled={!matches.length} onClick={() => moveFind(1)}>Next</button>
+            <button className="continue-chip" onClick={() => { setFindChat(null); inputRef.current?.focus() }}>Close</button>
+          </div>}
           <div className="transcript" ref={scrollRef} onScroll={onTranscriptScroll}>
         {entries.length === 0 && (
           <div className="empty">
@@ -1803,7 +1877,11 @@ export function App(): JSX.Element {
           </div>
         )}
         {entries.map((entry, i) => (
-          <Line key={i} entry={entry} onOpenNapkin={setNapkin} />
+          <Line key={`${sessionId}:${i}`} entry={entry} onOpenNapkin={setNapkin}
+            messageIndex={i} found={found === i}
+            canRegenerate={firstUserMessage >= 0 && firstUserMessage < i}
+            branchingDisabled={busy || forking} sendingDisabled={modelLoading}
+            onFork={(action, text) => forkMessage(i, action, text)} />
         ))}
         {active.saveError && (
           <div className="line warning" role="alert">
@@ -3484,13 +3562,43 @@ function History({
   onClose: () => void
 }): JSX.Element {
   const [query, setQuery] = useState('')
+  const [results, setResults] = useState<{ query: string; sessions: SessionSummary[] } | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [rename, setRename] = useState<{ id: string; title: string } | null>(null)
+  const [updating, setUpdating] = useState(false)
   // Set once the user clicks "Clear all", so the button turns into a confirm.
   const [confirmClear, setConfirmClear] = useState(false)
 
   const q = query.trim().toLowerCase()
-  const filtered = q
-    ? sessions.filter((s) => (s.title || '').toLowerCase().includes(q))
-    : sessions
+  useEffect(() => {
+    setSearchError(null)
+    if (!q) return
+    let current = true
+    const timer = setTimeout(() => {
+      void window.api.searchSessions(q).then((matches) => {
+        if (current) setResults({ query: q, sessions: matches })
+      }).catch((err) => {
+        if (current) setSearchError(`Could not search History: ${String(err)}`)
+      })
+    }, 150)
+    return () => { current = false; clearTimeout(timer) }
+  }, [q, sessions])
+  const filtered = !q ? sessions : results?.query === q ? results.sessions : null
+
+  async function update(action: SessionCommand): Promise<void> {
+    setActionError(null)
+    setUpdating(true)
+    try {
+      const result = await window.api.sessionCommand(action)
+      if (!result.ok) throw new Error(result.message ?? 'Could not update the conversation.')
+      if (action.type === 'rename') setRename(null)
+    } catch (err) {
+      setActionError(String(err))
+    } finally {
+      setUpdating(false)
+    }
+  }
 
   return (
     <div className="pantry-overlay history-overlay" onClick={onClose}>
@@ -3512,7 +3620,7 @@ function History({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search conversations…"
+            placeholder="Search titles and messages…"
             aria-label="Search conversations"
             autoFocus
           />
@@ -3544,20 +3652,21 @@ function History({
             ))}
         </div>
         <div className="history-list">
-          {error && <div className="line error" role="alert">{error}</div>}
+          {(error || searchError || actionError) && <div className="line error" role="alert">{actionError ?? searchError ?? error}</div>}
+          {!filtered && !searchError && <div className="empty" role="status">Searching…</div>}
           {sessions.length === 0 && (
             <div className="empty">No saved conversations yet. They'll appear here once you chat.</div>
           )}
-          {sessions.length > 0 && filtered.length === 0 && (
+          {sessions.length > 0 && filtered?.length === 0 && (
             <div className="empty">No conversations match "{query}".</div>
           )}
-          {filtered.map((s) => {
+          {filtered?.map((s) => {
             const status = statusOf(s.id)
             const unreadable = s.storageStatus === 'unreadable'
             return (
               <div
                 key={s.id}
-                className={`history-item ${s.id === activeId ? 'active' : ''}`}
+                className={`history-item history-conversation ${s.id === activeId ? 'active' : ''}`}
               >
                 <button
                   className="history-open"
@@ -3575,6 +3684,7 @@ function History({
                         {s.storageStatus === 'recovered' && (
                           <span className="history-status">Backup copy</span>
                         )}
+                        {s.pinned && <span className="history-status">Pinned</span>}
                         {status !== 'idle' && (
                           <span className={`history-status ${status}`}>{SESSION_STATUS_LABEL[status]}</span>
                         )}
@@ -3585,6 +3695,17 @@ function History({
                     )}
                   </span>
                 </button>
+                {!unreadable && <div className="history-actions">
+                  <button className="continue-chip" disabled={updating} onClick={() => setRename({ id: s.id, title: s.title })}>Rename</button>
+                  <button className="continue-chip" disabled={updating}
+                    onClick={() => void update({ type: 'pin', sessionId: s.id, pinned: !s.pinned })}>
+                    {s.pinned ? 'Unpin' : 'Pin'}
+                  </button>
+                  <button className="continue-chip" onClick={() => {
+                    setActionError(null)
+                    void window.api.exportSession(s.id).catch((err) => setActionError(String(err)))
+                  }}>Export</button>
+                </div>}
                 <button
                   className="history-del"
                   onClick={() => onDelete(s.id)}
@@ -3595,6 +3716,15 @@ function History({
                 >
                   <TrashIcon />
                 </button>
+                {rename?.id === s.id && <form className="history-rename" onSubmit={(event) => {
+                  event.preventDefault()
+                  void update({ type: 'rename', sessionId: s.id, title: rename.title })
+                }}>
+                  <input autoFocus aria-label="Conversation title" maxLength={80} value={rename.title}
+                    onChange={(event) => setRename({ ...rename, title: event.target.value })} />
+                  <button className="continue-chip" disabled={updating || !rename.title.trim()}>Save</button>
+                  <button type="button" className="continue-chip" onClick={() => setRename(null)}>Cancel</button>
+                </form>}
               </div>
             )
           })}
@@ -5235,11 +5365,25 @@ function PlanBar({
 
 function Line({
   entry,
-  onOpenNapkin
+  onOpenNapkin,
+  messageIndex,
+  found,
+  canRegenerate,
+  branchingDisabled,
+  sendingDisabled,
+  onFork
 }: {
   entry: Entry
   onOpenNapkin?: (napkin: Napkin) => void
+  messageIndex: number
+  found: boolean
+  canRegenerate: boolean
+  branchingDisabled: boolean
+  sendingDisabled: boolean
+  onFork: (action: 'branch' | 'edit' | 'regenerate', text?: string) => Promise<boolean>
 }): JSX.Element {
+  const { copy, status } = useCopyText()
+  const [edit, setEdit] = useState<string | null>(null)
   if (entry.kind === 'tool') {
     return <ToolLine entry={entry} onUndo={(token) => window.api.undoFileChange(token)} />
   }
@@ -5292,8 +5436,11 @@ function Line({
     return <ReasoningLine entry={entry} icon={<LightBulbIcon className="reasoning-icon" />} />
   }
   const attachments = entry.kind === 'user' ? entry.attachments : undefined
+  const branch = <button className="continue-chip" disabled={branchingDisabled}
+    title="Start a new conversation through this message"
+    onClick={() => void onFork('branch')}>Branch from here</button>
   return (
-    <div className={`line ${entry.kind}`}>
+    <div className={`line ${entry.kind}${found ? ' chat-found' : ''}`} data-chat-message={messageIndex}>
       <span className="role">{entry.kind === 'user' ? 'You' : 'Agent'}</span>
       <div className={`bubble ${entry.kind === 'assistant' ? 'chat-markdown' : ''} ${entry.kind === 'assistant' && entry.streaming ? 'streaming' : ''}`}>
         {attachments && attachments.length > 0 && (
@@ -5313,7 +5460,12 @@ function Line({
           </span>
         )}
         {entry.kind === 'assistant' ? (
-          <ReplyContent entry={entry} />
+          <ReplyContent entry={entry} actions={<>
+            {canRegenerate && <button className="continue-chip" disabled={branchingDisabled || sendingDisabled}
+              title="Run the preceding user message again in a new branch"
+              onClick={() => void onFork('regenerate')}>Regenerate</button>}
+            {branch}
+          </>} />
         ) : (
           entry.text
         )}
@@ -5329,6 +5481,24 @@ function Line({
             ))}
           </span>
         )}
+        {entry.kind === 'user' && <div className="reply-footer">
+          {entry.text && <button className="continue-chip" onClick={() => void copy(entry.text)}>Copy message</button>}
+          <button className="continue-chip" disabled={branchingDisabled} onClick={() => setEdit(entry.text)}>Edit and resend</button>
+          {branch}
+          {status && <span role="status">{status}</span>}
+        </div>}
+        {entry.kind === 'user' && edit !== null && <form className="message-edit" onSubmit={(event) => {
+          event.preventDefault()
+          void onFork('edit', edit).then((ok) => { if (ok) setEdit(null) })
+        }}>
+          <textarea aria-label="Edit message" autoFocus value={edit} onChange={(event) => setEdit(event.target.value)} />
+          <div className="reply-footer">
+            <button className="continue-chip" disabled={branchingDisabled || sendingDisabled || (!edit.trim() && !attachments?.length)}>
+              Send in new branch
+            </button>
+            <button type="button" className="continue-chip" onClick={() => setEdit(null)}>Cancel</button>
+          </div>
+        </form>}
       </div>
     </div>
   )

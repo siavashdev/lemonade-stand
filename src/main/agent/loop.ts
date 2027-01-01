@@ -1581,6 +1581,7 @@ export class Agent {
       server: rest.length > 0 ? server : 'lemonade-stand',
       tool: rest.join('__') || name,
       ok: false,
+      args: call.type === 'function' ? call.function.arguments : undefined,
       preview:
         turn.mode === 'plan'
           ? 'Not run: Plan first changes nothing until you approve a plan.'
@@ -2236,7 +2237,11 @@ export class Agent {
     outcome.failed++
     outcome.calls.push(identity)
     turn.stats.toolFailures++
-    emit({ type: 'tool_result', server: label.server, tool: label.tool, ok: false, preview: text.slice(0, 280) })
+    emit({
+      type: 'tool_result', server: label.server, tool: label.tool, ok: false,
+      args: call.type === 'function' ? call.function.arguments : undefined,
+      preview: text.slice(0, 280), output: text
+    })
     messages.push({ role: 'tool', tool_call_id: call.id, content: text })
   }
 
@@ -2600,6 +2605,7 @@ export class Agent {
         server: serverId,
         tool: toolLabel,
         ok: false,
+        args,
         preview: denyReason ?? 'Denied by user'
       })
       messages.push({
@@ -2612,7 +2618,8 @@ export class Agent {
       return
     }
 
-    emit({ type: 'tool_call', server: serverId, tool: toolLabel, args })
+    emit({ type: 'tool_call', server: serverId, tool: toolLabel, args, callId: call.id })
+    const startedAt = performance.now()
 
     let resultText: string
     let resultImages: { data: string; mimeType: string }[] = []
@@ -2656,6 +2663,8 @@ export class Agent {
         ? INTERRUPTED_RESULT
         : `Tool call failed: ${err instanceof Error ? err.message : String(err)}`
     }
+    const output = resultText
+    const durationMs = performance.now() - startedAt
     // Stop pressed while the call ran: it was cancelled, and the turn ends.
     if (signal?.aborted) {
       emit({
@@ -2663,6 +2672,9 @@ export class Agent {
         server: serverId,
         tool: toolLabel,
         ok: false,
+        callId: call.id,
+        output,
+        durationMs,
         preview: resultText.slice(0, 280),
         ...(resultFileChange ? { fileChange: resultFileChange } : {})
       })
@@ -2726,7 +2738,10 @@ export class Agent {
       type: 'tool_result',
       server: serverId,
       tool: toolLabel,
-      ok,
+      ok: !failed,
+      callId: call.id,
+      output,
+      durationMs,
       preview: resultText.slice(0, 280),
       ...(resultFileChange ? { fileChange: resultFileChange } : {})
     })

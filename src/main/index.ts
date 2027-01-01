@@ -92,6 +92,7 @@ import { normalizeInfluenceMode } from './agent/influence'
 import { endNotice } from '@shared/end-reasons'
 import { normalizeAgentMode, normalizeSavedPlan } from '@shared/plan-pin'
 import type { SessionCommand } from '@shared/session-protocol'
+import { recordToolEvent } from '@shared/sessions'
 import { SessionService } from './sessions/service'
 import { RemoteController } from './remote/controller'
 import { ModelControl } from './remote/models'
@@ -968,6 +969,22 @@ ipcMain.handle('recipe:export', async (_event, id: string) => {
 // so a user can revisit or continue an earlier chat.
 
 ipcMain.handle('history:list', () => sessionService.list())
+ipcMain.handle('history:search', (_event, query: string) => {
+  if (typeof query !== 'string') throw new Error('Invalid history search')
+  return listSessions(appPath, query)
+})
+ipcMain.handle('history:export', async (_event, id: string) => {
+  const session = sessionService.conversation(id)
+  if (!session) throw new Error('Could not read the conversation to export it.')
+  const result = await dialog.showSaveDialog({
+    title: 'Export conversation',
+    defaultPath: `conversation-${session.id}.json`,
+    filters: [{ name: 'JSON', extensions: ['json'] }]
+  })
+  if (result.canceled || !result.filePath) return false
+  writeFileSync(result.filePath, JSON.stringify(session, null, 2) + '\n', 'utf8')
+  return true
+})
 
 // Auto-title a conversation. Best-effort: fall back to a trimmed first user
 // message when the model is slow or offline so saving never blocks on this.
@@ -1913,10 +1930,10 @@ async function runPour(p: Pitcher): Promise<PitcherRunResult> {
     } else if (e.type === 'napkin_show') {
       napkin = e.napkin
       entries.push({ kind: 'napkin', napkin: e.napkin })
-    } else if (e.type === 'tool_call') {
-      entries.push({ kind: 'tool', label: `${e.server} → ${e.tool}`, detail: JSON.stringify(e.args) })
-    } else if (e.type === 'tool_result') {
-      entries.push({ kind: 'tool', label: `${e.server} ← ${e.tool}`, detail: e.preview, ok: e.ok })
+    } else if (e.type === 'tool_call' || e.type === 'tool_result') {
+      entries = recordToolEvent(entries, e.type === 'tool_result' && e.fileChange
+        ? { ...e, fileChange: { ...e.fileChange, undoToken: undefined } }
+        : e)
     } else if (e.type === 'agent_notice') {
       entries.push({ kind: 'warning', text: e.text })
     } else if (e.type === 'error') {

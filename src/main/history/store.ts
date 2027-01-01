@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { SessionSummary, StoredSession } from '@shared/types'
+import { matchesChatMessage } from '@shared/sessions'
 import { isJsonObject, readSavedJson, writeSavedJson } from '../json-file'
 
 // Saved conversations live one-file-per-session under `conversations/` inside
@@ -80,18 +81,24 @@ function toSummary(s: StoredSession): SessionSummary {
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
     messageCount: Number.isFinite(s.messageCount) ? s.messageCount : countMessages(s.history),
+    ...(s.pinned ? { pinned: true } : {}),
     ...(s.pourStatus ? { pourStatus: s.pourStatus } : {})
   }
 }
 
 /** List saved conversations, newest first, including copies that need recovery. */
-export function listSessions(cwd: string): SessionSummary[] {
+export function listSessions(cwd: string, query = ''): SessionSummary[] {
+  const needle = query.trim().toLowerCase()
   const ids = new Set(
     sessionFiles(historyDir(cwd)).filter(({ name }) => !name.endsWith('.tmp')).map(({ id }) => id)
   )
   const summaries: SessionSummary[] = []
   for (const id of ids) {
     const saved = readSavedSession(cwd, id)
+    if (needle && saved.status !== 'ok' && saved.status !== 'recovered') continue
+    if (needle && (saved.status === 'ok' || saved.status === 'recovered') &&
+        !saved.value.title.toLowerCase().includes(needle) &&
+        !(saved.value.entries ?? []).some((entry) => matchesChatMessage(entry, needle))) continue
     if (saved.status === 'ok') {
       summaries.push(toSummary(saved.value))
     } else if (saved.status === 'recovered') {
@@ -103,7 +110,7 @@ export function listSessions(cwd: string): SessionSummary[] {
       })
     }
   }
-  return summaries.sort((a, b) => b.updatedAt - a.updatedAt)
+  return summaries.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
 }
 
 /** Read one full saved conversation, or null when it doesn't exist / is corrupt. */

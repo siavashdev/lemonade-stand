@@ -298,8 +298,7 @@ describe('tool results', () => {
     expect(result.startsWith('START')).toBe(true)
     expect(result.endsWith('END')).toBe(true)
     expect(result).toMatch(/characters omitted from the middle/)
-    // The transcript preview shown to the user is unchanged.
-    expect(h.of('tool_result')[0].preview.length).toBeLessThanOrEqual(280)
+    expect(h.of('tool_result')[0]).toMatchObject({ output: huge, durationMs: expect.any(Number) })
   })
 
   it('follows the configured limit, and 0 keeps results whole', async () => {
