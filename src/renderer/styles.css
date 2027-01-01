@@ -1,10 +1,9 @@
-/* Default (dark) theme , "Ink & Leaf": near-black neutrals with no hue of their own.
+/* Dark theme, "Ink & Leaf": near-black neutrals with no hue of their own.
    Chrome (primary buttons, tags, links, status dots) stays neutral; the lemon-leaf
    green accent only marks what is active: selected, running, live, focused.
    --accent is that green; --accent-ink is the neutral emphasis colour; --accent-fill
    is the neutral primary-button fill. Success states ("ok", "online") stay quiet.
-   A light "Paper" theme lives under [data-theme="light"] below; the top-bar toggle
-   flips the attribute on <html>. */
+   The light "Paper" theme lives under [data-theme="light"] below. */
 :root,
 :root[data-theme='dark'] {
   --bg: #0b0b0c;
@@ -1687,7 +1686,7 @@ body {
   outline-offset: 2px;
 }
 
-/* Help & preferences panel: tabbed, with settings grouped into cards. */
+/* Shared card layout for Help and Preferences. */
 .help-body {
   flex: 1;
   overflow-y: auto;

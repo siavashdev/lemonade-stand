@@ -22,7 +22,7 @@ in [`src/renderer/App.tsx`](../src/renderer/App.tsx).
 
 [`releases/whats-new.html`](../releases/whats-new.html) is the one-page pop-up the
 app shows the first time someone runs a build with new features, on new installs
-and upgrades alike. It can be reopened from **Help & preferences → Data & updates**.
+and upgrades alike. It can be reopened from **Preferences → Data & updates**.
 
 - It shows only the latest features, without version numbers. Earlier ones stay
   on the GitHub releases page, which the pop-up links to.
@@ -37,8 +37,8 @@ and upgrades alike. It can be reopened from **Help & preferences → Data & upda
 - Copy product visuals (markup and CSS) from [`docs/index.html`](index.html)
   instead of redrawing them. Its `--accent` is `--accent-ink` in the app, and its
   `--spark` is `--accent`.
-- Preview it by opening the file in a browser, or in the app from **Help &
-  preferences**.
+- Preview it by opening the file in a browser, or in the app from
+  **Preferences → Data & updates**.
 
 ## The release gate
 

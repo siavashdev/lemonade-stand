@@ -739,8 +739,9 @@ app, and it stops listening while the window is hidden or minimized.
   (`openMonitorWindow` in [`src/main/index.ts`](../src/main/index.ts)) that loads the
   same page with `#monitor`; [`main.tsx`](../src/renderer/main.tsx) then renders
   just `MonitorPanel variant="windowed"`. It is not parented to the main window,
-  so it can be dragged anywhere. It follows the theme through the `storage`
-  event, and is closed with the main window so the app can quit. `monitor:focus-window`
+  so it can be dragged anywhere. Both windows use the same theme preference:
+  `storage` events sync overrides and `prefers-color-scheme` changes update the
+  System setting. The window closes with the main window so the app can quit. `monitor:focus-window`
   lets the top button bring an existing window forward instead of opening the overlay.
 - The renderer draws the charts as plain SVG
   ([`src/renderer/monitorFormat.ts`](../src/renderer/monitorFormat.ts)). The

@@ -32,11 +32,16 @@ When **Allow all** is locked, paired phones can still read chats but cannot
 send messages or steer turns.
 
 After installing or upgrading, a **What's new** page shows the latest features.
-It appears once; reopen it from **Help & preferences → Data & updates**.
+It appears once; reopen it from **Preferences → Data & updates**.
 
-Open **Help & preferences** from the main menu for shortcuts, chat text size,
-reduced motion, and the local data folder. Use **Ctrl/Command+Shift+N** for a new
-chat, **Ctrl/Command+Shift+F** to focus History search, **Escape** to stop, and
+Open **Help** from the main menu for getting-started tips and shortcuts.
+Open **Preferences** for display settings, updates, and the local data folder.
+The desktop app follows your system's light or dark setting by default. To
+override it, open **Preferences → Display** and choose **Light** or **Dark**
+under **Theme**. Choose **System** to follow your system again.
+
+Use **Ctrl/Command+Shift+N** for a new chat, **Ctrl/Command+Shift+F** to focus
+History search, **Escape** to stop, and
 **Up** in an empty, idle composer to browse earlier messages in the current
 chat. With the caret at the end of a recalled message, press **Up** for older
 messages and **Down** for newer ones. Pressing **Down** past the latest message
@@ -86,7 +91,7 @@ Open **Changes** from the main menu to review the active chat's recorded file
 changes together. Diffs remain available after reopening; undo is only available
 until the app or tool connection is reset.
 
-In **Help & preferences → Advanced**, change the per-turn step limit, model
+In **Preferences → Advanced**, change the per-turn step limit, model
 stall timeout, and tool timeout. Saved values apply to new turns; set a timeout
 to `0` to disable it.
 

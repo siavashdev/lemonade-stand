@@ -39,6 +39,8 @@ import {
   type ServerType
 } from '@shared/servers'
 import { LocalHelp } from './LocalHelp'
+import { Preferences } from './Preferences'
+import { useTheme, type Theme } from './theme'
 import { RemoteAccess } from './RemoteAccess'
 import { WhatsNew } from './WhatsNew'
 import { hasUnseenWhatsNew } from './whats-new'
@@ -65,6 +67,7 @@ import {
   BoltIcon,
   CompassIcon,
   ClockIcon,
+  Cog6ToothIcon,
   CpuChipIcon,
   CheckIcon,
   ChecklistIcon,
@@ -81,7 +84,6 @@ import {
   FolderOpenIcon,
   LightBulbIcon,
   MicrophoneIcon,
-  MoonIcon,
   PaperClipIcon,
   PauseIcon,
   PitcherIcon,
@@ -95,7 +97,6 @@ import {
   SpeakerXMarkIcon,
   StopIcon,
   StopSpeakingIcon,
-  SunIcon,
   TrashIcon
 } from './icons'
 import OLLAMA_STARTERS from '../shared/ollama-starters.json'
@@ -209,10 +210,6 @@ const LOW_CONTEXT = 16384
 // state before the first probe resolves.
 type ServerStatus = 'checking' | 'online' | 'offline'
 
-// The two visual themes offered in the top-bar toggle. Persisted in
-// localStorage and applied via the data-theme attribute on <html>.
-type Theme = 'light' | 'dark'
-
 // The overlays that can be shown one-at-a-time: top-bar/footer popovers
 // (connection, context, usage) and the full modals (pantry, models, history,
 // and the two log viewers opened from the hamburger menu). A single
@@ -236,6 +233,8 @@ type Panel =
   | 'monitor'
   | 'remote'
   | 'help'
+  | 'preferences'
+  | 'preferences-updates'
   | 'whatsnew'
   | 'developer'
   | 'changes'
@@ -499,9 +498,7 @@ export function App(): JSX.Element {
   const [thinkingPhrases, setThinkingPhrases] = useState<string[]>([])
   const [thinkingPhrase, setThinkingPhrase] = useState('')
   const [thinkingTick, setThinkingTick] = useState(0)
-  const [theme, setTheme] = useState<Theme>(
-    () => (localStorage.getItem('theme') as Theme | null) ?? 'dark'
-  )
+  const theme = useTheme()
   const [version, setVersion] = useState('')
   // Saved conversations on disk, backing the History panel. The ones open in this
   // window (the store above) are the live truth for those sessions.
@@ -593,13 +590,6 @@ export function App(): JSX.Element {
   // Set when the user halts a transcription via the stop button, so the aborted
   // request rejects quietly instead of surfacing as a transcription error.
   const transcribeCancelledRef = useRef(false)
-
-  // Apply and persist the chosen theme by flipping the data-theme attribute the
-  // CSS variables key off of.
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme)
-    localStorage.setItem('theme', theme)
-  }, [theme])
 
   // Swallow drag-and-drop events outside the composer so a file dropped on the
   // window edge can't make Electron navigate away from the app to open it.
@@ -1659,36 +1649,12 @@ export function App(): JSX.Element {
               </svg>
             </button>
             {releaseStatus.update && (
-              <button className="continue-chip" onClick={() => setActivePanel('help')}>
+              <button className="continue-chip" onClick={() => setActivePanel('preferences-updates')}>
                 Update {releaseStatus.update} available
               </button>
             )}
             {activePanel === 'menu' && (
               <div className="brand-menu-popover" role="menu">
-                <span className="brand-menu-label">Theme</span>
-                <button
-                  className={`brand-menu-item ${theme === 'light' ? 'active' : ''}`}
-                  onClick={() => {
-                    setTheme('light')
-                    closePanel()
-                  }}
-                  role="menuitemradio"
-                  aria-checked={theme === 'light'}
-                >
-                  <SunIcon /> Light
-                </button>
-                <button
-                  className={`brand-menu-item ${theme === 'dark' ? 'active' : ''}`}
-                  onClick={() => {
-                    setTheme('dark')
-                    closePanel()
-                  }}
-                  role="menuitemradio"
-                  aria-checked={theme === 'dark'}
-                >
-                  <MoonIcon /> Dark
-                </button>
-                <div className="brand-menu-divider" />
                 {isLemonade && (
                   <button
                     className="brand-menu-item"
@@ -1724,7 +1690,10 @@ export function App(): JSX.Element {
                 </button>
                 <div className="brand-menu-divider" />
                 <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('help')}>
-                  <BookOpenIcon /> Help &amp; preferences {releaseStatus.update && <span>• {releaseStatus.update}</span>}
+                  <BookOpenIcon /> Help
+                </button>
+                <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('preferences')}>
+                  <Cog6ToothIcon /> Preferences {releaseStatus.update && <span>• {releaseStatus.update}</span>}
                 </button>
                 <button className="brand-menu-item" role="menuitem" onClick={openFind}>
                   Find in conversation
@@ -2744,6 +2713,15 @@ export function App(): JSX.Element {
       {activePanel === 'help' && (
         <LocalHelp
           onClose={closePanel}
+          onOpenModels={() => setActivePanel('models')}
+          onOpenPantry={() => setActivePanel('pantry')}
+        />
+      )}
+      {(activePanel === 'preferences' || activePanel === 'preferences-updates') && (
+        <Preferences
+          key={activePanel}
+          initialTab={activePanel === 'preferences-updates' ? 'data' : 'display'}
+          onClose={closePanel}
           textSize={textSize}
           setTextSize={setTextSize}
           reducedMotion={reducedMotion}
@@ -2751,8 +2729,6 @@ export function App(): JSX.Element {
           updateChecks={updateChecks}
           setUpdateChecks={setUpdateChecks}
           releaseStatus={releaseStatus}
-          onOpenModels={() => setActivePanel('models')}
-          onOpenPantry={() => setActivePanel('pantry')}
           onOpenWhatsNew={() => setActivePanel('whatsnew')}
         />
       )}
