@@ -77,6 +77,21 @@ answer matches its result. It is intentionally not part of CI because it
 requires a running local server and model and its exact response wording can
 vary.
 
+## Desktop dropdown theming
+
+In the Pantry, find **Playwright Browser**. In both Light and Dark, Tab to the
+**Browser** dropdown and open it with the mouse. The focused control should
+show one green outline, and the open menu should follow the app theme. Close
+the menu and Tab away; the outline should disappear.
+
+In Dark, text fields, dropdowns, the composer and secondary buttons (such as
+**Browse…**) should have a clearly visible grey border, while cards and dividers
+stay subtle. Hovered, selected and focused controls should still turn green.
+
+Ask the agent to reply with a web address. In both themes the link should be
+underlined in the text's emphasis colour, not browser blue, and turn green on
+hover.
+
 ## Desktop send options
 
 While the agent is working, type a follow-up. The chevron next to the send

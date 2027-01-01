@@ -404,6 +404,14 @@ export function PencilSquareIcon(props: IconProps): JSX.Element {
   )
 }
 
+export function PinIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M8 3h8l-1 6 3 3v2h-5v6l-1 2-1-2v-6H6v-2l3-3-1-6Z" />
+    </Icon>
+  )
+}
+
 export function ArrowsPointingInIcon(props: IconProps): JSX.Element {
   return (
     <Icon {...props}>

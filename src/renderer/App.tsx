@@ -93,6 +93,7 @@ import {
   PaperClipIcon,
   PauseIcon,
   PencilSquareIcon,
+  PinIcon,
   PitcherIcon,
   MonogramIcon,
   PlayIcon,
@@ -3838,15 +3839,20 @@ function History({
                   </span>
                 </button>
                 {!unreadable && <div className="history-actions">
-                  <button className="continue-chip" disabled={updating} onClick={() => setRename({ id: s.id, title: s.title })}>Rename</button>
-                  <button className="continue-chip" disabled={updating}
-                    onClick={() => void update({ type: 'pin', sessionId: s.id, pinned: !s.pinned })}>
-                    {s.pinned ? 'Unpin' : 'Pin'}
+                  <button className="history-action" aria-label="Rename conversation" title="Rename conversation"
+                    disabled={updating} onClick={() => setRename({ id: s.id, title: s.title })}>
+                    <PencilSquareIcon />
                   </button>
-                  <button className="continue-chip" onClick={() => {
+                  <button className={`history-action${s.pinned ? ' pinned' : ''}`} disabled={updating}
+                    aria-label={s.pinned ? 'Unpin conversation' : 'Pin conversation'}
+                    title={s.pinned ? 'Unpin conversation' : 'Pin conversation'}
+                    onClick={() => void update({ type: 'pin', sessionId: s.id, pinned: !s.pinned })}>
+                    <PinIcon />
+                  </button>
+                  <button className="history-action" aria-label="Export conversation" title="Export conversation" onClick={() => {
                     setActionError(null)
                     void window.api.exportSession(s.id).catch((err) => setActionError(String(err)))
-                  }}>Export</button>
+                  }}><ArrowDownTrayIcon /></button>
                 </div>}
                 <button
                   className="history-del"

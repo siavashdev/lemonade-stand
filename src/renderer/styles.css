@@ -1,8 +1,8 @@
 /* Dark theme, "Ink & Leaf": near-black neutrals with no hue of their own.
-   Chrome (primary buttons, tags, links, status dots) stays neutral; the lemon-leaf
-   green accent only marks what is active: selected, running, live, focused.
+   Chrome (primary buttons, tags, links) stays neutral; the lemon-leaf
+   green accent marks active and connected states: selected, running, live, focused.
    --accent is that green; --accent-ink is the neutral emphasis colour; --accent-fill
-   is the neutral primary-button fill. Success states ("ok", "online") stay quiet.
+   is the neutral primary-button fill. Success-state text stays quiet.
    The light "Paper" theme lives under [data-theme="light"] below. */
 :root,
 :root[data-theme='dark'] {
@@ -86,6 +86,26 @@
   --c-reserve: #6a8fb0;
 }
 
+/* --border is too faint on near-black to show where a control is. Fields and
+   secondary buttons get a 3:1 border; cards and dividers keep the quiet one. */
+:root[data-theme='dark']
+  :where(
+    input, textarea, select, .switch, .composer, .help-seg, .tool-undo button, .context-presets button,
+    .jump-latest button, .btn-off, .btn-remove, .btn-browse, .help-btn, .logs-btn, .creator-btn, .kind-btn,
+    .filter-chip, .cat-pill, .starter-chip, .continue-chip, .napkin-chip, .napkin-choice-btn, .napkin-copy,
+    .napkin-folder, .pitcher-day, .pantry-close, .history-clear, .history-confirm-yes, .history-confirm-no,
+    .context-size, .context-usage-badge, .usage-compact, .speak-toggle, .permissions-toggle, .statusbar-btn,
+    button.server-status, .loaded-row-link, .pour-bar-stop, .stop-btn
+  ) {
+  --border: #66666e;
+  --hair: #66666e;
+}
+
+/* The resting border is now brighter than a half-strength accent. */
+:root[data-theme='dark'] .composer:focus-within {
+  border-color: var(--accent);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -110,6 +130,21 @@ body {
   font-family: var(--font-ui);
   font-size: 13.5px;
   font-feature-settings: 'cv11', 'ss03', 'calt';
+}
+
+/* Without these, links in replies get the browser's blue, unreadable on black. */
+a[href] {
+  color: var(--accent-ink);
+  text-underline-offset: 2px;
+}
+
+a[href]:hover {
+  color: var(--accent);
+}
+
+a[href]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Windows' native I-beam can turn white on light surfaces in Chromium. */
@@ -150,6 +185,20 @@ body {
   display: flex;
   flex-direction: column;
   height: 100%;
+}
+
+.app select {
+  color-scheme: dark;
+}
+
+:root[data-theme='light'] .app select {
+  color-scheme: light;
+}
+
+.app select:focus,
+.card-path-row input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .topbar {
@@ -434,8 +483,8 @@ body {
 }
 
 .server-status.online .server-dot {
-  background: var(--ok);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--ok) 50%, transparent);
+  background: var(--accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 50%, transparent);
 }
 
 .server-status.offline .server-dot {
@@ -4074,6 +4123,37 @@ button.server-status:hover {
   padding: 8px;
 }
 
+.history-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.history-action:hover:not(:disabled),
+.history-action.pinned {
+  background: var(--user);
+  color: var(--accent-ink);
+}
+
+.history-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.history-action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .history-rename {
   width: 100%;
   border-top: 1px solid var(--hair);
@@ -4278,9 +4358,7 @@ button.server-status:hover {
 
 .pitcher-field > input:focus,
 .pitcher-field > textarea:focus,
-.pitcher-field > select:focus,
-.pitcher-row > input:focus,
-.pitcher-row > select:focus {
+.pitcher-row > input:focus {
   outline: none;
   border-color: var(--accent);
 }
@@ -4767,10 +4845,6 @@ button.server-status:hover {
   padding: 1px 5px;
 }
 
-.napkin-md a {
-  color: var(--accent-ink);
-}
-
 .napkin-md table {
   border-collapse: collapse;
   width: 100%;
@@ -5130,11 +5204,6 @@ button.server-status:hover {
   padding: 6px 8px;
   font-size: 12px;
   font-family: inherit;
-}
-
-.logs-select:focus {
-  outline: none;
-  border-color: var(--accent);
 }
 
 .logs-btn {
