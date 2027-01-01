@@ -3,6 +3,7 @@ import type { JSX, ReactNode, UIEvent } from 'react'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import type { PlanStep, TranscriptEntry } from '@shared/types'
+import { CopyIcon } from '../renderer/icons'
 
 export function PlanSteps({ steps, className = '' }: { steps: PlanStep[]; className?: string }): JSX.Element {
   return <ul className={`plan-list ${className}`}>
@@ -33,7 +34,8 @@ export function ReplyContent({ entry, actions }: { entry: Extract<TranscriptEntr
   return <>
     <div ref={contentRef} dangerouslySetInnerHTML={{ __html: html }} />
     {!entry.streaming && <div className="reply-footer">
-      <button className="continue-chip" onClick={() => void copy(entry.text)}>Copy reply</button>
+      <button className="continue-chip message-action" title="Copy reply" aria-label="Copy reply"
+        onClick={() => void copy(entry.text)}><CopyIcon /></button>
       {blocks.map((text, i) => <button key={i} className="continue-chip" onClick={() => void copy(text)}>
         {blocks.length === 1 ? 'Copy code' : `Copy code ${i + 1}`}
       </button>)}

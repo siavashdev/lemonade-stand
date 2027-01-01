@@ -58,6 +58,7 @@ Send `/compact` to compact the chat or `/model` to open Models. Finished replies
 offer copy buttons and the final reply of a turn shows its timing and tool-use
 summary.
 
+Hover over the action icons below a desktop chat message to see their labels.
 Use **Branch from here** to start a separate chat through a selected message.
 **Edit and resend** and **Regenerate** also start a separate branch, leaving the
 original intact. A branch carries forward messages and attachments, not prior

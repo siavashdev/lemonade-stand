@@ -36,6 +36,38 @@ export function BookOpenIcon(props: IconProps): JSX.Element {
   )
 }
 
+export function InboxIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M3 13.5 6.3 5.8A1.5 1.5 0 0 1 7.7 5h8.6a1.5 1.5 0 0 1 1.4.8l3.3 7.7m-18 0V18a1.5 1.5 0 0 0 1.5 1.5h15A1.5 1.5 0 0 0 21 18v-4.5m-18 0h5.5l1.5 2h4l1.5-2H21" />
+    </Icon>
+  )
+}
+
+export function CopyIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M8 8V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-3M5 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z" />
+    </Icon>
+  )
+}
+
+export function BranchIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M9 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm0 14a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM19 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM7 7v10m10-10a5 5 0 0 1-5 5 5 5 0 0 0-5 5" />
+    </Icon>
+  )
+}
+
+export function ArrowPathIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M20 4v5h-5m5 0A8 8 0 0 0 5 8M4 20v-5h5m-5 0a8 8 0 0 0 15 1" />
+    </Icon>
+  )
+}
+
 // stop , halt an in-flight request (filled rounded square)
 export function StopIcon(props: IconProps): JSX.Element {
   return (

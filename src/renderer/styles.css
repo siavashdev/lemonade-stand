@@ -180,8 +180,7 @@ body {
      centered regardless of how wide each side is. */
   flex: 1 1 0;
   min-width: 0;
-  /* Stay part of the window drag region so the empty space around the logo/title
-     drags the window. Only the interactive hamburger (.brand-menu-wrap) opts out. */
+  /* The space around the logo and title still drags the window. */
   -webkit-app-region: drag;
 }
 
@@ -277,7 +276,6 @@ body {
 .topbar-center {
   display: flex;
   align-items: center;
-  gap: 12px;
   flex: 0 0 auto;
   transform: translateX(-192px);
 }
@@ -354,6 +352,30 @@ body {
 .session-seg-btn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.inbox-btn {
+  position: relative;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.inbox-btn svg {
+  font-size: 20px;
+}
+
+.inbox-btn .tools-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
 }
 
 .topbar-right {
@@ -2402,6 +2424,16 @@ body {
   outline-offset: 2px;
 }
 
+.continue-chip.message-action {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  font-size: 16px;
+}
+
 /* --- Pour bar: background Pitcher pour indicator + Stop ---------------------
    A sticky bar above the composer while one or more Pitchers pour in the
    background. Shares the plan-bar look; an indeterminate stripe up top signals
@@ -4130,7 +4162,7 @@ button.server-status:hover {
   border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
 }
 
-/* The History button's badge turns red when another session is waiting on you. */
+/* Pending items that need your attention. */
 .tools-badge.attention {
   background: #e05a5a;
   color: #fff;

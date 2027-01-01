@@ -64,11 +64,14 @@ import {
   ArrowUpIcon,
   ArrowDownTrayIcon,
   PopOutIcon,
+  ArrowPathIcon,
   BookOpenIcon,
   BoltIcon,
+  BranchIcon,
   CompassIcon,
   ClockIcon,
   Cog6ToothIcon,
+  CopyIcon,
   CpuChipIcon,
   CheckIcon,
   ChecklistIcon,
@@ -83,11 +86,13 @@ import {
   ChevronUpIcon,
   ExclamationTriangleIcon,
   FolderOpenIcon,
+  InboxIcon,
   LightBulbIcon,
   MagnifyingGlassIcon,
   MicrophoneIcon,
   PaperClipIcon,
   PauseIcon,
+  PencilSquareIcon,
   PitcherIcon,
   MonogramIcon,
   PlayIcon,
@@ -1693,11 +1698,6 @@ export function App(): JSX.Element {
                 />
               </svg>
             </button>
-            {releaseStatus.update && (
-              <button className="continue-chip" onClick={() => setActivePanel('preferences-updates')}>
-                Update {releaseStatus.update} available
-              </button>
-            )}
             {activePanel === 'menu' && (
               <div className="brand-menu-popover" role="menu">
                 <div className="brand-menu-group" role="group" aria-labelledby="menu-conversation">
@@ -1761,11 +1761,22 @@ export function App(): JSX.Element {
               </div>
             )}
           </div>
+          <button
+            className="session-seg-btn inbox-btn"
+            title="Needs you"
+            aria-label={needsYouCount ? `Needs you: ${needsYouCount} waiting` : 'Needs you'}
+            onClick={() => setActivePanel('needs-you')}
+          >
+            <InboxIcon />
+            {needsYouCount > 0 && <span className="tools-badge attention" aria-hidden="true">{needsYouCount}</span>}
+          </button>
+          {releaseStatus.update && (
+            <button className="continue-chip" onClick={() => setActivePanel('preferences-updates')}>
+              Update {releaseStatus.update} available
+            </button>
+          )}
         </span>
         <div className="topbar-center">
-          <button className="session-seg-btn" onClick={() => setActivePanel('needs-you')}>
-            Needs you{needsYouCount > 0 && <span className="tools-badge attention">{needsYouCount}</span>}
-          </button>
           <div className="session-seg">
             <button
               className="session-seg-btn primary"
@@ -5672,9 +5683,9 @@ function Line({
     return <ReasoningLine entry={entry} icon={<LightBulbIcon className="reasoning-icon" />} />
   }
   const attachments = entry.kind === 'user' ? entry.attachments : undefined
-  const branch = <button className="continue-chip" disabled={branchingDisabled}
-    title="Start a new conversation through this message"
-    onClick={() => void onFork('branch')}>Branch from here</button>
+  const branch = <button className="continue-chip message-action" disabled={branchingDisabled}
+    title="Branch from here" aria-label="Branch from here"
+    onClick={() => void onFork('branch')}><BranchIcon /></button>
   return (
     <div className={`line ${entry.kind}${found ? ' chat-found' : ''}`} data-chat-message={messageIndex}>
       <span className="role">{entry.kind === 'user' ? 'You' : 'Agent'}</span>
@@ -5697,9 +5708,9 @@ function Line({
         )}
         {entry.kind === 'assistant' ? (
           <ReplyContent entry={entry} actions={<>
-            {canRegenerate && <button className="continue-chip" disabled={branchingDisabled || sendingDisabled}
-              title="Run the preceding user message again in a new branch"
-              onClick={() => void onFork('regenerate')}>Regenerate</button>}
+            {canRegenerate && <button className="continue-chip message-action" disabled={branchingDisabled || sendingDisabled}
+              title="Regenerate in a new branch" aria-label="Regenerate"
+              onClick={() => void onFork('regenerate')}><ArrowPathIcon /></button>}
             {branch}
           </>} />
         ) : (
@@ -5718,8 +5729,10 @@ function Line({
           </span>
         )}
         {entry.kind === 'user' && <div className="reply-footer">
-          {entry.text && <button className="continue-chip" onClick={() => void copy(entry.text)}>Copy message</button>}
-          <button className="continue-chip" disabled={branchingDisabled} onClick={() => setEdit(entry.text)}>Edit and resend</button>
+          {entry.text && <button className="continue-chip message-action" title="Copy message" aria-label="Copy message"
+            onClick={() => void copy(entry.text)}><CopyIcon /></button>}
+          <button className="continue-chip message-action" disabled={branchingDisabled}
+            title="Edit and resend" aria-label="Edit and resend" onClick={() => setEdit(entry.text)}><PencilSquareIcon /></button>
           {branch}
           {status && <span role="status">{status}</span>}
         </div>}
