@@ -3,6 +3,7 @@ import type { JSX } from 'react'
 import { XMarkIcon } from './icons'
 import { setThemeChoice, useThemeChoice, type ThemeChoice } from './theme'
 import type { AgentLimits } from '@shared/types'
+import { displayIpcError } from '../ui/ipc-error'
 
 interface Props {
   onClose: () => void
@@ -183,7 +184,7 @@ function StartupSettings(): JSX.Element {
         setState({ ...state, quickAsk: enabled, quickAskError: undefined })
       }
     } catch (err) {
-      setError(String(err))
+      setError(displayIpcError(err))
     } finally {
       setSaving(false)
     }

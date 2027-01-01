@@ -48,7 +48,7 @@ import {
   resolveResultCap,
   trimForStorage
 } from './tool-results'
-import { basename, dirname } from 'path'
+import { basename, dirname, isAbsolute } from 'path'
 
 // Asks the user to approve a single tool call. Resolves true to proceed, false
 // to skip. May instead resolve an object carrying a human-readable `reason` for
@@ -2739,14 +2739,16 @@ export class Agent {
     }
 
     // If a filesystem tool succeeds, try to extract the folder path and show it
-    if (ok) {
-      const folderPath = extractFolderPathFromToolResult(toolLabel, resultText)
-      if (folderPath) {
+    if (!failed) {
+      const resultFolder = extractFolderPathFromToolResult(toolLabel, resultText)
+      if (resultFolder) {
+        const folderPath = isAbsolute(resultFolder) ? resultFolder : undefined
         const napkin: Napkin = {
-          title: `Files saved to ${folderPath.split(/[\\\\/]/).pop()}`,
+          title: folderPath ? `Files saved to ${basename(folderPath) || folderPath}` : 'Files saved',
           kind: 'markdown',
-          content: `**Saved to:** ${folderPath}\n\nClick the folder icon in the napkin header to open this location in explorer.`,
-          folderPath
+          ...(folderPath
+            ? { content: `**Saved to:** ${folderPath}\n\nClick the folder icon in the napkin header to open this location in explorer.`, folderPath }
+            : { content: 'The tool reported a save but did not provide an absolute destination.' })
         }
         emit({ type: 'napkin_show', napkin })
       }

@@ -31,6 +31,7 @@ import type {
 } from '@shared/types'
 import { DAY_NAMES, describeTrigger as describeTriggerLabel } from '@shared/schedule'
 import { CONTINUABLE_REASONS, CONTINUE_INTERRUPTED_MESSAGE, CONTINUE_MESSAGE, RUN_PLAN_MESSAGE } from '@shared/end-reasons'
+import { displayIpcError } from '../ui/ipc-error'
 import type { SessionBroadcast, SessionCommand } from '@shared/session-protocol'
 import {
   SERVER_NAMES,
@@ -1041,7 +1042,7 @@ export function App(): JSX.Element {
       if (result.online) closePanel()
       else setConnectionError('Saved, but the server is still unreachable at that URL.')
     } catch (err) {
-      setConnectionError(String(err).replace(/^Error: Error invoking remote method '[^']+': (Error: )?/, ''))
+      setConnectionError(displayIpcError(err))
     } finally {
       setConnectionBusy(false)
     }
@@ -2046,7 +2047,7 @@ export function App(): JSX.Element {
         {stepLimit && (
           <div className="approval">
             <div className="approval-head">
-              {`The agent has run ${stepLimit.steps} steps without finishing${
+              {`The agent has run ${stepLimit.steps} ${stepLimit.steps === 1 ? 'step' : 'steps'} without finishing${
                 plan
                   ? ` (${plan.steps.filter((s) => s.status === 'completed').length} of ${plan.steps.length} plan steps done)`
                   : ''

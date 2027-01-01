@@ -42,6 +42,7 @@ export default defineConfig({
       }
     },
     build: {
+      assetsInlineLimit: (filePath) => filePath.endsWith('.woff2') ? false : undefined,
       rollupOptions: {
         input: { index: resolve('src/renderer/index.html') }
       }

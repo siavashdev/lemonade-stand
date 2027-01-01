@@ -4,6 +4,7 @@ import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import type { PlanStep, TranscriptEntry } from '@shared/types'
 import { CopyIcon } from '../renderer/icons'
+import { displayIpcError } from './ipc-error'
 
 export function PlanSteps({ steps, className = '' }: { steps: PlanStep[]; className?: string }): JSX.Element {
   return <ul className={`plan-list ${className}`}>
@@ -68,7 +69,7 @@ export function ToolLine({ entry, onUndo, undoDisabled = false, undone = false }
     setUndoing(true)
     setUndoStatus('')
     try { await onUndo(entry.undoToken); setUndoStatus('Undone') }
-    catch (error) { setUndoStatus(error instanceof Error ? error.message : String(error)) }
+    catch (error) { setUndoStatus(displayIpcError(error)) }
     finally { setUndoing(false) }
   }
   const status = entry.ok === false ? 'Failed' : entry.ok ? 'Succeeded' : entry.callId ? 'Running' : 'Call'
@@ -76,7 +77,9 @@ export function ToolLine({ entry, onUndo, undoDisabled = false, undone = false }
   return <details className={`line tool ${entry.ok === false ? 'tool-err' : ''}`}>
     <summary>
       <span className="tool-label">{entry.label}</span>
-      <span className="tool-status">{status}{entry.durationMs !== undefined && ` · ${(entry.durationMs / 1000).toFixed(2)}s`}</span>
+      <span className="tool-status">{status}{entry.durationMs !== undefined && ` · ${(entry.durationMs / 1000).toFixed(2)}s`}
+        {entry.undoToken && onUndo && !undoDisabled && !undoing && !undone && undoStatus !== 'Undone' && ' · Undo available'}
+      </span>
     </summary>
     {input !== undefined && <div>Input<pre className="file-diff">{input || '(unavailable)'}</pre></div>}
     {entry.ok !== undefined && <div>Output<pre className="file-diff">{entry.detail || '(empty)'}</pre></div>}

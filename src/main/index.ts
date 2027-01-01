@@ -103,6 +103,7 @@ import { ModelControl } from './remote/models'
 import { RemoteFiles } from './remote/store'
 import type { RemoteCommand } from '@shared/remote'
 import { PitcherScheduler } from './pitcher/scheduler'
+import { pitcherToolRefusalError } from './pitcher/tool-refusals'
 import {
   deleteRecipe,
   getRecipes,
@@ -2145,6 +2146,7 @@ async function runPour(p: Pitcher, arrivals: string[]): Promise<PitcherRunResult
   // be flagged as a failure below (a task that couldn't use a tool it needed did
   // not really succeed, even if the model then replied "sorry, I can't").
   const blockedTools = new Set<string>()
+  const deniedTools = new Set<string>()
   const approve: ApproveFn = async ({ qualified, server, tool, args }) => {
     const root = mcp.filesystemRootForTool(qualified)
     if (root && await needsSecretApproval(root, args)) {
@@ -2172,7 +2174,7 @@ async function runPour(p: Pitcher, arrivals: string[]): Promise<PitcherRunResult
         notifyWhenAway(`Pitcher needs you: ${p.name}`, `Review the ${tool} request in Needs you.`)
         approved = await answer && !signal.aborted
         if (approved) return { allowed: true, filePreviewId: filePreview?.id }
-        blockedTools.add(tool)
+        if (!signal.aborted) deniedTools.add(tool)
         return { allowed: false, reason: 'This tool request was not approved.' }
       } finally {
         pitcherApprovalBroker.answer(id, false)
@@ -2316,13 +2318,10 @@ async function runPour(p: Pitcher, arrivals: string[]): Promise<PitcherRunResult
 
   // A pour that was blocked from a tool it tried to use didn't really do its job,
   // even if the model then produced a "sorry, I can't" reply. Flag it as a
-  // failure so the Pitchers panel shows the red indicator and the user knows to
-  // grant the tool, instead of a misleading "ok".
-  if (!failed && !stopped && blockedTools.size > 0) {
-    failed = true
-    const names = [...blockedTools].map((t) => `"${t}"`).join(', ')
-    const plural = blockedTools.size > 1
-    error = `This task tried to use ${names} but ${plural ? 'those tools are' : 'that tool is'} not in its allowed tools. Edit the Pitcher to allow ${plural ? 'them' : 'it'} (and make sure the tool's server is connected in the Pantry).`
+  // failure and distinguish the user's denial from an allow-list block.
+  if (!failed && !stopped) {
+    error = pitcherToolRefusalError(deniedTools, blockedTools)
+    failed = error !== undefined
   }
 
   // Always persist the run as a saved conversation , success or failure , so the

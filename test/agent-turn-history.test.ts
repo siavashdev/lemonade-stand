@@ -1,10 +1,29 @@
 import { describe, expect, it, vi } from 'vitest'
+import { resolve } from 'node:path'
 import { BASE_PROMPT_PREFIX } from '../src/main/agent/prompt'
 import { renderPlanPin } from '../src/shared/plan-pin'
 import type { ChatMessage } from '../src/shared/types'
-import { READ, call, calls, harness, plan, say } from './helpers/scripted-agent'
+import { READ, call, calls, harness, plan, say, tool } from './helpers/scripted-agent'
 
 describe('the history a turn leaves behind', () => {
+  it.each([
+    { path: 'report.md', title: 'Files saved', folder: undefined },
+    { path: resolve('reports', 'report.md'), title: 'Files saved to reports', folder: resolve('reports') }
+  ])('only links to the save folder when the tool returns an absolute path ($path)', async ({ path, title, folder }) => {
+    const write = 'srv__write_file'
+    const h = harness({
+      tools: [tool(write, { path: { type: 'string' } }, ['path'])],
+      callTool: async () => ({ text: `Successfully wrote to ${path}`, images: [] }),
+      steps: [call(write, { path }), say('Done.')]
+    })
+    await h.run()
+
+    const notes = h.of('napkin_show')
+    expect(notes).toHaveLength(1)
+    expect(notes[0].napkin.title).toBe(title)
+    expect(notes[0].napkin.folderPath).toBe(folder)
+  })
+
   it('checkpoints each completed result before the next model request', async () => {
     const checkpoints: ChatMessage[][] = []
     const h = harness({

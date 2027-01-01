@@ -160,7 +160,7 @@ export function Prompts({ active, locked, send }: { active: SessionRuntime; lock
       </div>
     </div>)}
     {active.stepLimit && <div className="phone-prompt">
-      <strong>Keep going after {active.stepLimit.steps} steps?</strong>
+      <strong>Keep going after {active.stepLimit.steps} {active.stepLimit.steps === 1 ? 'step' : 'steps'}?</strong>
       <div className="phone-actions">
         <button type="button" className="help-btn primary" onClick={() => send({ type: 'answer', sessionId: active.id, kind: 'limit', id: active.stepLimit!.id, decision: true })}>Continue</button>
         <button type="button" className="help-btn" onClick={() => send({ type: 'answer', sessionId: active.id, kind: 'limit', id: active.stepLimit!.id, decision: false })}>Stop</button>
