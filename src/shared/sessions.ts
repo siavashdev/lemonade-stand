@@ -77,6 +77,7 @@ export interface SessionRuntime {
   createdAt: number
   /** The visual transcript. */
   entries: TranscriptEntry[]
+  branchPoint?: StoredSession['branchPoint']
   /** The model-facing messages from finished turns. */
   history: ChatMessage[]
   /** A turn is running. */
@@ -157,6 +158,8 @@ export function createRuntime(id: string, createdAt: number = Date.now()): Sessi
 export function runtimeFromStored(session: StoredSession): SessionRuntime {
   const entries = settleReasoning(session.entries ?? [])
   const notice = session.interrupted ? endNotice('interrupted') : null
+  const { branchPoint } = session
+  const branchEntry = branchPoint !== undefined && Number.isInteger(branchPoint) ? entries[branchPoint] : undefined
   return {
     ...createRuntime(session.id, session.createdAt),
     title: session.title,
@@ -166,6 +169,7 @@ export function runtimeFromStored(session: StoredSession): SessionRuntime {
     entries: notice && !entries.some((entry) => entry.kind === 'warning' && entry.text === notice)
       ? [...entries, { kind: 'warning', text: notice }]
       : entries,
+    ...(branchEntry?.kind === 'user' || (branchEntry?.kind === 'assistant' && !branchEntry.streaming) ? { branchPoint } : {}),
     endReason: session.interrupted ? 'interrupted' : null,
     history: session.history ?? [],
     mode: normalizeAgentMode(session.mode),
@@ -243,6 +247,7 @@ export function toStoredSession(s: SessionRuntime, model?: string): StoredSessio
     ...(s.pinned ? { pinned: true } : {}),
     ...(s.pourStatus ? { pourStatus: s.pourStatus } : {}),
     ...(s.pitcherRun ? { pitcherRun: s.pitcherRun } : {}),
+    ...(s.branchPoint !== undefined ? { branchPoint: s.branchPoint } : {}),
     model,
     history: s.history,
     mode: s.mode,

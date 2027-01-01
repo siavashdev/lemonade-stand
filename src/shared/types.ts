@@ -420,6 +420,8 @@ export interface StoredSession extends SessionSummary {
   history: ChatMessage[]
   /** The visual transcript, for faithful restore. */
   entries: TranscriptEntry[]
+  /** Index of the last message copied by "Branch from here". */
+  branchPoint?: number
   /** The most recent compaction summary, if the conversation was compacted. */
   summary?: string
   /** The chat's agent mode; older files have none (Check in). */

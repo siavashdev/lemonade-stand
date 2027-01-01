@@ -81,9 +81,10 @@ describe('main-process session service', () => {
   })
 
   it('branches and replays messages without changing the original or inheriting its grants', async () => {
-    const { service, stored, running } = harness()
+    const { service, deps, stored, running } = harness()
     await service.command('desktop', { type: 'patch', sessionId: 'a', patch: { permissionMode: 'allow-all' } })
     await send(service)
+    running.get('a')!.emit({ type: 'tool_result', server: 'fs', tool: 'read_file', ok: true, preview: 'read' })
     running.get('a')!.emit({ type: 'assistant_text', text: 'First answer' })
     running.get('a')!.emit({ type: 'done', reason: 'final' })
     await service.command('desktop', { type: 'send', sessionId: 'a', input: { text: 'Later question' } })
@@ -91,15 +92,23 @@ describe('main-process session service', () => {
     const original = stored.get('a')
     const fork = (newId: string, index: number, action: 'branch' | 'edit' | 'regenerate', text?: string) =>
       service.command('desktop', { type: 'fork', sessionId: 'a', newId, index, action, text })
-    expect(await fork('branch', 1, 'branch')).toEqual({ ok: true })
+    expect(await fork('branch', 2, 'branch')).toEqual({ ok: true })
     expect(stored.get('branch')?.entries.map((entry) => 'text' in entry ? entry.text : '')).toEqual(['hello', 'First answer'])
+    expect(stored.get('branch')?.branchPoint).toBe(1)
     expect(running.has('branch')).toBe(false)
-    expect(await fork('retry', 1, 'regenerate')).toEqual({ ok: true })
+    expect(await fork('retry', 2, 'regenerate')).toEqual({ ok: true })
     expect(running.get('retry')?.messages).toEqual([{ role: 'user', content: expect.stringContaining('### Recipe: Recipe') }])
     expect(running.get('retry')?.options.permissionMode).toBe('manual')
     expect(await fork('edit', 0, 'edit', 'changed')).toEqual({ ok: true })
     expect(running.get('edit')?.messages).toEqual([{ role: 'user', content: expect.stringMatching(/^changed/) }])
+    expect(service.snapshot('desktop').sessions.filter((session) => session.branchPoint !== undefined).map((session) => session.id))
+      .toEqual(['branch'])
     expect(stored.get('a')).toBe(original)
+
+    const restarted = new SessionService(deps)
+    restarted.connect('desktop', 'blank')
+    await restarted.command('desktop', { type: 'open', sessionId: 'branch' })
+    expect(restarted.snapshot('desktop').sessions.find((session) => session.id === 'branch')?.branchPoint).toBe(1)
   })
 
   it('persists pins for both open and unopened conversations and keeps them after rename', async () => {

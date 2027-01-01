@@ -105,6 +105,11 @@ In `App`, anything client-local that runs after an `await` (such as transcriptio
 capture the session id before awaiting and pass it back. The service owns shared state,
 so a prompt answer or saved chat cannot race a renderer's stale copy.
 
+**Branch from here** opens a new chat through the selected message, leaving the
+original intact in History. The desktop briefly drops later visible entries out of
+the transcript after a successful fork (skipped with reduced motion). The new chat
+saves its branch point so the marker stays below the copied message when reopened.
+
 Interactive turns save an interrupted checkpoint at start and after each completed
 tool call. The agent supplies valid model history for each checkpoint (unanswered
 calls in a batch get interruption results); the service saves the matching transcript

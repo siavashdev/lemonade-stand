@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { JSX, UIEvent } from 'react'
 import type {
   AgentMode,
@@ -577,6 +577,7 @@ export function App(): JSX.Element {
   const findInputRef = useRef<HTMLInputElement>(null)
   const [forking, setForking] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const branchPreviewRef = useRef<{ sessionId: string; element: HTMLElement } | null>(null)
   // Whether the transcript follows new output; off while the user reads further up.
   // The ref is what scrolling acts on; the state only shows the jump button.
   const followRef = useRef(true)
@@ -1140,6 +1141,11 @@ export function App(): JSX.Element {
   // taller content and mistake it for the user having moved away.
   useLayoutEffect(() => {
     if (shownSessionRef.current !== sessionId) {
+      const preview = branchPreviewRef.current
+      if (preview && preview.sessionId !== sessionId) {
+        preview.element.remove()
+        branchPreviewRef.current = null
+      }
       shownSessionRef.current = sessionId
       setFollow(true)
     }
@@ -1617,6 +1623,15 @@ export function App(): JSX.Element {
     try {
       const ok = await command({ type: 'fork', sessionId, newId, index, action, text })
       if (ok && request === openRequestRef.current) {
+        if (action === 'branch' && sessionId === activeIdRef.current && scrollRef.current) {
+          const element = playBranchTrim(scrollRef.current, index, () => {
+            if (branchPreviewRef.current?.sessionId === newId) branchPreviewRef.current = null
+          })
+          if (element) {
+            branchPreviewRef.current?.element.remove()
+            branchPreviewRef.current = { sessionId: newId, element }
+          }
+        }
         setPlanExpanded(false)
         setFindChat(null)
         dispatch({ type: 'activate', sessionId: newId })
@@ -1952,13 +1967,18 @@ export function App(): JSX.Element {
           </div>
         )}
         {entries.map((entry, i) => (
-          <Line key={`${sessionId}:${i}`} entry={entry} onOpenNapkin={setNapkin}
-            messageIndex={i} found={found === i}
-            canRegenerate={firstUserMessage >= 0 && firstUserMessage < i}
-            branchingDisabled={busy || forking} sendingDisabled={modelLoading}
-            onFork={(action, text) => forkMessage(i, action, text)}
-            onUndo={undoChange} undone={entry.kind === 'tool' && !!entry.undoToken && undoneChanges.has(entry.undoToken)}
-            undoDisabled={entry.kind === 'tool' && !!entry.undoToken && undoingChanges.has(entry.undoToken)} />
+          <Fragment key={`${sessionId}:${i}`}>
+            <Line entry={entry} onOpenNapkin={setNapkin}
+              messageIndex={i} found={found === i}
+              canRegenerate={firstUserMessage >= 0 && firstUserMessage < i}
+              branchingDisabled={busy || forking} sendingDisabled={modelLoading}
+              onFork={(action, text) => forkMessage(i, action, text)}
+              onUndo={undoChange} undone={entry.kind === 'tool' && !!entry.undoToken && undoneChanges.has(entry.undoToken)}
+              undoDisabled={entry.kind === 'tool' && !!entry.undoToken && undoingChanges.has(entry.undoToken)} />
+            {active.branchPoint === i && <div className="branch-marker">
+              <BranchIcon /> Branched from here · Original kept in History
+            </div>}
+          </Fragment>
         ))}
         {active.saveError && (
           <div className="line warning" role="alert">
@@ -5612,6 +5632,52 @@ function PlanBar({
       )}
     </div>
   )
+}
+
+function playBranchTrim(transcript: HTMLElement, index: number, onFinish: () => void): HTMLElement | undefined {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const point = transcript.querySelector(`:scope > [data-chat-message="${index}"]`)
+  if (!point?.nextElementSibling) return
+  const viewport = transcript.getBoundingClientRect()
+  let afterPoint = false
+  const visible = Array.from(transcript.children).flatMap((row) => {
+    const box = row.getBoundingClientRect()
+    const dropping = afterPoint
+    if (row === point) afterPoint = true
+    return box.bottom > viewport.top && box.top < viewport.bottom ? [{ row, box, dropping }] : []
+  })
+  if (!visible.some(({ dropping }) => dropping)) return
+
+  // Keep the old pixels briefly while the new chat becomes interactive.
+  const preview = document.createElement('div')
+  preview.className = 'transcript branch-trim-preview'
+  preview.inert = true
+  Object.assign(preview.style, {
+    top: `${viewport.top}px`, left: `${viewport.left}px`,
+    width: `${viewport.width}px`, height: `${viewport.height}px`
+  })
+  const droppingRows = []
+  for (const { row, box, dropping } of visible) {
+    const copy = row.cloneNode(true)
+    if (!(copy instanceof HTMLElement)) continue
+    Object.assign(copy.style, {
+      top: `${box.top - viewport.top}px`, left: `${box.left - viewport.left}px`,
+      width: `${box.width}px`
+    })
+    preview.append(copy)
+    if (dropping) droppingRows.push(copy)
+  }
+  transcript.after(preview)
+  const step = Math.min(55, 165 / Math.max(1, droppingRows.length - 1))
+  const animations = droppingRows.reverse().map((row, i) => row.animate([
+    { opacity: 1, transform: 'none' },
+    { opacity: 0, transform: 'translateY(24px)' }
+  ], { duration: 280, delay: i * step, easing: 'ease-in', fill: 'forwards' }))
+  void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+    preview.remove()
+    onFinish()
+  })
+  return preview
 }
 
 function Line({

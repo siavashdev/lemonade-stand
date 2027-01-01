@@ -539,7 +539,8 @@ export class SessionService {
     const now = Date.now()
     this.dispatch({ type: 'open', activate: false, session: {
       id: newId, title: '', createdAt: now, updatedAt: now, messageCount: history.length,
-      mode: options.mode, plan: null, entries, history
+      mode: options.mode, plan: null, entries, history,
+      ...(action === 'branch' ? { branchPoint: entries.length - 1 } : {})
     } }, clientId)
     this.select(clientId, newId)
     if (prompt) return this.command(clientId, { type: 'send', sessionId: newId, input: inputFor(prompt) })
