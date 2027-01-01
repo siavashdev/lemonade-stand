@@ -272,12 +272,6 @@ body {
   border-top: 1px solid var(--border);
 }
 
-.brand-menu-version {
-  padding: 2px 8px 4px;
-  font-size: 11px;
-  opacity: 0.6;
-}
-
 /* Keep the session actions near center, nudged left to give the right-side
    controls more room. */
 .topbar-center {

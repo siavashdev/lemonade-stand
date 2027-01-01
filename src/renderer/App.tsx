@@ -500,7 +500,6 @@ export function App(): JSX.Element {
   const [thinkingPhrase, setThinkingPhrase] = useState('')
   const [thinkingTick, setThinkingTick] = useState(0)
   const theme = useTheme()
-  const [version, setVersion] = useState('')
   // Saved conversations on disk, backing the History panel. The ones open in this
   // window (the store above) are the live truth for those sessions.
   const [sessions, setSessions] = useState<SessionSummary[]>([])
@@ -840,7 +839,6 @@ export function App(): JSX.Element {
     refreshSessions()
     refreshPitchers()
     refreshRecipes()
-    window.api.getAppVersion().then(setVersion).catch(() => setVersion(''))
     window.api
       .getThinkingPhrases()
       .then(setThinkingPhrases)
@@ -1713,9 +1711,6 @@ export function App(): JSX.Element {
                   <button className="brand-menu-item" role="menuitem" onClick={() => window.api.quitApp()}>
                     <XMarkIcon /> Quit Lemonade Stand
                   </button>
-                  <div className="brand-menu-version">
-                    {version ? `Lemonade Stand ${version}` : 'Lemonade Stand'}
-                  </div>
                 </div>
               </div>
             )}

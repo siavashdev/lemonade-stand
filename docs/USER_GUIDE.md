@@ -33,6 +33,7 @@ send messages or steer turns.
 
 After installing or upgrading, a **What's new** page shows the latest features.
 It appears once; reopen it from **Preferences → Data & updates**.
+That page also shows the installed app version.
 
 Open **Help** from the main menu for getting-started tips and shortcuts.
 Open **Preferences** for display settings, updates, and the local data folder.

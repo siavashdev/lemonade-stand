@@ -128,6 +128,7 @@ export function Preferences(props: Props): JSX.Element {
   const [instructions, setInstructions] = useState<Awaited<ReturnType<typeof window.api.getInstructions>>>()
   const [status, setStatus] = useState('')
   const [releaseError, setReleaseError] = useState('')
+  const [appVersion, setAppVersion] = useState<{ value?: string; error?: string }>({})
   const [saving, setSaving] = useState(false)
   useEffect(() => {
     let active = true
@@ -138,6 +139,9 @@ export function Preferences(props: Props): JSX.Element {
         setInstructions(saved)
       })
       .catch((error) => { if (active) setStatus(String(error)) })
+    void window.api.getAppVersion()
+      .then((value) => { if (active) setAppVersion({ value }) })
+      .catch((error) => { if (active) setAppVersion({ error: String(error) }) })
     return () => { active = false }
   }, [])
   async function save(): Promise<void> {
@@ -252,6 +256,10 @@ export function Preferences(props: Props): JSX.Element {
             <>
               <h3 className="pantry-section">Updates</h3>
               <div className="help-card">
+                <div className="help-row">
+                  <span>Installed version</span>
+                  <span role="status">{appVersion.error ? `Could not read version: ${appVersion.error}` : (appVersion.value ?? 'Loading…')}</span>
+                </div>
                 <Switch
                   label="Check for new versions on startup"
                   hint="Asks GitHub only. Sends no chat or project data."
