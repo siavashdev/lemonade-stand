@@ -83,6 +83,7 @@ import {
   ExclamationTriangleIcon,
   FolderOpenIcon,
   LightBulbIcon,
+  MagnifyingGlassIcon,
   MicrophoneIcon,
   PaperClipIcon,
   PauseIcon,
@@ -1655,58 +1656,66 @@ export function App(): JSX.Element {
             )}
             {activePanel === 'menu' && (
               <div className="brand-menu-popover" role="menu">
-                {isLemonade && (
+                <div className="brand-menu-group" role="group" aria-labelledby="menu-conversation">
+                  <span className="brand-menu-label" id="menu-conversation">Conversation</span>
+                  <button className="brand-menu-item" role="menuitem" onClick={openFind}>
+                    <MagnifyingGlassIcon /> Find in conversation
+                  </button>
+                  <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('changes')}>
+                    <DocumentTextIcon /> Changes{changes.length > 0 ? ` (${changes.length})` : ''}
+                  </button>
+                </div>
+                <div className="brand-menu-group" role="group" aria-labelledby="menu-settings">
+                  <span className="brand-menu-label" id="menu-settings">Settings &amp; help</span>
+                  <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('preferences')}>
+                    <Cog6ToothIcon /> Preferences {releaseStatus.update && <span>• {releaseStatus.update}</span>}
+                  </button>
+                  <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('remote')}>
+                    <DevicePhoneMobileIcon /> Phone access
+                  </button>
+                  <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('help')}>
+                    <BookOpenIcon /> Help
+                  </button>
+                </div>
+                <div className="brand-menu-group" role="group" aria-labelledby="menu-diagnostics">
+                  <span className="brand-menu-label" id="menu-diagnostics">Diagnostics</span>
+                  {isLemonade && (
+                    <>
+                      <button
+                        className="brand-menu-item"
+                        onClick={openMonitoring}
+                        role="menuitem"
+                        title="Live resource usage and inference speed"
+                      >
+                        <ChartBarIcon /> Monitoring
+                      </button>
+                      <button
+                        className="brand-menu-item"
+                        onClick={() => setActivePanel('serverlogs')}
+                        role="menuitem"
+                        title="Live output from the Lemonade server"
+                      >
+                        <ServerIcon /> Lemonade Server logs
+                      </button>
+                    </>
+                  )}
                   <button
                     className="brand-menu-item"
-                    onClick={openMonitoring}
+                    onClick={() => setActivePanel('applogs')}
                     role="menuitem"
-                    title="Live resource usage and inference speed"
+                    title="What Lemonade Stand itself has been doing"
                   >
-                    <ChartBarIcon /> Monitoring
+                    <DocumentTextIcon /> Lemonade Stand logs
                   </button>
-                )}
-                <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('remote')}>
-                  <DevicePhoneMobileIcon /> Phone access
-                </button>
-                <div className="brand-menu-divider" />
-                <span className="brand-menu-label">Logs</span>
-                {isLemonade && (
-                  <button
-                    className="brand-menu-item"
-                    onClick={() => setActivePanel('serverlogs')}
-                    role="menuitem"
-                    title="Live output from the Lemonade server"
-                  >
-                    <ServerIcon /> Lemonade Server logs
+                </div>
+                <div className="brand-menu-group" role="group" aria-labelledby="menu-application">
+                  <span className="brand-menu-label" id="menu-application">Application</span>
+                  <button className="brand-menu-item" role="menuitem" onClick={() => window.api.quitApp()}>
+                    <XMarkIcon /> Quit Lemonade Stand
                   </button>
-                )}
-                <button
-                  className="brand-menu-item"
-                  onClick={() => setActivePanel('applogs')}
-                  role="menuitem"
-                  title="What Lemonade Stand itself has been doing"
-                >
-                  <DocumentTextIcon /> Lemonade Stand logs
-                </button>
-                <div className="brand-menu-divider" />
-                <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('help')}>
-                  <BookOpenIcon /> Help
-                </button>
-                <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('preferences')}>
-                  <Cog6ToothIcon /> Preferences {releaseStatus.update && <span>• {releaseStatus.update}</span>}
-                </button>
-                <button className="brand-menu-item" role="menuitem" onClick={openFind}>
-                  Find in conversation
-                </button>
-                <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('changes')}>
-                  <DocumentTextIcon /> Changes{changes.length > 0 ? ` (${changes.length})` : ''}
-                </button>
-                <button className="brand-menu-item" role="menuitem" onClick={() => window.api.quitApp()}>
-                  <XMarkIcon /> Quit Lemonade Stand
-                </button>
-                <div className="brand-menu-divider" />
-                <div className="brand-menu-version">
-                  {version ? `Lemonade Stand ${version}` : 'Lemonade Stand'}
+                  <div className="brand-menu-version">
+                    {version ? `Lemonade Stand ${version}` : 'Lemonade Stand'}
+                  </div>
                 </div>
               </div>
             )}

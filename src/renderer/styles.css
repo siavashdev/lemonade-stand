@@ -266,15 +266,10 @@ body {
   background: var(--bg);
 }
 
-.brand-menu-item.active {
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.brand-menu-divider {
-  height: 1px;
-  margin: 6px 4px;
-  background: var(--border);
+.brand-menu-group + .brand-menu-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
 }
 
 .brand-menu-version {

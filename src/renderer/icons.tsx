@@ -391,6 +391,17 @@ export function Cog6ToothIcon(props: IconProps): JSX.Element {
   )
 }
 
+export function MagnifyingGlassIcon(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <>
+        <circle cx="10.5" cy="10.5" r="6.5" />
+        <path d="m15.1 15.1 4.9 4.9" />
+      </>
+    </Icon>
+  )
+}
+
 export function XMarkIcon(props: IconProps): JSX.Element {
   return (
     <Icon {...props}>
