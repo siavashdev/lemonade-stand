@@ -12,6 +12,7 @@ import {
   initSessions,
   otherSessions,
   reduceSessions,
+  sessionTitle,
   sessionStatus,
   toStoredSession,
   type QueuedInfluence,
@@ -765,8 +766,11 @@ describe('saving', () => {
   it('titles a saved session from its first message when the model has not suggested one', () => {
     const started = reduceSessions(initSessions('a'), send('a', 'x'.repeat(100)))
 
+    expect(sessionTitle(started.byId.a)).toBe('x'.repeat(60))
     expect(toStoredSession(started.byId.a).title).toBe('x'.repeat(60))
-    expect(toStoredSession({ ...started.byId.a, title: 'Chosen' }).title).toBe('Chosen')
+    const titled = { ...started.byId.a, title: 'Chosen' }
+    expect(sessionTitle(titled)).toBe('Chosen')
+    expect(toStoredSession(titled).title).toBe('Chosen')
   })
 
   it('never saves a reasoning block as still streaming', () => {

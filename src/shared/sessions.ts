@@ -229,6 +229,11 @@ function firstUserText(history: ChatMessage[]): string {
     .join(' ')
 }
 
+/** A session's visible title, falling back to the start of its first message. */
+export function sessionTitle(s: Pick<SessionRuntime, 'title' | 'history'>): string {
+  return s.title || (firstUserText(s.history) || 'New conversation').trim().slice(0, 60)
+}
+
 /** The size hint shown in History: the user's and the assistant's messages. The
  * history also holds tool results and pinned system notes that nobody wrote or read. */
 function countMessages(history: ChatMessage[]): number {
@@ -239,7 +244,7 @@ function countMessages(history: ChatMessage[]): number {
 export function toStoredSession(s: SessionRuntime, model?: string): StoredSession {
   return {
     id: s.id,
-    title: s.title || (firstUserText(s.history) || 'New conversation').trim().slice(0, 60),
+    title: sessionTitle(s),
     createdAt: s.createdAt,
     updatedAt: Date.now(),
     messageCount: countMessages(s.history),

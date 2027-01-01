@@ -119,6 +119,7 @@ import {
   otherSessions,
   reduceSessions,
   returnToDraft,
+  sessionTitle,
   sessionStatus,
   type QueuedInfluence,
   type SessionRuntime,
@@ -1565,12 +1566,10 @@ export function App(): JSX.Element {
   const lastEntry = entries[entries.length - 1]
   const reasoningActive = lastEntry?.kind === 'reasoning' && !!lastEntry.streaming
 
-  // What the other sessions are up to, for the History button's badge: work that
-  // is still running, waiting on the user, or finished while they were elsewhere.
+  // Background sessions still running, or finished while this one was open.
   const others = otherSessions(store)
-  const othersCount = others.running + others['needs-input'] + others.unseen
+  const othersCount = others.running + others.unseen
   const othersSummary = [
-    others['needs-input'] > 0 && `${others['needs-input']} waiting for you`,
     others.running > 0 && `${others.running} running`,
     others.unseen > 0 && `${others.unseen} finished`
   ]
@@ -1811,7 +1810,7 @@ export function App(): JSX.Element {
               <ClockIcon /> History
               {othersCount > 0 && (
                 <span
-                  className={`tools-badge ${others['needs-input'] > 0 ? 'attention' : ''}`}
+                  className="tools-badge"
                   aria-label={othersSummary}
                 >
                   {othersCount}
@@ -4193,7 +4192,7 @@ function NeedsYou({ chats, approvals, error, onOpenSession, onClose }: {
         {!chats.length && !approvals.length && <div className="empty">Nothing is waiting for you.</div>}
         {chats.map((chat) => <div className="history-item" key={chat.id}>
           <button className="history-open" onClick={() => onOpenSession(chat.id)}>
-            <span className="history-title">{chat.title || 'Untitled conversation'}</span>
+            <span className="history-title">{sessionTitle(chat)}</span>
             <span className="history-meta">Open chat to respond</span>
           </button>
         </div>)}

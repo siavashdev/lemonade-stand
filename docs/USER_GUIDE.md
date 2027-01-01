@@ -597,9 +597,9 @@ retries, tool calls, its plan or Napkin) shows up in the session you are looking
 - **History** shows what each session is up to: **Running**, **Needs you** (it is waiting
   for a tool approval, a clarifying question, a "keep going?" answer, a plan approval or a
   scheduled-task review) or **New result** (it finished while you were elsewhere). The History button
-  carries a count of the other sessions that are running or need you, and turns red when
-  one is waiting on you. A prompt from a background session waits in that session until
-  you open it.
+  carries a count of other sessions that are running or finished. Chats and Pitchers waiting
+  for your input appear in **Needs you** instead. A prompt from a background session waits
+  in that session until you open it.
 - **Stop** (the square in the chat box) stops only the session on screen. **Stop
   inference** in the *Server online* popover stops everything. Deleting a running session
   from History stops it first.
