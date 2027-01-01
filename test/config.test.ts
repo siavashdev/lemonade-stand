@@ -69,6 +69,11 @@ describe('settings storage', () => {
     expect(readFileSync(base, 'utf8')).toBe('[')
   })
 
+  it('restores saved agent limits on launch, including disabled timeouts', () => {
+    writeSettings(dir, { maxSteps: 42, stallTimeoutSeconds: 0, toolTimeoutSeconds: 31 })
+    expect(loadConfig(dir)).toMatchObject({ maxSteps: 42, stallTimeoutSeconds: 0, toolTimeoutSeconds: 31 })
+  })
+
   it('loads and clears the permission lock without restoring it from a stale backup', () => {
     writeSettings(dir, { permissionModeLock: 'allow-all', contextSize: 8192 })
     expect(loadConfig(dir).permissionModeLock).toBe('allow-all')

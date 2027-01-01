@@ -29,7 +29,7 @@ import type {
   TranscriptEntry
 } from '@shared/types'
 import { DAY_NAMES, describeTrigger as describeTriggerLabel } from '@shared/schedule'
-import { CONTINUABLE_REASONS, CONTINUE_MESSAGE, RUN_PLAN_MESSAGE } from '@shared/end-reasons'
+import { CONTINUABLE_REASONS, CONTINUE_INTERRUPTED_MESSAGE, CONTINUE_MESSAGE, RUN_PLAN_MESSAGE } from '@shared/end-reasons'
 import type { SessionBroadcast, SessionCommand } from '@shared/session-protocol'
 import {
   SERVER_NAMES,
@@ -238,6 +238,7 @@ type Panel =
   | 'help'
   | 'whatsnew'
   | 'developer'
+  | 'changes'
 
 const EXAMPLE_TASKS = [
   { Icon: LightBulbIcon, label: 'Explain a topic', prompt: 'Explain a topic in plain language' },
@@ -415,6 +416,9 @@ export function App(): JSX.Element {
   // dismisses the first , no stacking of windows on top of each other.
   // What's new opens by itself after an install, or an upgrade that changed it.
   const [activePanel, setActivePanel] = useState<Panel | null>(() => (hasUnseenWhatsNew() ? 'whatsnew' : null))
+  const [showSetup, setShowSetup] = useState(() => localStorage.getItem('setupChecklistDismissed') !== 'true')
+  const [undoneChanges, setUndoneChanges] = useState<Set<string>>(() => new Set())
+  const [undoingChanges, setUndoingChanges] = useState<Set<string>>(() => new Set())
   const [textSize, setTextSize] = useState(() => {
     const saved = Number(localStorage.getItem('chatTextSize'))
     return saved === 18 || saved === 20 ? saved : 16
@@ -1241,7 +1245,8 @@ export function App(): JSX.Element {
   // Plan first, where it has to be approved.
   function continueWork(): void {
     const resumes = plan?.status === 'paused' && active.mode !== 'plan'
-    void sendText(CONTINUE_MESSAGE, resumes ? { plan: { ...plan, status: 'running' } } : {})
+    const text = active.endReason === 'interrupted' ? CONTINUE_INTERRUPTED_MESSAGE : CONTINUE_MESSAGE
+    void sendText(text, resumes ? { plan: { ...plan, status: 'running' } } : {})
     // The button goes away with the send; keep the keyboard in the composer.
     inputRef.current?.focus()
   }
@@ -1538,6 +1543,18 @@ export function App(): JSX.Element {
   const findQuery = find?.query.trim().toLowerCase()
   const matches = findQuery ? entries.flatMap((entry, i) => matchesChatMessage(entry, findQuery) ? [i] : []) : []
   const firstUserMessage = entries.findIndex((entry) => entry.kind === 'user')
+  const changes = entries.filter((entry): entry is Extract<Entry, { kind: 'tool' }> =>
+    entry.kind === 'tool' && (entry.ok || !!entry.fileDiff) && !!(entry.filePath || entry.fileDiff || entry.undoToken))
+
+  async function undoChange(token: string): Promise<void> {
+    setUndoingChanges((previous) => new Set(previous).add(token))
+    try {
+      await window.api.undoFileChange(token)
+      setUndoneChanges((previous) => new Set(previous).add(token))
+    } finally {
+      setUndoingChanges((previous) => new Set([...previous].filter((id) => id !== token)))
+    }
+  }
   const matchPosition = matches.length ? (find?.position ?? 0) % matches.length : 0
   const found = matches[matchPosition]
 
@@ -1712,6 +1729,9 @@ export function App(): JSX.Element {
                 <button className="brand-menu-item" role="menuitem" onClick={openFind}>
                   Find in conversation
                 </button>
+                <button className="brand-menu-item" role="menuitem" onClick={() => setActivePanel('changes')}>
+                  <DocumentTextIcon /> Changes{changes.length > 0 ? ` (${changes.length})` : ''}
+                </button>
                 <button className="brand-menu-item" role="menuitem" onClick={() => window.api.quitApp()}>
                   <XMarkIcon /> Quit Lemonade Stand
                 </button>
@@ -1863,6 +1883,29 @@ export function App(): JSX.Element {
         {entries.length === 0 && (
           <div className="empty">
             <h1>What can I do for you?</h1>
+            {showSetup && sessions.length === 0 && (
+              <section className="setup-checklist" aria-label="First-run setup">
+                <h2>Set up your first chat</h2>
+                <ol>
+                  <li><button className="continue-chip" onClick={() => setActivePanel('connection')}>Connect a server</button>
+                    <span>{serverStatus === 'online' ? `${serverName} connected` : 'Start Lemonade or connect a local server'}</span></li>
+                  <li><button className="continue-chip" onClick={() => setActivePanel('models')}>Choose a model</button>
+                    <span>{context?.model || 'Choose an installed chat model'}</span></li>
+                  <li><button className="continue-chip" disabled={!context} onClick={() => setActivePanel('context')}>Review context size</button>
+                    <span>{context ? `${context.contextSize.toLocaleString()} tokens` : 'Set the context after choosing a model'}</span></li>
+                  <li><button className="continue-chip" onClick={() => setActivePanel('pantry')}>Enable starter tools</button>
+                    <span>Use Pantry to stock Filesystem for local files</span></li>
+                  <li><button className="continue-chip" disabled={serverStatus !== 'online' || !context?.model || modelLoading ||
+                      busy || !!input.trim() || !!attachments.length || !!attachedRecipeIds.length}
+                    onClick={() => void sendText('Explain in one sentence what a local AI assistant can help me do.')}>Run a sample</button>
+                    <span>Try a simple introductory prompt</span></li>
+                </ol>
+                <button className="continue-chip" onClick={() => {
+                  localStorage.setItem('setupChecklistDismissed', 'true')
+                  setShowSetup(false)
+                }}>Skip setup</button>
+              </section>
+            )}
             <div className="starter-tasks">
               {EXAMPLE_TASKS.map(({ Icon, label, prompt }) => (
                 <button key={label} className="starter-chip" title={prompt} onClick={() => {
@@ -1881,7 +1924,9 @@ export function App(): JSX.Element {
             messageIndex={i} found={found === i}
             canRegenerate={firstUserMessage >= 0 && firstUserMessage < i}
             branchingDisabled={busy || forking} sendingDisabled={modelLoading}
-            onFork={(action, text) => forkMessage(i, action, text)} />
+            onFork={(action, text) => forkMessage(i, action, text)}
+            onUndo={undoChange} undone={entry.kind === 'tool' && !!entry.undoToken && undoneChanges.has(entry.undoToken)}
+            undoDisabled={entry.kind === 'tool' && !!entry.undoToken && undoingChanges.has(entry.undoToken)} />
         ))}
         {active.saveError && (
           <div className="line warning" role="alert">
@@ -2675,6 +2720,24 @@ export function App(): JSX.Element {
         />
       )}
       {activePanel === 'remote' && <RemoteAccess onClose={closePanel} />}
+      {activePanel === 'changes' && <div className="pantry-overlay" onClick={closePanel}>
+        <aside className="pantry" aria-label="Changes in this chat" onClick={(event) => event.stopPropagation()}>
+          <header className="pantry-head">
+            <div><h2>Changes</h2><p className="pantry-sub">File changes made by tools in this conversation</p></div>
+            <button className="pantry-close" onClick={closePanel} aria-label="Close"><XMarkIcon /></button>
+          </header>
+          <div className="history-list">
+            {!changes.length && <div className="empty">No recorded file changes in this conversation.</div>}
+            {changes.map((entry, i) => <section className="chat-change" key={`${sessionId}:${i}`}>
+              <strong>{entry.filePath ?? entry.label}</strong>
+              {!entry.undoToken && <p>{entry.fileWarning ?? 'Undo is not available for this saved change.'}</p>}
+              <ToolLine entry={entry} onUndo={undoChange}
+                undone={!!entry.undoToken && undoneChanges.has(entry.undoToken)}
+                undoDisabled={!!entry.undoToken && undoingChanges.has(entry.undoToken)} />
+            </section>)}
+          </div>
+        </aside>
+      </div>}
       {activePanel === 'developer' && (
         <DeveloperSettings permissionModeLock={store.permissionModeLock ?? null} onClose={closePanel} />
       )}
@@ -3685,6 +3748,9 @@ function History({
                           <span className="history-status">Backup copy</span>
                         )}
                         {s.pinned && <span className="history-status">Pinned</span>}
+                        {s.interrupted && status === 'idle' && !s.pourStatus && (
+                          <span className="history-status">Interrupted</span>
+                        )}
                         {status !== 'idle' && (
                           <span className={`history-status ${status}`}>{SESSION_STATUS_LABEL[status]}</span>
                         )}
@@ -5371,7 +5437,10 @@ function Line({
   canRegenerate,
   branchingDisabled,
   sendingDisabled,
-  onFork
+  onFork,
+  onUndo,
+  undone,
+  undoDisabled
 }: {
   entry: Entry
   onOpenNapkin?: (napkin: Napkin) => void
@@ -5381,11 +5450,14 @@ function Line({
   branchingDisabled: boolean
   sendingDisabled: boolean
   onFork: (action: 'branch' | 'edit' | 'regenerate', text?: string) => Promise<boolean>
+  onUndo: (token: string) => Promise<void>
+  undone: boolean
+  undoDisabled: boolean
 }): JSX.Element {
   const { copy, status } = useCopyText()
   const [edit, setEdit] = useState<string | null>(null)
   if (entry.kind === 'tool') {
-    return <ToolLine entry={entry} onUndo={(token) => window.api.undoFileChange(token)} />
+    return <ToolLine entry={entry} onUndo={onUndo} undone={undone} undoDisabled={undoDisabled} />
   }
   if (entry.kind === 'napkin') {
     const napkin = entry.napkin

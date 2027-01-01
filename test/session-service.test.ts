@@ -22,7 +22,7 @@ function harness(initialPermissionModeLock?: PermissionMode) {
     },
     clear: () => { stored.clear(); return [] }
   }
-  const running = new Map<string, { emit: (event: AgentEvent) => void; messages: ChatMessage[]; options: TurnOptions; origin: string }>()
+  const running = new Map<string, { emit: (event: AgentEvent) => void; messages: ChatMessage[]; options: TurnOptions; origin: string; checkpoint: (history: ChatMessage[]) => void }>()
   const deps = {
     history,
     model: () => 'test-model',
@@ -31,8 +31,8 @@ function harness(initialPermissionModeLock?: PermissionMode) {
     suggestTitle: vi.fn(async () => 'A title'),
     compact: vi.fn(async (history: ChatMessage[]) => history.length ? [{ role: 'user', content: 'summary' } as ChatMessage] : null),
     breakdown: vi.fn(async () => ({ usedTokens: 1 } as ContextBreakdown)),
-    run: vi.fn(async (id: string, messages: ChatMessage[], options: TurnOptions, emit: (event: AgentEvent) => void, origin: string) => {
-      running.set(id, { emit, messages, options, origin })
+    run: vi.fn(async (id: string, messages: ChatMessage[], options: TurnOptions, emit: (event: AgentEvent) => void, origin: string, checkpoint: (history: ChatMessage[]) => void) => {
+      running.set(id, { emit, messages, options, origin, checkpoint })
     }),
     influence: vi.fn(() => true),
     cancel: vi.fn(() => true),
@@ -51,6 +51,35 @@ const send = (service: SessionService, client = 'desktop', sessionId = 'a') =>
   service.command(client, { type: 'send', sessionId, input: { text: 'hello', recipeIds: ['r'] } })
 
 describe('main-process session service', () => {
+  it('restores the last tool checkpoint after restart and clears the interruption after a successful turn', async () => {
+    const { service, deps, stored, running } = harness()
+    await send(service)
+    running.get('a')!.emit({ type: 'done', reason: 'final' })
+    await service.command('desktop', { type: 'send', sessionId: 'a', input: { text: 'second turn' } })
+    const current = running.get('a')!
+    expect(stored.get('a')).toMatchObject({ interrupted: true, history: current.messages })
+    current.emit({ type: 'tool_result', server: 'fs', tool: 'write_file', ok: true, preview: 'written',
+      fileChange: { path: '/work/note.txt', diff: '+note', undoToken: 'transient' } })
+    const checkpoint: ChatMessage[] = [...current.messages,
+      { role: 'assistant', content: '', tool_calls: [{ id: 'written' }] },
+      { role: 'tool', tool_call_id: 'written', content: 'written' }]
+    current.checkpoint(checkpoint)
+    await service.command('desktop', { type: 'rename', sessionId: 'a', title: 'Work' })
+    expect(stored.get('a')?.history).toEqual(checkpoint)
+    expect(stored.get('a')?.entries.at(-1)).toMatchObject({ filePath: '/work/note.txt', fileDiff: '+note' })
+    expect(stored.get('a')?.entries.at(-1)).not.toHaveProperty('undoToken')
+
+    const restarted = new SessionService(deps)
+    restarted.connect('desktop', 'blank')
+    await restarted.command('desktop', { type: 'open', sessionId: 'a' })
+    const reopened = restarted.snapshot('desktop').sessions.find((session) => session.id === 'a')
+    expect(reopened).toMatchObject({ busy: false, endReason: 'interrupted', history: checkpoint })
+    expect(reopened?.entries.at(-1)).toMatchObject({ kind: 'warning', text: expect.stringContaining('in-flight tool') })
+    await send(restarted)
+    running.get('a')!.emit({ type: 'done', reason: 'final' })
+    expect(stored.get('a')).not.toHaveProperty('interrupted')
+  })
+
   it('branches and replays messages without changing the original or inheriting its grants', async () => {
     const { service, stored, running } = harness()
     await service.command('desktop', { type: 'patch', sessionId: 'a', patch: { permissionMode: 'allow-all' } })

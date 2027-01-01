@@ -3,6 +3,7 @@ import type { DoneReason } from './types'
 /** The reason, as a phrase that fits "the previous turn ended early (...)". */
 export const REASON_TEXT: Record<DoneReason, string> = {
   final: 'finished',
+  interrupted: 'the app closed before the turn finished',
   aborted: 'the user stopped it',
   error: 'an error occurred',
   step_limit: 'the step limit was reached',
@@ -18,6 +19,7 @@ export const REASON_TEXT: Record<DoneReason, string> = {
 /** Early ends after which the composer offers a one-click "Continue". A Stop or an
  * error is the user's or the server's doing and is handled elsewhere. */
 export const CONTINUABLE_REASONS: readonly DoneReason[] = [
+  'interrupted',
   'step_limit',
   'failure_streak',
   'repeat_guard',
@@ -29,6 +31,7 @@ export const CONTINUABLE_REASONS: readonly DoneReason[] = [
 
 /** The message the Continue button sends. */
 export const CONTINUE_MESSAGE = 'Continue where you left off.'
+export const CONTINUE_INTERRUPTED_MESSAGE = 'Continue from the saved checkpoint. Verify the current state before retrying any action that may have already made a change.'
 
 /** The message sent when the user runs a plan from the plan bar. */
 export const RUN_PLAN_MESSAGE = 'Go ahead with the plan.'
@@ -37,6 +40,8 @@ export const RUN_PLAN_MESSAGE = 'Go ahead with the plan.'
  * needs no notice (a normal finish, a Stop, or an error that is already shown). */
 export function endNotice(reason: DoneReason | undefined, stepLimit?: number): string | null {
   switch (reason) {
+    case 'interrupted':
+      return 'The app closed before this turn finished. Review the saved changes before continuing; an in-flight tool may have completed.'
     case 'step_limit':
       return stepLimit
         ? `Stopped at the step limit (${stepLimit} steps). Send "Continue" to keep going.`

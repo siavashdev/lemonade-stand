@@ -44,11 +44,11 @@ export function ReplyContent({ entry, actions }: { entry: Extract<TranscriptEntr
   </>
 }
 
-export function ToolLine({ entry, onUndo, undoDisabled = false }: { entry: Extract<TranscriptEntry, { kind: 'tool' }>; onUndo?: (token: string) => Promise<void>; undoDisabled?: boolean }): JSX.Element {
+export function ToolLine({ entry, onUndo, undoDisabled = false, undone = false }: { entry: Extract<TranscriptEntry, { kind: 'tool' }>; onUndo?: (token: string) => Promise<void>; undoDisabled?: boolean; undone?: boolean }): JSX.Element {
   const [undoing, setUndoing] = useState(false)
   const [undoStatus, setUndoStatus] = useState('')
   async function undo(): Promise<void> {
-    if (!entry.undoToken || !onUndo || undoing) return
+    if (!entry.undoToken || !onUndo || undoing || undone) return
     setUndoing(true)
     setUndoStatus('')
     try { await onUndo(entry.undoToken); setUndoStatus('Undone') }
@@ -66,8 +66,8 @@ export function ToolLine({ entry, onUndo, undoDisabled = false }: { entry: Extra
     {entry.ok !== undefined && <div>Output<pre className="file-diff">{entry.detail || '(empty)'}</pre></div>}
     {entry.fileDiff && <details className="tool-file-diff"><summary>View file diff</summary><pre className="file-diff">{entry.fileDiff}</pre></details>}
     {entry.undoToken && onUndo && <div className="tool-undo">
-      <button type="button" disabled={undoDisabled || undoing || undoStatus === 'Undone'} onClick={() => void undo()}>
-        {undoing ? 'Undoing…' : undoStatus === 'Undone' ? 'Undone' : 'Undo'}
+      <button type="button" disabled={undoDisabled || undoing || undone || undoStatus === 'Undone'} onClick={() => void undo()}>
+        {undoing ? 'Undoing…' : undone || undoStatus === 'Undone' ? 'Undone' : 'Undo'}
       </button>
       {undoStatus && undoStatus !== 'Undone' && <span role="alert">{undoStatus}</span>}
     </div>}

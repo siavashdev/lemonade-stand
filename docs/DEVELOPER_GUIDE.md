@@ -105,6 +105,13 @@ In `App`, anything client-local that runs after an `await` (such as transcriptio
 capture the session id before awaiting and pass it back. The service owns shared state,
 so a prompt answer or saved chat cannot race a renderer's stale copy.
 
+Interactive turns save an interrupted checkpoint at start and after each completed
+tool call. The agent supplies valid model history for each checkpoint (unanswered
+calls in a batch get interruption results); the service saves the matching transcript
+without replacing the running turn's live history. A normal finish replaces the
+checkpoint. Reopening an interrupted chat never runs tools until the user sends or
+continues it.
+
 - **Main process.** [`TurnRegistry`](../src/main/agent/turns.ts) maps session id to the
   turn's `AbortController` and `InfluenceChannel`. The
   [`SessionService`](../src/main/sessions/service.ts) starts turns, builds messages and

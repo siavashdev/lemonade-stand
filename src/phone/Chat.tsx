@@ -3,7 +3,7 @@ import type { JSX } from 'react'
 import type { AgentMode, MessageAttachment, Napkin, Recipe, SessionSummary } from '@shared/types'
 import type { DownloadAction, ModelAction, RemoteModels, RemotePitchers, RemoteStatus } from '@shared/remote'
 import type { SessionBroadcast, SessionCommand, SessionSnapshot } from '@shared/session-protocol'
-import { CONTINUABLE_REASONS, CONTINUE_MESSAGE } from '@shared/end-reasons'
+import { CONTINUABLE_REASONS, CONTINUE_INTERRUPTED_MESSAGE, CONTINUE_MESSAGE } from '@shared/end-reasons'
 import { actionForClient, initSessions, needsInput, reduceSessions, returnToDraft, sessionStatus, type Draft, type QueuedInfluence, type SessionRuntime } from '@shared/sessions'
 import { followsOutput } from '../renderer/follow-output'
 import {
@@ -446,7 +446,8 @@ export function Chat(): JSX.Element {
         {active.busy && <p className="phone-working"><MonogramIcon className="thinking-mark" />Working{active.turnStartedAt ? ` · ${Math.max(0, Math.floor((Date.now() - active.turnStartedAt) / 1000))}s` : ''}</p>}
       </div>
       <Prompts active={active} locked={locked} send={send} />
-      {canContinue && <button type="button" className="continue-chip phone-continue" disabled={locked || desktopOnly} onClick={() => sendText(CONTINUE_MESSAGE)}>Continue</button>}
+      {canContinue && <button type="button" className="continue-chip phone-continue" disabled={locked || desktopOnly}
+        onClick={() => sendText(active.endReason === 'interrupted' ? CONTINUE_INTERRUPTED_MESSAGE : CONTINUE_MESSAGE)}>Continue</button>}
       {active.queued.length > 0 && <ul className="phone-queued">{active.queued.map((q) => <li key={q.id}><small>Queued</small><span>{q.text || 'Attachment'}</span></li>)}</ul>}
 
       {/* One row, so a short screen keeps room for the conversation. */}

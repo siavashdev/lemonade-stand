@@ -1614,6 +1614,46 @@ body {
   gap: 8px;
 }
 
+.setup-checklist {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  max-width: 100%;
+  padding: 14px;
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  text-align: left;
+}
+
+.setup-checklist h2,
+.setup-checklist ol {
+  margin: 0;
+}
+
+.setup-checklist li {
+  margin-block: 5px;
+}
+
+.setup-checklist li span {
+  margin-inline-start: 6px;
+  color: var(--muted);
+}
+
+.chat-change {
+  padding: 10px;
+  border-bottom: 1px solid var(--hair);
+  overflow-wrap: anywhere;
+}
+
+.advanced-limit {
+  width: 9em;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+}
+
 .starter-chip {
   display: inline-flex;
   align-items: center;

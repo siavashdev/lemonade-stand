@@ -18,6 +18,8 @@ const api: RendererApi = {
   connectSessions: (initialId) => ipcRenderer.invoke('sessions:connect', initialId),
   sessionCommand: (command) => ipcRenderer.invoke('sessions:command', command),
   setPermissionModeLock: (mode) => ipcRenderer.invoke('developer:set-permission-mode-lock', mode),
+  getAgentLimits: () => ipcRenderer.invoke('settings:get-agent-limits'),
+  setAgentLimits: (limits) => ipcRenderer.invoke('settings:set-agent-limits', limits),
   onSessionBroadcast(handler) {
     const listener = (_event: unknown, update: Parameters<typeof handler>[0]): void => handler(update)
     ipcRenderer.on('sessions:update', listener)

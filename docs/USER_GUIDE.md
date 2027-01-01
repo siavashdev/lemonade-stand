@@ -44,6 +44,10 @@ returns to the empty composer. Editing a recalled message exits history
 navigation. If your desktop reserves a shortcut, use the **New Session** or
 **History** button instead.
 
+The first-run checklist links to the server connection, Models, context size
+and Pantry, and offers a sample prompt. **Skip setup** hides it without changing
+your settings.
+
 Send `/compact` to compact the chat or `/model` to open Models. Finished replies
 offer copy buttons and the final reply of a turn shows its timing and tool-use
 summary.
@@ -57,6 +61,9 @@ current model and normal approval settings; it does not undo past changes.
 **History** searches saved titles and message text. Use **Rename**, **Pin** or
 **Export** on a conversation; pinned chats stay at the top, and export saves a
 local JSON copy. Use **Ctrl/Command+F** to find matching messages in the open chat.
+If the app closes unexpectedly, History marks the saved turn **Interrupted**.
+Review the tool results and current files before clicking **Continue**: a tool
+that was in progress may have made changes before the app could save its result.
 
 Set global instructions and instructions for the chosen Filesystem root in the
 same panel. The agent also reads a root `AGENTS.md` (up to 8 KB); only enable
@@ -75,6 +82,13 @@ Existing files can be undone from the transcript only while
 their contents still match the agent's change. If a server cannot safely restore a
 change (for example, it has no `delete_file` tool for a new file), the card or
 result says so.
+Open **Changes** from the main menu to review the active chat's recorded file
+changes together. Diffs remain available after reopening; undo is only available
+until the app or tool connection is reset.
+
+In **Help & preferences → Advanced**, change the per-turn step limit, model
+stall timeout, and tool timeout. Saved values apply to new turns; set a timeout
+to `0` to disable it.
 
 While the agent is working the chat box stays open, so you can change its
 direction mid-task. Type a message and press **Enter** to **influence** it: the agent

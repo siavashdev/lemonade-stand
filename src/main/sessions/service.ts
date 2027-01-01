@@ -58,7 +58,7 @@ export interface SessionDependencies {
   suggestTitle(history: ChatMessage[]): Promise<string>
   compact(history: ChatMessage[]): Promise<ChatMessage[] | null>
   breakdown(history: ChatMessage[]): Promise<ContextBreakdown>
-  run(sessionId: string, messages: ChatMessage[], options: TurnOptions, emit: (event: AgentEvent) => void, origin: string): Promise<void>
+  run(sessionId: string, messages: ChatMessage[], options: TurnOptions, emit: (event: AgentEvent) => void, origin: string, checkpoint: (history: ChatMessage[]) => void): Promise<void>
   influence(sessionId: string, id: string, content: ChatMessage['content'], mode: InfluenceMode): boolean
   cancel(sessionId: string): boolean
   permission(sessionId: string, mode: TurnOptions['permissionMode']): void
@@ -201,6 +201,7 @@ export class SessionService {
     this.dispatch({ type: 'event', sessionId, event, ...(event.type === 'done' ? { restoreQueued: false } : {}) },
       origin, event.type === 'audio' ? origin : undefined)
     if (event.type === 'done') {
+      this.checkpoints.delete(sessionId)
       this.persist(sessionId)
       this.title(sessionId)
       void this.breakdown(sessionId)
@@ -219,10 +220,18 @@ export class SessionService {
     return this.state?.byId[id]
   }
 
+  private readonly checkpoints = new Map<string, ChatMessage[]>()
+
+  private checkpoint(id: string, history: ChatMessage[]): void {
+    if (!this.runtime(id)?.busy) return
+    this.checkpoints.set(id, history)
+    this.persist(id, true)
+  }
+
   conversation(id: string): StoredSession | null {
     if (!validId(id)) throw new Error('Invalid session id')
     const live = this.runtime(id)
-    return live ? toStoredSession(live, this.deps.model()) : this.deps.history.read(id)
+    return live ? this.stored(live) : this.deps.history.read(id)
   }
 
   async command(clientId: string, command: SessionCommand, source: 'desktop' | 'phone' = 'desktop'): Promise<SessionCommandResult> {
@@ -282,9 +291,10 @@ export class SessionService {
           type: 'turn_started', sessionId: s.id, message: turn.message, entry: turn.entry,
           options: turn.options, clearDraft: false, startedAt: Date.now()
         }, clientId)
-        if (!this.saved.has(s.id)) this.persist(s.id)
+        this.persist(s.id)
         try {
-          void this.deps.run(s.id, history, turn.options, (event) => this.event(s.id, event, clientId), clientId)
+          void this.deps.run(s.id, history, turn.options, (event) => this.event(s.id, event, clientId), clientId,
+            (checkpoint) => this.checkpoint(s.id, checkpoint))
             .catch((error) => this.failed(s.id, error))
         } catch (error) {
           this.failed(s.id, error)
@@ -413,6 +423,7 @@ export class SessionService {
         if (!validId(command.fallbackId)) return { ok: false, message: 'Invalid fallback session id.' }
         const history = this.deps.history.delete(command.sessionId)
         this.saved.delete(command.sessionId)
+        this.checkpoints.delete(command.sessionId)
         this.titles.delete(command.sessionId)
         this.finished.delete(command.sessionId)
         const viewers = [...this.clients.values()].filter((c) => c.activeId === command.sessionId)
@@ -452,6 +463,7 @@ export class SessionService {
         for (const s of Object.values(this.state.byId)) if (s.busy) this.deps.cancel(s.id)
         const history = this.deps.history.clear()
         this.saved.clear()
+        this.checkpoints.clear()
         this.titles.clear()
         this.finished.clear()
         this.dispatch({ type: 'reset', sessionId: command.sessionId }, clientId)
@@ -589,11 +601,16 @@ export class SessionService {
     }
   }
 
+  private stored(s: SessionRuntime): StoredSession {
+    const checkpoint = s.busy ? this.checkpoints.get(s.id) : undefined
+    return toStoredSession(checkpoint ? { ...s, history: checkpoint } : s, this.deps.model())
+  }
+
   private persist(sessionId: string, force = false): void {
     const s = this.runtime(sessionId)
     if (!s || !s.history.length || (!force && this.saved.get(s.id) === s.revision)) return
     try {
-      const history = this.deps.history.write(toStoredSession(s, this.deps.model()))
+      const history = this.deps.history.write(this.stored(s))
       this.saved.set(s.id, s.revision)
       if (s.saveError) this.dispatch({ type: 'save_error', sessionId: s.id })
       this.broadcast({ history })

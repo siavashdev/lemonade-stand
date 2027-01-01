@@ -84,8 +84,7 @@ export interface SessionRuntime {
   turnEntryStart: number
   /** Messages the running turn has produced so far; added to `history` when it ends. */
   collected: ChatMessage[]
-  /** Why the last turn ended, or null while one is running (or before the first).
-   * Not saved: a conversation reopened from disk offers no one-click Continue. */
+  /** Why the last turn ended, or null while one is running (or before the first). */
   endReason: DoneReason | null
   /** How far the agent goes on its own in this chat. */
   mode: AgentMode
@@ -155,12 +154,17 @@ export function createRuntime(id: string, createdAt: number = Date.now()): Sessi
 
 /** Bring a saved conversation back as an idle, up-to-date session. */
 export function runtimeFromStored(session: StoredSession): SessionRuntime {
+  const entries = settleReasoning(session.entries ?? [])
+  const notice = session.interrupted ? endNotice('interrupted') : null
   return {
     ...createRuntime(session.id, session.createdAt),
     title: session.title,
     pinned: session.pinned,
     pourStatus: session.pourStatus,
-    entries: settleReasoning(session.entries ?? []),
+    entries: notice && !entries.some((entry) => entry.kind === 'warning' && entry.text === notice)
+      ? [...entries, { kind: 'warning', text: notice }]
+      : entries,
+    endReason: session.interrupted ? 'interrupted' : null,
     history: session.history ?? [],
     mode: normalizeAgentMode(session.mode),
     plan: storedPlan(session)
@@ -233,6 +237,7 @@ export function toStoredSession(s: SessionRuntime, model?: string): StoredSessio
     createdAt: s.createdAt,
     updatedAt: Date.now(),
     messageCount: countMessages(s.history),
+    ...(s.busy || s.endReason === 'interrupted' ? { interrupted: true } : {}),
     ...(s.pinned ? { pinned: true } : {}),
     ...(s.pourStatus ? { pourStatus: s.pourStatus } : {}),
     model,
@@ -356,7 +361,8 @@ export function recordToolEvent(
     ok: event.ok,
     durationMs: event.durationMs,
     ...(event.fileChange?.undoToken ? { undoToken: event.fileChange.undoToken } : {}),
-    ...(event.fileChange?.diff ? { fileDiff: event.fileChange.diff } : {})
+    ...(event.fileChange?.diff ? { fileDiff: event.fileChange.diff } : {}),
+    ...(event.fileChange ? { filePath: event.fileChange.path, fileWarning: event.fileChange.warning } : {})
   }
   return match < 0 ? [...entries, result] : entries.map((entry, i) => i === match ? result : entry)
 }

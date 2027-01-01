@@ -172,8 +172,8 @@ export function loadConfig(cwd: string = process.cwd()): AppConfig {
       Number(process.env.AGENT_COMPACT_THRESHOLD ?? '0.85'),
       0.85
     ),
-    stallTimeoutSeconds: nonNegative(envNumber('AGENT_STALL_TIMEOUT_SECONDS'), 180),
-    toolTimeoutSeconds: nonNegative(envNumber('AGENT_TOOL_TIMEOUT_SECONDS'), 120),
+    stallTimeoutSeconds: nonNegative(saved.stallTimeoutSeconds ?? envNumber('AGENT_STALL_TIMEOUT_SECONDS'), 180),
+    toolTimeoutSeconds: nonNegative(saved.toolTimeoutSeconds ?? envNumber('AGENT_TOOL_TIMEOUT_SECONDS'), 120),
     // Unset, blank or invalid sizes the cap from the context window; 0 turns it off.
     toolResultMaxChars:
       toolResultMaxChars !== undefined && toolResultMaxChars >= 0 ? toolResultMaxChars : undefined,
@@ -239,6 +239,8 @@ export interface AppSettings {
   /** Max tool-calling iterations per user turn before the loop stops. Lets a
    * packaged user tune the safety rail from settings.json without env vars. */
   maxSteps?: number
+  stallTimeoutSeconds?: number
+  toolTimeoutSeconds?: number
   /** Hard cap on reply length (max_completion_tokens) the user last picked in
    * the UI. Bounds runaway reasoning/output; 0 disables the cap. Restored on
    * the next launch so the choice survives restarts. */

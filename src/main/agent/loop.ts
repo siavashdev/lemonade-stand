@@ -769,12 +769,13 @@ function extractInlineImages(text: string): {
   return { cleaned, napkins }
 }
 
-/** What a host that runs the agent unattended can ask to be told about one run. */
+/** Notifications for the host of a run. */
 export interface RunHooks {
   /** A model call started (true) or ended (false, however it ended). While one is in
    * flight the run is working even though it emits nothing: its text and its tool
    * calls are still being written. */
   onModelCall?: (inFlight: boolean) => void
+  onCheckpoint?: (history: ChatMessage[]) => void
 }
 
 // Asks the user to approve the saved plan. Resolves with the mode to carry it out
@@ -825,6 +826,10 @@ export class Agent {
     private compactThreshold = 0.85,
     private options: AgentOptions = {}
   ) {}
+
+  setMaxSteps(steps: number): void {
+    this.maxSteps = steps
+  }
 
   /** Pause (ms) before each retry of a transiently failed model call. */
   retryBackoffMs: number[] = [500, 1500]
@@ -985,7 +990,8 @@ export class Agent {
       // are free so planning doesn't eat the work budget. `limit` starts at
       // maxSteps and is extended each time the user opts to keep going.
       let step = 0
-      let limit = this.maxSteps
+      const maxSteps = this.maxSteps
+      let limit = maxSteps
       let planOnlyStreak = 0
       // Whether the model has produced a plan this turn, and whether we've
       // already forced one , so the Option-B nudge fires at most once.
@@ -1400,6 +1406,7 @@ export class Agent {
             turn,
             signal
           )
+          if (hooks?.onCheckpoint) hooks.onCheckpoint(this.syncMessages(messages, turn, 'interrupted'))
           if (call.type === 'function') {
             if (call.function.name === PLAN_TOOL) hasPlanned = true
             if (
@@ -1465,7 +1472,7 @@ export class Agent {
             messages.push({ role: 'user', content: notes.stepBudgetNote() })
             continue
           }
-          limit += this.maxSteps
+          limit += maxSteps
         }
       }
     } catch (err) {

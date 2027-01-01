@@ -384,6 +384,8 @@ export type TranscriptEntry =
       ok?: boolean
       undoToken?: string
       fileDiff?: string
+      filePath?: string
+      fileWarning?: string
     }
   | { kind: 'plan'; steps: PlanStep[] }
   | { kind: 'napkin'; napkin: Napkin }
@@ -402,6 +404,8 @@ export interface SessionSummary {
   messageCount: number
   storageStatus?: 'recovered' | 'unreadable'
   pinned?: boolean
+  /** The last saved turn had started but had not finished. */
+  interrupted?: boolean
   /** Set on a conversation saved by a Pitcher run: how the pour ended. */
   pourStatus?: 'ok' | 'error' | 'stopped'
 }
@@ -630,7 +634,14 @@ export type AgentEvent =
 
 /** Why a turn ended. `final` is the model finishing its own answer; every other
  * value is an early end the user should be told about. */
+export interface AgentLimits {
+  maxSteps: number
+  stallTimeoutSeconds: number
+  toolTimeoutSeconds: number
+}
+
 export type DoneReason =
+  | 'interrupted'
   | 'final'
   | 'aborted'
   | 'error'
@@ -744,6 +755,8 @@ export interface RendererApi {
   connectSessions(initialId: string): Promise<SessionSnapshot>
   sessionCommand(command: SessionCommand): Promise<SessionCommandResult>
   setPermissionModeLock(mode: PermissionMode | null): Promise<void>
+  getAgentLimits(): Promise<AgentLimits>
+  setAgentLimits(limits: AgentLimits): Promise<void>
   onSessionBroadcast(handler: (update: SessionBroadcast) => void): () => void
   getRemoteState(): Promise<RemoteState>
   remoteCommand(command: RemoteCommand): Promise<RemoteState>

@@ -196,7 +196,7 @@ export function harness(options: HarnessOptions) {
   const influence = new InfluenceChannel()
   const approve: ApproveFn = options.approve ?? (async () => true)
 
-  const run = (): Promise<void> =>
+  const run = (onCheckpoint?: (messages: ChatMessage[]) => void): Promise<void> =>
     agent.run(
       history,
       (e) => events.push(e),
@@ -206,7 +206,7 @@ export function harness(options: HarnessOptions) {
       options.askNapkin,
       options.proposePitcher,
       options.withInfluence ? influence : undefined,
-      undefined,
+      { onCheckpoint },
       options.session
     )
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
 import { XMarkIcon } from './icons'
+import type { AgentLimits } from '@shared/types'
 
 interface Props {
   onClose: () => void
@@ -19,6 +20,7 @@ interface Props {
 const TABS = [
   ['start', 'Start'],
   ['preferences', 'Preferences'],
+  ['advanced', 'Advanced'],
   ['instructions', 'Instructions'],
   ['data', 'Data & updates']
 ] as const
@@ -41,6 +43,67 @@ const SHORTCUTS: [string, string[]][] = [
   ['Free up context', ['/compact']],
   ['Open Models', ['/model']]
 ]
+
+const LIMIT_FIELDS: { key: keyof AgentLimits; label: string; min: number }[] = [
+  { key: 'maxSteps', label: 'Step limit per turn', min: 1 },
+  { key: 'stallTimeoutSeconds', label: 'Model stall timeout (seconds)', min: 0 },
+  { key: 'toolTimeoutSeconds', label: 'Tool timeout (seconds)', min: 0 }
+]
+
+function AdvancedSettings(): JSX.Element {
+  const [values, setValues] = useState<Record<keyof AgentLimits, string> | null>(null)
+  const [status, setStatus] = useState('')
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    let current = true
+    void window.api.getAgentLimits().then((limits) => {
+      if (current) setValues({
+        maxSteps: String(limits.maxSteps),
+        stallTimeoutSeconds: String(limits.stallTimeoutSeconds),
+        toolTimeoutSeconds: String(limits.toolTimeoutSeconds)
+      })
+    }).catch((err) => { if (current) setError(String(err)) })
+    return () => { current = false }
+  }, [])
+  async function save(): Promise<void> {
+    if (!values) return
+    setError('')
+    setStatus('')
+    setSaving(true)
+    try {
+      await window.api.setAgentLimits({
+        maxSteps: Number(values.maxSteps),
+        stallTimeoutSeconds: Number(values.stallTimeoutSeconds),
+        toolTimeoutSeconds: Number(values.toolTimeoutSeconds)
+      })
+      setStatus('Limits saved.')
+    } catch (err) {
+      setError(String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return <>
+    <h3 className="pantry-section">Agent limits</h3>
+    <p>Changes apply to new turns. A timeout of 0 disables that timeout.</p>
+    {values && <form className="help-card" onSubmit={(event) => { event.preventDefault(); void save() }}>
+      {LIMIT_FIELDS.map(({ key, label, min }) => <label key={key} className="help-row">
+        <span>{label}</span>
+        <input className="advanced-limit" type="number" min={min} max={min === 0 ? 2147483 : undefined}
+          step={1} required value={values[key]} disabled={saving}
+          onChange={(event) => {
+            setValues({ ...values, [key]: event.target.value })
+            setStatus('')
+          }} />
+      </label>)}
+      <div className="help-row"><button className="help-btn" disabled={saving}>Save limits</button></div>
+    </form>}
+    {!values && !error && <p role="status">Loading limits…</p>}
+    {status && <p role="status">{status}</p>}
+    {error && <p role="alert">{error}</p>}
+  </>
+}
 
 function Switch(props: {
   label: string
@@ -117,6 +180,7 @@ export function LocalHelp(props: Props): JSX.Element {
           ))}
         </div>
         <div className="help-body" role="tabpanel">
+          {tab === 'advanced' && <AdvancedSettings />}
           {tab === 'start' && (
             <>
               <h3 className="pantry-section">Getting started</h3>

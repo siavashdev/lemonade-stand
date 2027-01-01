@@ -92,6 +92,7 @@ import { normalizeInfluenceMode } from './agent/influence'
 import { endNotice } from '@shared/end-reasons'
 import { normalizeAgentMode, normalizeSavedPlan } from '@shared/plan-pin'
 import type { SessionCommand } from '@shared/session-protocol'
+import type { AgentLimits } from '@shared/types'
 import { recordToolEvent } from '@shared/sessions'
 import { SessionService } from './sessions/service'
 import { RemoteController } from './remote/controller'
@@ -350,6 +351,27 @@ ipcMain.handle('developer:set-permission-mode-lock', (event, mode: unknown) => {
   if (event.sender !== mainWindow?.webContents) throw new Error('Developer Settings are only available in the main window.')
   if (mode !== null && !isPermissionMode(mode)) throw new Error('Invalid permission mode lock.')
   sessionService.setPermissionModeLock(mode, (permissionModeLock) => writeSettings(appPath, { permissionModeLock }))
+})
+ipcMain.handle('settings:get-agent-limits', (event): AgentLimits => {
+  if (event.sender !== mainWindow?.webContents) throw new Error('Settings are only available in the main window.')
+  const { maxSteps, stallTimeoutSeconds, toolTimeoutSeconds } = config
+  return { maxSteps, stallTimeoutSeconds, toolTimeoutSeconds }
+})
+ipcMain.handle('settings:set-agent-limits', (event, limits: AgentLimits) => {
+  if (event.sender !== mainWindow?.webContents) throw new Error('Settings are only available in the main window.')
+  if (modelInUse()) throw new Error('Wait for running chats and Pitchers to finish before changing limits.')
+  const { maxSteps, stallTimeoutSeconds, toolTimeoutSeconds } = limits ?? {}
+  if (![maxSteps, stallTimeoutSeconds, toolTimeoutSeconds].every((value) => Number.isSafeInteger(value)) ||
+      maxSteps < 1 || stallTimeoutSeconds < 0 || stallTimeoutSeconds > 2147483 ||
+      toolTimeoutSeconds < 0 || toolTimeoutSeconds > 2147483) {
+    throw new Error('Enter a positive whole-number step limit and timeouts between 0 and 2147483 seconds.')
+  }
+  const settings = { maxSteps, stallTimeoutSeconds, toolTimeoutSeconds }
+  writeSettings(appPath, settings)
+  Object.assign(config, settings)
+  agent.setMaxSteps(maxSteps)
+  lemonade.setStallTimeoutSeconds(stallTimeoutSeconds)
+  mcp.toolTimeoutMs = toolTimeoutSeconds * 1000
 })
 
 // The main window, captured in createWindow(). Headless Pitcher pours use it to
@@ -1581,7 +1603,7 @@ function sessionTag(sessionId: string): string {
 
 async function runInteractiveTurn(
   sessionId: string, messages: ChatMessage[], options: TurnOptions | undefined,
-  send: (event: AgentEvent) => void, _origin: string
+  send: (event: AgentEvent) => void, _origin: string, checkpoint: (history: ChatMessage[]) => void
 ): Promise<void> {
   if (typeof sessionId !== 'string' || !sessionId) {
     throw new Error('A turn needs the id of the session it belongs to')
@@ -1742,7 +1764,7 @@ async function runInteractiveTurn(
       askNapkin,
       proposePitcher,
       turn.influence,
-      undefined,
+      { onCheckpoint: checkpoint },
       {
         mode: normalizeAgentMode(options?.mode),
         plan: options ? normalizeSavedPlan(options.plan) : undefined,

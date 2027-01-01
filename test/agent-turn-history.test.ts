@@ -2,9 +2,26 @@ import { describe, expect, it, vi } from 'vitest'
 import { BASE_PROMPT_PREFIX } from '../src/main/agent/prompt'
 import { renderPlanPin } from '../src/shared/plan-pin'
 import type { ChatMessage } from '../src/shared/types'
-import { READ, call, harness, plan, say } from './helpers/scripted-agent'
+import { READ, call, calls, harness, plan, say } from './helpers/scripted-agent'
 
 describe('the history a turn leaves behind', () => {
+  it('checkpoints each completed result before the next model request', async () => {
+    const checkpoints: ChatMessage[][] = []
+    const h = harness({
+      tools: [READ],
+      readOnly: ['srv__read'],
+      callTool: async (_name, args) => ({ text: `read ${args.path}`, images: [] }),
+      steps: [calls({ name: 'srv__read', args: { path: 'a' } }, { name: 'srv__read', args: { path: 'b' } }), say('Done.')]
+    })
+    await h.run((history) => checkpoints.push(history))
+    const results = checkpoints.map((history) => history.filter((message) => message.role === 'tool').map((message) => message.content))
+    expect(results).toEqual([
+      ['read a', expect.stringContaining('interrupted before this tool call returned')],
+      ['read a', 'read b']
+    ])
+    expect(h.synced().at(-1)).toEqual({ role: 'assistant', content: 'Done.' })
+  })
+
   it('keeps every tool call and result, and not the app prompt', async () => {
     const h = harness({
       systemPrompt: 'BASE PROMPT',
