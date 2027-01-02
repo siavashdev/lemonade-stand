@@ -152,7 +152,7 @@ The app remembers the chat model you pick for each kind of server.
 
 You don't need Lemonade Server for this. Ollama runs the model; Lemonade Stand
 connects to it and provides the chat and tools. Use a build of Lemonade Stand
-that has **Server type** in the connection menu (v2.0 or later).
+that has **Server type** in the connection menu (v1.3 or later).
 
 1. **Install and start Ollama.** Get it from [ollama.com/download](https://ollama.com/download).
    If Ollama is already running, open its settings and set the context length to
